@@ -161,6 +161,13 @@ pub struct Cli {
     #[arg(long, value_name = "WxH")]
     pub window_size: Option<String>,
 
+    /// The interface's scale (physical pixels per interface pixel), whatever
+    /// the display's: `--ui-scale 1` with `--window-size 2560x1440` on a
+    /// high-density screen draws the interface as a 2560x1440 screen at
+    /// scale 1 does, for comparing screenshots with the real game's.
+    #[arg(long, value_name = "N")]
+    pub ui_scale: Option<f32>,
+
     /// Shift counts as held throughout (screenshots of what Shift shows:
     /// every unit's queued orders, reclaim labels).
     #[arg(long)]

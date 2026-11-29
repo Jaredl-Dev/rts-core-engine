@@ -353,6 +353,12 @@ the surface and the offscreen target are made with that view format,
 `ui::target_view_formats`). Where the surface can't have that view the shader
 converts its result to linear instead and the blend differs (a warning says so).
 
+Textures are drawn texel for pixel: a bitmap at a whole pixel position is as
+sharp as its texture, as in the real game (`probe_ui_blend`). In the atlas each
+image has its edge texels repeated into a texel of room around it
+(`upload_padded`), so the linear filter at an image's edge reads the edge
+again, as a texture of its own clamps, and never a neighbour.
+
 Decoding (`ui::movie`, `engine::assets::mpeg`): SupCom's `.sfd` movies are
 plain MPEG-1 streams with no audio. The vendored pl_mpeg (`vendor/pl_mpeg`,
 built by `build.rs`) decodes them on a thread per movie, three frames ahead,

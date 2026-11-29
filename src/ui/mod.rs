@@ -741,10 +741,17 @@ impl UserVm {
         }
         if let Some(e) = economy.iter().find(|e| e.army == shown) {
             let t = self.lua.create_table()?;
+            // To four decimals: the sim's fixed-point numbers are a hair off
+            // the decimals moho's floats hold (a commander's 0.1 mass a tick
+            // is 0.100006), and FAF compares them with exact thresholds: its
+            // economy panel warns of overflow when income x 10 x 100 is over
+            // 100, which the real game's lone commander at full storage
+            // doesn't reach (`probe_ui_blend`: no yellow bar at 650 / 650, +1).
+            let clean = |v: f32| (f64::from(v) * 1e4).round() / 1e4;
             for (key, i) in [("stored", 0), ("maxStorage", 1), ("income", 2), ("lastUseRequested", 3), ("lastUseActual", 4)] {
                 let v = self.lua.create_table()?;
-                v.raw_set("MASS", e.mass[i])?;
-                v.raw_set("ENERGY", e.energy[i])?;
+                v.raw_set("MASS", clean(e.mass[i]))?;
+                v.raw_set("ENERGY", clean(e.energy[i]))?;
                 t.raw_set(key, v)?;
             }
             // Reclaim: FAF's panel shows the running total and its rate,
@@ -752,8 +759,8 @@ impl UserVm {
             // ("generated" income): moho's income, like the sim's, includes
             // what was reclaimed, a tick late.
             let reclaimed = self.lua.create_table()?;
-            reclaimed.raw_set("MASS", e.mass[5])?;
-            reclaimed.raw_set("ENERGY", e.energy[5])?;
+            reclaimed.raw_set("MASS", clean(e.mass[5]))?;
+            reclaimed.raw_set("ENERGY", clean(e.energy[5]))?;
             t.raw_set("reclaimed", reclaimed)?;
             g.raw_set("__engine_economy", t)?;
         }

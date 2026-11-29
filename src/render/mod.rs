@@ -154,6 +154,8 @@ pub struct Options {
     pub gpu_passes: bool,
     /// `--window-size`: the main window's size in pixels.
     pub window_size: Option<(u32, u32)>,
+    /// `--ui-scale`: the interface's scale, whatever the display's.
+    pub ui_scale: Option<f32>,
     /// `--hold-shift`: Shift counts as held.
     pub hold_shift: bool,
     /// `--cursor`: where the cursor starts, window pixels.

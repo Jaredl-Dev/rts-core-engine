@@ -167,6 +167,8 @@ pub struct RenderState {
     /// `--window-size`: the window keeps that size (the profile's display
     /// mode isn't applied).
     pub fixed_size: bool,
+    /// `--ui-scale`: the interface's scale doesn't follow the display's.
+    pub fixed_scale: bool,
     /// `--hold-shift`: Shift counts as held (screenshots).
     pub hold_shift: bool,
     /// Interface options read from the profile ([`crate::render::console::read_profile_options`]).
@@ -368,7 +370,7 @@ impl RenderState {
         options: super::Options,
         proxy: winit::event_loop::EventLoopProxy<super::app::UserEvent>,
     ) -> Self {
-        let scale_factor = window.scale_factor() as f32;
+        let scale_factor = options.ui_scale.unwrap_or(window.scale_factor() as f32);
         let size = window.inner_size();
 
         // wgpu's environment variables apply (`WGPU_BACKEND`, `WGPU_DEBUG=1`:
@@ -557,6 +559,7 @@ impl RenderState {
             carried_prefs: None,
             no_aa: !options.aa,
             fixed_size: options.window_size.is_some(),
+            fixed_scale: options.ui_scale.is_some(),
             hold_shift: options.hold_shift,
             profile: Default::default(),
             rollover: None,

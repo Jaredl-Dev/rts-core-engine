@@ -378,7 +378,8 @@ impl UiRenderer {
                     }
                 }
                 None => {
-                    self.upload(queue, s.x, s.y, w, h, rgba);
+                    let (x, y) = (s.x, s.y);
+                    self.upload_padded(queue, x, y, w, h, rgba);
                     return;
                 }
             }
@@ -405,6 +406,28 @@ impl UiRenderer {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
+    }
+
+    /// Writes an image into the atlas at (`x`, `y`) with its edge texels
+    /// repeated into the texel of room around it, so the filter at the
+    /// image's edge reads the edge again (as a texture of its own clamps),
+    /// not the neighbour or the empty gap.
+    fn upload_padded(&self, queue: &wgpu::Queue, x: u32, y: u32, w: u32, h: u32, rgba: &[u8]) {
+        if w == 0 || h == 0 || rgba.len() < (w * h * 4) as usize {
+            return;
+        }
+        let (pw, ph) = (w + 2, h + 2);
+        let mut padded = vec![0u8; (pw * ph * 4) as usize];
+        for py in 0..ph {
+            let sy = py.saturating_sub(1).min(h - 1);
+            let row = &rgba[(sy * w * 4) as usize..((sy + 1) * w * 4) as usize];
+            let out = &mut padded[(py * pw * 4) as usize..((py + 1) * pw * 4) as usize];
+            out[4..4 + row.len()].copy_from_slice(row);
+            out[..4].copy_from_slice(&row[..4]);
+            let end = out.len();
+            out[end - 4..].copy_from_slice(&row[row.len() - 4..]);
+        }
+        self.upload(queue, x - 1, y - 1, pw, ph, &padded);
     }
 
     /// A texture of its own for a large image.
@@ -512,11 +535,13 @@ impl UiRenderer {
             self.slots.insert(key.clone(), Some(s));
             return Some(s);
         }
-        let Some((x, y)) = self.packer.alloc(w, h) else {
+        // (A texel of room all round: see `upload_padded`.)
+        let Some((x, y)) = self.packer.alloc(w + 2, h + 2) else {
             *full = true;
             return None;
         };
-        self.upload(queue, x, y, w, h, &rgba);
+        let (x, y) = (x + 1, y + 1);
+        self.upload_padded(queue, x, y, w, h, &rgba);
         let s = Slot { x, y, w, h, offset, own: None };
         self.slots.insert(key.clone(), Some(s));
         Some(s)
@@ -596,10 +621,14 @@ impl UiRenderer {
                         None => self.slot(device, queue, &Key::White, full),
                     };
                     let Some(s) = slot else { continue };
-                    // Half a texel in from the edges so filtering never bleeds
-                    // a neighbour in.
-                    let (x0, y0) = (s.x as f32 + 0.5, s.y as f32 + 0.5);
-                    let (sw, sh) = ((s.w as f32 - 1.0).max(0.0), (s.h as f32 - 1.0).max(0.0));
+                    // Texel for pixel, as moho draws: a bitmap at a whole
+                    // position is as sharp as its texture (`probe_ui_blend`;
+                    // squeezing the texture half a texel in at each edge
+                    // softened every panel's rim at scale 1). The edge texels
+                    // are repeated around it in the atlas, so the filter
+                    // doesn't bleed a neighbour in.
+                    let (x0, y0) = (s.x as f32, s.y as f32);
+                    let (sw, sh) = (s.w as f32, s.h as f32);
                     let (tw, th) = if s.own.is_some() { (s.w as f32, s.h as f32) } else { (a, a) };
                     let tuv = [(x0 + uv[0] * sw) / tw, (y0 + uv[1] * sh) / th, (x0 + uv[2] * sw) / tw, (y0 + uv[3] * sh) / th];
                     batch(&mut self.batches, s.own.map_or(Tex::Atlas, Tex::Own), out.len());
