@@ -44,5 +44,21 @@ ForkThread(function()
     local bp = acu.Blueprint.Enhancements.TacticalMissile
     ok, err = pcall(acu.ProcessEnhancementTacticalMissileRemove, acu, bp)
     check(ok, 'removing the tactical missile enhancement runs: ' .. tostring(err))
+    -- A missile in progress is finished though ammo a script gives meanwhile
+    -- fills the silo (the real game: `probe_nomads_ui`, a commander given 3
+    -- with room for 1 ends with 4); a full silo starts none.
+    local full = CreateUnitHPR('ueb2108', 'ARMY_1', 380, GetTerrainHeight(380, 600), 600, 0, 0, 0)
+    WaitTicks(2)
+    IssueSiloBuildTactical({ full })
+    WaitTicks(20)
+    local room
+    for _, w in full.Blueprint.Weapon do room = room or w.MaxProjectileStorage end
+    full:GiveTacticalSiloAmmo(room)
+    WaitTicks(5)
+    check(full:IsUnitState('SiloBuildingAmmo'), 'the missile in progress goes on in a silo a script filled')
+    full:StopSiloBuild()
+    IssueSiloBuildTactical({ full })
+    WaitTicks(5)
+    check(not full:IsUnitState('SiloBuildingAmmo'), 'a full silo starts no missile')
     ScenarioResult.done = true
 end)

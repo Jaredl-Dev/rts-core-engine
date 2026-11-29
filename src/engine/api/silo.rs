@@ -3,7 +3,8 @@
 //! A silo weapon (`CountedProjectile`) builds one missile at a time while
 //! its unit has a silo build request of the matching kind left
 //! (`IssueSiloBuildNuke` / `IssueSiloBuildTactical`, one missile each) or
-//! is in auto mode, and it holds fewer than `MaxProjectileStorage`. The
+//! is in auto mode, and it holds fewer than `MaxProjectileStorage` (one
+//! already in progress is finished all the same). The
 //! requests are kept here, out of the command queue: the real game's
 //! `GetCommandQueue` stays empty after a silo build order (dev/probes
 //! probe_re2_orders SILO). A missile
@@ -228,11 +229,15 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
             _ => {}
         }
         let ordered = lua.app_data_ref::<SiloJobs>().is_some_and(|j| j.2.get(&key).is_some_and(|&n| n > 0));
-        let wants = alive && (ordered || auto) && ammo < max && !paused;
+        // A missile in progress is finished though the silo has filled up
+        // meanwhile (ammo a script gave: the Nomads commander given 3 with
+        // room for 1 ends with 4, `probe_nomads_ui`); a full silo starts none.
+        let building = alive && (ordered || auto) && !paused;
+        let wants = building && ammo < max;
         let job = lua.app_data_ref::<SiloJobs>().and_then(|j| j.0.get(&key).copied());
         match job {
-            // Stopped (order gone, auto off, full, paused, dead): drop it.
-            Some(job) if !wants => {
+            // Stopped (order gone, auto off, paused, dead): drop it.
+            Some(job) if !building => {
                 lua.app_data_mut::<SiloJobs>().expect("SiloJobs").0.remove(&key);
                 lua.app_data_mut::<EconomyEvents>().expect("EconomyEvents").remove(job.event);
                 if alive {
@@ -240,10 +245,6 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
                     if let (Some(u), Some(w)) = (entity::object(lua, unit)?, crate::engine::api::weapon::weapon_object(lua, unit, job.weapon)?) {
                         UnitCallbacks::on_silo_build_end(lua, &u, "unit", Obj::new(w))?;
                     }
-                }
-                // A full silo has nothing left to build for the requests.
-                if alive && ammo >= max {
-                    lua.app_data_mut::<SiloJobs>().expect("SiloJobs").2.remove(&key);
                 }
             }
             Some(job) => {
@@ -311,7 +312,12 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
                     UnitCallbacks::on_silo_build_start(lua, &u, "unit", Obj::new(w))?;
                 }
             }
-            None => {}
+            // A full silo has nothing left to build for the requests.
+            None => {
+                if alive && ammo >= max {
+                    lua.app_data_mut::<SiloJobs>().expect("SiloJobs").2.remove(&key);
+                }
+            }
         }
     }
     Ok(())
