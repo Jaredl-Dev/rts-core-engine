@@ -207,13 +207,6 @@ impl Driver {
             }
             self.custom_names = w.custom_names.clone();
         }
-        let infos = |w: &World, ids: &[u32]| -> Vec<UnitInfo> {
-            ids.iter()
-                .filter_map(|&id| w.entities().binary_search_by_key(&id, |e| e.id).ok().map(|i| &w.entities()[i]))
-                .filter(|e| e.is_interface_unit())
-                .map(|e| UnitInfo { detail: w.debug().and_then(|d| d.units.iter().find(|u| u.id == e.id).cloned()), ..UnitInfo::from_view(e, w.blueprint_name(e.blueprint)) })
-                .collect()
-        };
         for v in std::mem::take(&mut self.world.pending_sync) {
             if let Err(e) = vm.sync(&v) {
                 tracing::warn!("UI sync: {e}");
@@ -230,7 +223,7 @@ impl Driver {
             self.player.selection = ids;
         }
         if self.player.selection != self.selection {
-            let _ = vm.update_units(&infos(w, &self.player.selection));
+            let _ = vm.update_units(&w.interface_units(&self.player.selection));
             if let Err(e) = vm.set_selection(&self.player.selection) {
                 tracing::warn!("UI selection: {e}");
             }
@@ -243,8 +236,8 @@ impl Driver {
             if let Some(d) = &w.deposits {
                 vm.set_deposits(d.clone());
             }
-            let _ = vm.refresh_held_units(&self.selection, |others| infos(w, others));
-            if vm.update_units(&infos(w, &self.selection)).unwrap_or(false)
+            let _ = vm.refresh_held_units(&self.selection, |others| w.interface_units(others));
+            if vm.update_units(&w.interface_units(&self.selection)).unwrap_or(false)
                 && let Err(e) = vm.refresh_selection()
             {
                 tracing::warn!("UI selection refresh: {e}");

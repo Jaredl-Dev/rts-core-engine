@@ -74,8 +74,12 @@ pub struct RenderState {
     pub ui_tick: u64,
     /// Mouse buttons held, as bits (1 << button), for the interface.
     pub ui_buttons: u8,
-    /// The selection the interface was last told about.
+    /// The selection the interface holds (`GetSelectedUnits`).
     pub ui_selection: Vec<u32>,
+    /// Automatic selection updates (selected units lost, their command data
+    /// changed) not yet given to FAF's `OnSelectionChanged`: rate-limited
+    /// by [`super::frame::SelectionPacing`], as each run costs time in the selection's size.
+    pub ui_selection_pacing: super::frame::SelectionPacing,
     /// The `Game.prefs` the interface loads and saves to.
     pub prefs: rts_core_engine::install::Prefs,
     /// Cameras following entities (`UI_TrackUnit` the main one,
@@ -525,6 +529,7 @@ impl RenderState {
             ui_tick: 0,
             ui_buttons: 0,
             ui_selection: Vec::new(),
+            ui_selection_pacing: Default::default(),
             ui_alliances: None,
             ui_army_display: None,
             ui_custom_names: None,

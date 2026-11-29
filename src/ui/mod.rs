@@ -1209,6 +1209,23 @@ impl UserVm {
         self.selection_changed(ids, false)
     }
 
+    /// Selected units were lost (killed, gone): the selection becomes `ids`
+    /// (sorted, a subset of it) for `GetSelectedUnits` and the selection's
+    /// orders, without running `OnSelectionChanged` yet (the engine paces
+    /// it; the next [`Self::set_selection`] reports them removed).
+    pub fn trim_selection(&self, ids: &[u32]) -> LuaResult<()> {
+        let g = self.lua.globals();
+        let Some(current) = g.raw_get::<Option<LuaTable>>("__engine_selection")? else { return Ok(()) };
+        let kept = self.lua.create_table_with_capacity(ids.len(), 0)?;
+        for u in current.sequence_values::<LuaTable>() {
+            let u = u?;
+            if u.raw_get::<Option<u32>>("_id")?.is_some_and(|id| ids.binary_search(&id).is_ok()) {
+                kept.raw_push(u)?;
+            }
+        }
+        g.raw_set("__engine_selection", if kept.raw_len() == 0 { LuaValue::Nil } else { LuaValue::Table(kept) })
+    }
+
     /// The selection's command data changed (see [`Self::update_units`]):
     /// `OnSelectionChanged(sel, sel, {}, {})`, which FAF reads as the same
     /// selection refreshed.
