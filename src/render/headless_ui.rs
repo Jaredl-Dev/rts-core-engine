@@ -281,8 +281,8 @@ impl Driver {
                 self.player.toggle_ui(w, o.units.as_deref(), t);
                 continue;
             }
-            if !o.script.is_empty() {
-                self.player.script_ui(w, o.units.as_deref(), o.script, !o.clear);
+            if let Some(script) = o.script {
+                self.player.script_ui(w, o.units.as_deref(), script, crate::engine::sim::command::CommandTarget::None, !o.clear);
                 continue;
             }
             if o.command == "UNITCOMMAND_Dock" {

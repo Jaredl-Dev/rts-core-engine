@@ -557,7 +557,9 @@ fn create(lua: &Lua, obj: &LuaTable, parent: Option<&LuaTable>, kind: Kind) -> L
             Kind::Bitmap(_) => "Bitmap",
             _ => "",
         };
-        c.map.insert(id, Control { parent, children: Vec::new(), kind, hidden: false, alpha: 1.0, hit_test: true, name: name.to_owned(), needs_frame: false, render_pass: UIRP_POST_GLOW, layout: None, obj: key });
+        // Made under a hidden parent it starts hidden (`probe_ui_hidden`).
+        let hidden = parent.and_then(|p| c.map.get(&p)).is_some_and(|p| p.hidden);
+        c.map.insert(id, Control { parent, children: Vec::new(), kind, hidden, alpha: 1.0, hit_test: true, name: name.to_owned(), needs_frame: false, render_pass: UIRP_POST_GLOW, layout: None, obj: key });
         if let Some(p) = parent.and_then(|p| c.map.get_mut(&p)) {
             p.children.push(id);
         }
@@ -1792,10 +1794,14 @@ pub fn draw_list(lua: &Lua, head: usize) -> LuaResult<Vec<DrawItem>> {
         let mut stack: Vec<ControlId> = roots.iter().rev().copied().collect();
         while let Some(id) = stack.pop() {
             let Some(ctl) = c.map.get(&id) else { continue };
+            // Each control by its own flag, as moho draws (`probe_ui_hidden`
+            // shot): one shown under a hidden parent is drawn (the items of
+            // FAF's grid, which itself stays hidden when its parent is shown
+            // again).
+            stack.extend(ctl.children.iter().rev());
             if ctl.hidden {
                 continue;
             }
-            stack.extend(ctl.children.iter().rev());
             let kind = &ctl.kind;
             let draws = matches!(kind, Kind::Other("movie") | Kind::Border(_)) || matches!(kind, Kind::Bitmap(b) if !b.textures.is_empty() || b.solid.is_some()) || matches!(kind, Kind::Text(t) if !t.text.is_empty()) || matches!(kind, Kind::Edit(_) | Kind::Scrollbar(_) | Kind::ItemList(_) | Kind::WorldView(WorldView { mini: true, .. }) | Kind::WorldView(WorldView { mini: false, camera: Some(_), .. }));
             if draws {
@@ -2323,11 +2329,9 @@ fn hit(lua: &Lua, x: f32, y: f32) -> LuaResult<Option<Hit>> {
         let mut stack: Vec<ControlId> = roots.into_iter().rev().collect();
         while let Some(id) = stack.pop() {
             let Some(ctl) = c.map.get(&id) else { continue };
-            if ctl.hidden {
-                continue;
-            }
+            // By its own flag, as it is drawn (see `draw_list`).
             stack.extend(ctl.children.iter().rev());
-            if !ctl.hit_test {
+            if ctl.hidden || !ctl.hit_test {
                 continue;
             }
             let what = match &ctl.kind {

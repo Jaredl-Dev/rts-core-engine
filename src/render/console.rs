@@ -14,6 +14,20 @@ pub fn run(s: &mut RenderState, line: &str) {
     match cmd.to_ascii_lowercase().as_str() {
         "ui_selectbycategory" => select_by_category(s, rest),
         "ui_expandcurrentselection" => expand_selection(s),
+        // Ours, for scripted runs (`--ui-lua`): the mouse moved to a window
+        // point (physical pixels, as `--cursor`), or left-clicked there.
+        "dev_mouse" | "dev_click" => {
+            let at: Vec<f64> = rest.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+            if let [x, y] = at[..] {
+                use crate::render::player::Event;
+                s.input.cursor = Some((x, y));
+                s.input.events.push((Event::Move(x, y), s.input.mods));
+                if cmd.eq_ignore_ascii_case("dev_click") {
+                    s.input.events.push((Event::LeftDown(x, y), s.input.mods));
+                    s.input.events.push((Event::LeftUp(x, y), s.input.mods));
+                }
+            }
+        }
         // Follow the (first) selected unit until the camera is moved.
         "ui_trackunit" => {
             if let Some(&id) = s.player.selection.first() {

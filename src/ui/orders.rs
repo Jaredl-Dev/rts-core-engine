@@ -61,23 +61,11 @@ fn one(unit: &LuaValue) -> Vec<u32> {
     }
 }
 
-/// A script order's string fields, by key.
-fn script(params: &LuaValue) -> Vec<(String, String)> {
-    let LuaValue::Table(t) = params else { return Vec::new() };
-    let mut kv: Vec<(String, String)> = t
-        .pairs::<String, LuaValue>()
-        .filter_map(|p| p.ok())
-        .filter_map(|(k, v)| match v {
-            LuaValue::String(s) => Some((k, s.to_str().ok()?.to_string())),
-            _ => None,
-        })
-        .collect();
-    kv.sort();
-    kv
-}
-
 fn order(units: Option<Vec<u32>>, command: Option<String>, params: &LuaValue, clear: Option<bool>) -> UiOrder {
-    UiOrder { command: command.unwrap_or_default(), units, count: 1, clear: clear.unwrap_or(false), script: script(params), ..Default::default() }
+    let command = command.unwrap_or_default();
+    // A script order's table (`LuaParams`), as it crosses to the sim.
+    let script = (params.is_table() && crate::ui::command_kind(&command) == Some(crate::engine::sim::command::CommandKind::Script)).then(|| crate::engine::sim::lua_data::LuaData::from_lua(params));
+    UiOrder { command, units, count: 1, clear: clear.unwrap_or(false), script, ..Default::default() }
 }
 
 fn build(units: Option<Vec<u32>>, command: Option<String>, blueprint: Option<String>, count: Option<f64>, clear: Option<bool>) -> UiOrder {

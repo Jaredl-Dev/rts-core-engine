@@ -25,6 +25,7 @@ use winit::keyboard::KeyCode;
 
 use crate::engine::sim::command::{CommandKind, CommandTarget};
 use crate::engine::sim::input::PlayerCommand;
+use crate::engine::sim::lua_data::LuaData;
 use crate::engine::sim::math::FxVec3;
 use crate::engine::snapshot::{caps, EntityView, ViewKind};
 use crate::render::world::World;
@@ -178,7 +179,7 @@ pub struct Issued {
     pub blueprint: Option<String>,
     pub units: Vec<u32>,
     /// A script order's `LuaParams` (`TaskName`, `Enhancement`, ...).
-    pub script: Vec<(String, String)>,
+    pub script: Option<LuaData>,
 }
 
 fn sorted(mut v: Vec<u32>) -> Vec<u32> {
@@ -878,8 +879,10 @@ impl PlayerControl {
         self.send_split(scene, &ids, CommandKind::TransportLoadUnits, CommandTarget::Entity(platform), queue, None, None, None, 0);
     }
 
-    /// A script order from the interface (an enhancement) for the selection.
-    pub fn script_ui(&mut self, scene: &World, units: Option<&[u32]>, script: Vec<(String, String)>, queue: bool) {
+    /// A script order from the interface for `units` (the selection when
+    /// none): an enhancement, or one aimed at `target` by a click in the
+    /// script command mode.
+    pub fn script_ui(&mut self, scene: &World, units: Option<&[u32]>, script: LuaData, target: CommandTarget, queue: bool) {
         let Some(tx) = &self.orders else { return };
         let ids: Vec<u32> = units.map_or_else(|| self.selection.clone(), <[u32]>::to_vec);
         let mut by_army: std::collections::BTreeMap<u32, Vec<u32>> = Default::default();
@@ -891,13 +894,13 @@ impl PlayerControl {
         let mut sent = Vec::new();
         for (army, units) in by_army {
             sent.extend_from_slice(&units);
-            let _ = tx.send(PlayerCommand { army, kind: CommandKind::Script, units, target: CommandTarget::None, queue, formation: None, facing: None, blueprint: None, count: 0, toggle: None, script: script.clone(), callback: None, category: None, retarget: None });
+            let _ = tx.send(PlayerCommand { army, kind: CommandKind::Script, units, target, queue, formation: None, facing: None, blueprint: None, count: 0, toggle: None, script: Some(script.clone()), callback: None, category: None, retarget: None });
         }
         // The interface hears it too: FAF queues an enhancement for the
         // construction panel's progress there (`OnScriptIssued`).
         if !sent.is_empty() {
             sent.sort_unstable();
-            self.issued.push(Issued { kind: CommandKind::Script, target: CommandTarget::None, queue, blueprint: None, units: sent, script });
+            self.issued.push(Issued { kind: CommandKind::Script, target, queue, blueprint: None, units: sent, script: Some(script) });
         }
     }
 
@@ -912,7 +915,7 @@ impl PlayerControl {
             }
         }
         for (army, units) in by_army {
-            let _ = tx.send(PlayerCommand { army, kind: CommandKind::Stop, units, target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: None, count: 0, toggle: Some(toggle), script: Vec::new(), callback: None, category: None, retarget: None });
+            let _ = tx.send(PlayerCommand { army, kind: CommandKind::Stop, units, target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: None, count: 0, toggle: Some(toggle), script: None, callback: None, category: None, retarget: None });
         }
     }
 
@@ -922,7 +925,7 @@ impl PlayerControl {
     pub fn sim_callback_ui(&mut self, units: Vec<u32>, callback: crate::engine::sim::input::SimCallback) {
         let Some(tx) = &self.orders else { return };
         let army = self.player.unwrap_or(0);
-        let _ = tx.send(PlayerCommand { army, kind: CommandKind::Stop, units, target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: None, count: 0, toggle: None, script: Vec::new(), callback: Some(callback), category: None, retarget: None });
+        let _ = tx.send(PlayerCommand { army, kind: CommandKind::Stop, units, target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: None, count: 0, toggle: None, script: None, callback: Some(callback), category: None, retarget: None });
     }
 
     /// An order the interface armed (FAF's command mode) given by a click on
@@ -988,7 +991,7 @@ impl PlayerControl {
     pub fn retarget(&mut self, scene: &World, owner: u32, command: u32, target: CommandTarget) {
         let Some(tx) = &self.orders else { return };
         let Some(army) = Self::view(scene, owner).filter(|e| self.commandable(e)).map(|e| e.army) else { return };
-        let _ = tx.send(PlayerCommand { army, kind: CommandKind::Stop, units: Vec::new(), target, queue: true, formation: None, facing: None, blueprint: None, count: 0, toggle: None, script: Vec::new(), callback: None, category: None, retarget: Some(command) });
+        let _ = tx.send(PlayerCommand { army, kind: CommandKind::Stop, units: Vec::new(), target, queue: true, formation: None, facing: None, blueprint: None, count: 0, toggle: None, script: None, callback: None, category: None, retarget: Some(command) });
     }
 
     /// Sends one command per army among `ids` (an observer may hold several).
@@ -1004,14 +1007,14 @@ impl PlayerControl {
         }
         for (army, units) in by_army {
             sent.extend_from_slice(&units);
-            let _ = tx.send(PlayerCommand { army, kind, units, target, queue, formation: formation.clone(), facing, blueprint: blueprint.map(String::from), count, toggle: None, script: Vec::new(), callback: None, category: None, retarget: None });
+            let _ = tx.send(PlayerCommand { army, kind, units, target, queue, formation: formation.clone(), facing, blueprint: blueprint.map(String::from), count, toggle: None, script: None, callback: None, category: None, retarget: None });
         }
         // A build with no units still reaches the interface (moho issues it
         // with an empty unit list): FAF's cheat menu spawns the structure
         // there (`OnCommandIssued` -> `SimCallback CheatSpawnUnit`).
         if !sent.is_empty() || kind == CommandKind::BuildMobile {
             sent.sort_unstable();
-            self.issued.push(Issued { kind, target, queue, blueprint: blueprint.map(String::from), units: sent, script: Vec::new() });
+            self.issued.push(Issued { kind, target, queue, blueprint: blueprint.map(String::from), units: sent, script: None });
         }
     }
 }

@@ -44,5 +44,42 @@ ForkThread(function()
     local bp = acu.Blueprint.Enhancements.TacticalMissile
     ok, err = pcall(acu.ProcessEnhancementTacticalMissileRemove, acu, bp)
     check(ok, 'removing the tactical missile enhancement runs: ' .. tostring(err))
+    -- A missile in progress is finished though ammo a script gives meanwhile
+    -- fills the silo (the real game: `probe_nomads_ui`, a commander given 3
+    -- with room for 1 ends with 4); a full silo starts none.
+    local full = CreateUnitHPR('ueb2108', 'ARMY_1', 380, GetTerrainHeight(380, 600), 600, 0, 0, 0)
+    WaitTicks(2)
+    IssueSiloBuildTactical({ full })
+    WaitTicks(20)
+    local room
+    for _, w in full.Blueprint.Weapon do room = room or w.MaxProjectileStorage end
+    full:GiveTacticalSiloAmmo(room)
+    WaitTicks(5)
+    check(full:IsUnitState('SiloBuildingAmmo'), 'the missile in progress goes on in a silo a script filled')
+    full:StopSiloBuild()
+    IssueSiloBuildTactical({ full })
+    WaitTicks(5)
+    check(not full:IsUnitState('SiloBuildingAmmo'), 'a full silo starts no missile')
+    -- Build orders: nine to an empty launcher with room for six make six
+    -- (the real game: `probe_script_click` S4); one given while auto mode's
+    -- missile is under way is still owed after it, though a script has
+    -- filled the launcher past its room meanwhile (S1); one given to a full
+    -- launcher is not taken (S2, S3).
+    local nine = CreateUnitHPR('ueb2108', 'ARMY_1', 360, GetTerrainHeight(360, 600), 600, 0, 0, 0)
+    nine:SetAutoMode(false)
+    nine:SetBuildRate(48000)
+    local owed = CreateUnitHPR('ueb2108', 'ARMY_1', 340, GetTerrainHeight(340, 600), 600, 0, 0, 0)
+    owed:SetBuildRate(4800)
+    WaitTicks(3)
+    for i = 1, 9 do IssueSiloBuildTactical({ nine }) end
+    check(owed:IsUnitState('SiloBuildingAmmo'), 'auto mode builds')
+    IssueSiloBuildTactical({ owed })
+    owed:GiveTacticalSiloAmmo(room)
+    WaitTicks(40)
+    check(nine:GetTacticalSiloAmmoCount() == room, 'nine orders fill the launcher and no more: ' .. nine:GetTacticalSiloAmmoCount())
+    check(owed:GetTacticalSiloAmmoCount() == room + 2, 'the missile under way and the order owed: ' .. owed:GetTacticalSiloAmmoCount())
+    IssueSiloBuildTactical({ nine })
+    WaitTicks(10)
+    check(nine:GetTacticalSiloAmmoCount() == room, 'a full launcher takes no order')
     ScenarioResult.done = true
 end)

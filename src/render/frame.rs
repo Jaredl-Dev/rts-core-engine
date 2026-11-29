@@ -1371,9 +1371,9 @@ fn update_ui(s: &mut RenderState, dt: f32) {
                     s.player.toggle_ui(&s.world, o.units.as_deref(), t);
                     continue;
                 }
-                if !o.script.is_empty() {
+                if let Some(script) = o.script {
                     // `clear`: replace the queue; else it goes on the end.
-                    s.player.script_ui(&s.world, o.units.as_deref(), o.script, !o.clear);
+                    s.player.script_ui(&s.world, o.units.as_deref(), script, crate::engine::sim::command::CommandTarget::None, !o.clear);
                     continue;
                 }
                 // `IssueDockCommand`: the interface picks the platform.
@@ -1883,6 +1883,20 @@ pub fn render_frame(s: &mut RenderState) {
                             s.player.issue_builds(&s.world, &[(name.to_lowercase(), at)], mods.shift);
                             continue;
                         }
+                        // A unit ability aimed at a spot: FAF says whether
+                        // the click is an order, to which units, and what
+                        // the order holds (`VerifyScriptCommand`).
+                        if kind == Some(crate::engine::sim::command::CommandKind::Script) {
+                            if let Some(g) = s.world.ground_at(x as f32, y as f32) {
+                                let at = crate::engine::sim::math::FxVec3::from_f64(g.x as f64, g.y as f64, g.z as f64);
+                                match vm.verify_script_command(at, mods.shift, &s.player.selection) {
+                                    Ok(Some((units, script))) => s.player.script_ui(&s.world, Some(&units), script, crate::engine::sim::command::CommandTarget::Ground(at), mods.shift),
+                                    Ok(None) => {}
+                                    Err(e) => tracing::warn!("UI VerifyScriptCommand: {e}"),
+                                }
+                            }
+                            continue;
+                        }
                         if let Some(kind) = kind {
                             // (OnCommandIssued below ends the mode.)
                             s.player.issue_mode(&s.world, (x, y), kind, bp, footprint, mods.shift);
@@ -1981,7 +1995,7 @@ pub fn render_frame(s: &mut RenderState) {
         let issued = std::mem::take(&mut s.player.issued);
         if let Some(vm) = &s.ui {
             for o in issued {
-                if let Err(e) = vm.command_issued(o.kind, o.target, o.queue, o.blueprint.as_deref(), &o.units, &o.script) {
+                if let Err(e) = vm.command_issued(o.kind, o.target, o.queue, o.blueprint.as_deref(), &o.units, o.script.as_ref()) {
                     tracing::warn!("UI OnCommandIssued: {e}");
                     if !o.queue {
                         let _ = vm.end_command_mode(true);

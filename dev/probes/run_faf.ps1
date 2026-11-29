@@ -34,6 +34,10 @@ $game = Start-Process -PassThru (Join-Path $bin 'ForgedAlliance.exe') -WorkingDi
 # (visual probes: the probe holds the view a few seconds after logging it).
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $shots = @{}
+# A `PROBE click X Y` log line moves the mouse there (screen pixels) and
+# clicks the left button (probes of what a click does: probe_script_click).
+Add-Type -Namespace Win -Name Mouse -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, System.UIntPtr e);'
+$clicks = 0
 function Capture($path) {
     $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
     $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
@@ -53,6 +57,18 @@ for ($i = 0; $i -lt $seconds * 4; $i++) {
             $shots[$name] = $true
             Capture (Join-Path $out "${probe}_$name.png")
         }
+    }
+    $found = @(Select-String -Path $log -Pattern 'PROBE click (\d+) (\d+)')
+    while ($clicks -lt $found.Count) {
+        $g = $found[$clicks].Matches[0].Groups
+        $clicks++
+        [Win.Mouse]::SetCursorPos([int]$g[1].Value - 3, [int]$g[2].Value - 3) | Out-Null
+        Start-Sleep -Milliseconds 150
+        [Win.Mouse]::SetCursorPos([int]$g[1].Value, [int]$g[2].Value) | Out-Null
+        Start-Sleep -Milliseconds 300
+        [Win.Mouse]::mouse_event(2, 0, 0, 0, [System.UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 80
+        [Win.Mouse]::mouse_event(4, 0, 0, 0, [System.UIntPtr]::Zero)
     }
     if (Select-String -Quiet -Path $log -Pattern 'PROBE done') { break }
 }

@@ -33,8 +33,8 @@ struct Vertex {
     pos: [f32; 2],
     uv: [f32; 2],
     color: [f32; 4],
-    /// 0: a plain quad (texel x colour, both linear). 1: a strategic icon
-    /// (`DrawItem::Icon`, `fs` in `ui.wesl`), its colour sRGB.
+    /// 0: a plain quad (texel x colour, both sRGB). 1: a strategic icon
+    /// (`DrawItem::Icon`, `fs` in `ui.wesl`).
     icon: f32,
 }
 
@@ -96,6 +96,8 @@ impl Packer {
 }
 
 pub struct UiRenderer {
+    /// Whether the pass draws through the target's plain view (see `new`).
+    gamma_view: bool,
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -156,20 +158,38 @@ struct MovieTexture {
 
 const SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/ui.wgsl"));
 
-/// sRGB channel -> linear (vertex colours multiply linear texels).
-fn linear(c: f32) -> f32 {
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+/// The view formats a target of `format` needs for the interface to blend
+/// as the real game does ([`UiRenderer::new`]): its plain form, when it is
+/// an sRGB one.
+pub fn target_view_formats(format: wgpu::TextureFormat) -> Vec<wgpu::TextureFormat> {
+    if format.is_srgb() { vec![format.remove_srgb_suffix()] } else { Vec::new() }
 }
 
 impl UiRenderer {
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    /// The interface drawn onto targets of `format`. Moho (Direct3D 9, no
+    /// sRGB writes) blends the interface's texels over the frame as the
+    /// bytes they are, so a half-transparent black panel darkens what's
+    /// under it by half of its sRGB value; blended in linear light it would
+    /// darken far less (`probe_nomads_ui`: the build panel's fill leaves 45%
+    /// of the ground's value in the real game). So textures are kept as
+    /// their bytes and the pass draws through the target's plain (not sRGB)
+    /// view, which the target must allow (`view_formats`: pass what it was
+    /// made with). Without that view the result is converted to linear at
+    /// the end instead (the blend then differs).
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, view_formats: &[wgpu::TextureFormat]) -> Self {
+        let plain = format.remove_srgb_suffix();
+        let gamma_view = plain == format || view_formats.contains(&plain);
+        if !gamma_view {
+            tracing::warn!(?format, "interface: the target has no plain view; translucent panels will blend lighter than the real game's");
+        }
+        let format = if gamma_view { plain } else { format };
         let atlas = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("interface: glyph + image atlas"),
             size: wgpu::Extent3d { width: ATLAS, height: ATLAS, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -178,7 +198,7 @@ impl UiRenderer {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("interface: layout"),
             entries: &[
-                wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::VERTEX, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
                 wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
                 wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
             ],
@@ -198,7 +218,7 @@ impl UiRenderer {
         let movie_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("interface: movie layout"),
             entries: &[
-                wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::VERTEX, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
                 wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
                 plane(3),
                 plane(4),
@@ -211,6 +231,7 @@ impl UiRenderer {
         let vertices = device.create_buffer(&wgpu::BufferDescriptor { label: Some("interface: vertices"), size: 6 * 1024 * std::mem::size_of::<Vertex>() as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         Self {
             pipeline,
+            gamma_view,
             layout,
             sampler,
             bind_group,
@@ -357,7 +378,8 @@ impl UiRenderer {
                     }
                 }
                 None => {
-                    self.upload(queue, s.x, s.y, w, h, rgba);
+                    let (x, y) = (s.x, s.y);
+                    self.upload_padded(queue, x, y, w, h, rgba);
                     return;
                 }
             }
@@ -386,6 +408,28 @@ impl UiRenderer {
         );
     }
 
+    /// Writes an image into the atlas at (`x`, `y`) with its edge texels
+    /// repeated into the texel of room around it, so the filter at the
+    /// image's edge reads the edge again (as a texture of its own clamps),
+    /// not the neighbour or the empty gap.
+    fn upload_padded(&self, queue: &wgpu::Queue, x: u32, y: u32, w: u32, h: u32, rgba: &[u8]) {
+        if w == 0 || h == 0 || rgba.len() < (w * h * 4) as usize {
+            return;
+        }
+        let (pw, ph) = (w + 2, h + 2);
+        let mut padded = vec![0u8; (pw * ph * 4) as usize];
+        for py in 0..ph {
+            let sy = py.saturating_sub(1).min(h - 1);
+            let row = &rgba[(sy * w * 4) as usize..((sy + 1) * w * 4) as usize];
+            let out = &mut padded[(py * pw * 4) as usize..((py + 1) * pw * 4) as usize];
+            out[4..4 + row.len()].copy_from_slice(row);
+            out[..4].copy_from_slice(&row[..4]);
+            let end = out.len();
+            out[end - 4..].copy_from_slice(&row[row.len() - 4..]);
+        }
+        self.upload(queue, x - 1, y - 1, pw, ph, &padded);
+    }
+
     /// A texture of its own for a large image.
     fn own_texture(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, path: &str, w: u32, h: u32, rgba: &[u8]) -> usize {
         let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
@@ -395,7 +439,7 @@ impl UiRenderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -491,11 +535,13 @@ impl UiRenderer {
             self.slots.insert(key.clone(), Some(s));
             return Some(s);
         }
-        let Some((x, y)) = self.packer.alloc(w, h) else {
+        // (A texel of room all round: see `upload_padded`.)
+        let Some((x, y)) = self.packer.alloc(w + 2, h + 2) else {
             *full = true;
             return None;
         };
-        self.upload(queue, x, y, w, h, &rgba);
+        let (x, y) = (x + 1, y + 1);
+        self.upload_padded(queue, x, y, w, h, &rgba);
         let s = Slot { x, y, w, h, offset, own: None };
         self.slots.insert(key.clone(), Some(s));
         Some(s)
@@ -504,7 +550,7 @@ impl UiRenderer {
     /// Builds this frame's vertices from the draw list (`screen` in pixels).
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, items: &[DrawItem], screen: [f32; 2]) {
         self.reload_changed();
-        queue.write_buffer(&self.screen, 0, bytemuck::cast_slice(&[screen[0], screen[1], 0.0, 0.0]));
+        queue.write_buffer(&self.screen, 0, bytemuck::cast_slice(&[screen[0], screen[1], if self.gamma_view { 0.0 } else { 1.0 }, 0.0]));
         let mut verts = Vec::with_capacity(items.len() * 6);
         for m in self.movies.values_mut() {
             m.used = false;
@@ -541,21 +587,9 @@ impl UiRenderer {
                 batches.push((own, at as u32..at as u32));
             }
         };
-        // Consecutive quads mostly share a colour (thousands of one army's
-        // strategic icons): the sRGB -> linear conversion is remembered.
-        let mut last_colour: Option<([f32; 4], [f32; 4])> = None;
         // `turned`: the texture a quarter anticlockwise in `r` (vertical text).
-        // `icon`: 1 for a strategic icon (its colour stays sRGB).
-        let mut quad = |out: &mut Vec<Vertex>, r: [f32; 4], uv: [f32; 4], c: [f32; 4], turned: bool, icon: f32| {
-            let c = match last_colour {
-                _ if icon > 0.0 => c,
-                Some((from, to)) if from == c => to,
-                _ => {
-                    let to = [linear(c[0]), linear(c[1]), linear(c[2]), c[3]];
-                    last_colour = Some((c, to));
-                    to
-                }
-            };
+        // `icon`: 1 for a strategic icon.
+        let quad = |out: &mut Vec<Vertex>, r: [f32; 4], uv: [f32; 4], c: [f32; 4], turned: bool, icon: f32| {
             let v = |x: f32, y: f32, u: f32, w: f32| Vertex { pos: [x, y], uv: [u, w], color: c, icon };
             // Each corner's texture coordinate: top left, top right, bottom
             // left, bottom right.
@@ -587,10 +621,14 @@ impl UiRenderer {
                         None => self.slot(device, queue, &Key::White, full),
                     };
                     let Some(s) = slot else { continue };
-                    // Half a texel in from the edges so filtering never bleeds
-                    // a neighbour in.
-                    let (x0, y0) = (s.x as f32 + 0.5, s.y as f32 + 0.5);
-                    let (sw, sh) = ((s.w as f32 - 1.0).max(0.0), (s.h as f32 - 1.0).max(0.0));
+                    // Texel for pixel, as moho draws: a bitmap at a whole
+                    // position is as sharp as its texture (`probe_ui_blend`;
+                    // squeezing the texture half a texel in at each edge
+                    // softened every panel's rim at scale 1). The edge texels
+                    // are repeated around it in the atlas, so the filter
+                    // doesn't bleed a neighbour in.
+                    let (x0, y0) = (s.x as f32, s.y as f32);
+                    let (sw, sh) = (s.w as f32, s.h as f32);
                     let (tw, th) = if s.own.is_some() { (s.w as f32, s.h as f32) } else { (a, a) };
                     let tuv = [(x0 + uv[0] * sw) / tw, (y0 + uv[1] * sh) / th, (x0 + uv[2] * sw) / tw, (y0 + uv[3] * sh) / th];
                     batch(&mut self.batches, s.own.map_or(Tex::Atlas, Tex::Own), out.len());
@@ -615,19 +653,34 @@ impl UiRenderer {
                     quad(out, *rect, tuv, *color, false, 1.0);
                 }
                 DrawItem::Text { rect, text, family, size, color, shadow, vertical } => {
-                    let file = fonts::file_for(family);
                     // Laid out as moho measures: whole-pixel advances, no
-                    // kerning, the baseline a whole-pixel ascent down.
+                    // kerning, the baseline a whole-pixel ascent down. (A
+                    // character the font lacks may come from another file.)
                     let Some(fonts) = self.fonts.as_mut() else { continue };
                     let Some(line) = fonts.line(family, *size) else { continue };
-                    let baseline = rect[1] + line.ascent;
-                    let size4 = (line.scale.y * 4.0).round() as u32;
+                    // At an interface scale other than 1 the controls were
+                    // laid out with the unscaled size's whole-pixel metrics
+                    // (the interface's Lua sees unscaled pixels): each
+                    // character keeps that cell, scaled, so a line is as
+                    // long as its control and labels set side by side (the
+                    // score panel's footer) stay joined. The glyphs are the
+                    // scaled size's, which are a little narrower.
+                    let scale = self.scale;
+                    let layout = (scale != 1.0 && scale > 0.0).then(|| fonts::ppem(*size / scale));
+                    let ascent = match layout.and_then(|ppem| fonts.line(family, f32::from(ppem))) {
+                        Some(l) => (l.ascent * scale).round(),
+                        None => line.ascent,
+                    };
+                    let baseline = rect[1] + ascent;
                     let mut pen = rect[0];
                     let mut glyphs = Vec::new();
                     for ch in text.chars().filter(|c| !c.is_control()) {
-                        let g = line.font.glyph_id(ch);
-                        glyphs.push((g, pen));
-                        pen += fonts.advance(family, line.ppem, g);
+                        let Some(p) = fonts.placed(family, line.ppem, ch) else { continue };
+                        glyphs.push((p, pen + p.shift));
+                        pen += match layout.and_then(|ppem| fonts.placed(family, ppem, ch)) {
+                            Some(cell) => cell.advance * scale,
+                            None => p.advance,
+                        };
                     }
                     let pen_end = (pen - rect[0]).round();
                     for pass in [true, false] {
@@ -636,8 +689,8 @@ impl UiRenderer {
                         }
                         let shadow_offset = self.scale.round().max(1.0);
                         let (dx, c) = if pass { (shadow_offset, [0.0, 0.0, 0.0, color[3]]) } else { (0.0, *color) };
-                        for &(g, x) in &glyphs {
-                            let Some(s) = self.slot(device, queue, &Key::Glyph(file, size4, g.0), full) else { continue };
+                        for &(p, x) in &glyphs {
+                            let Some(s) = self.slot(device, queue, &Key::Glyph(p.file, p.size4, p.glyph.0), full) else { continue };
                             let (gx, gy) = ((x + s.offset[0]).round(), (baseline + s.offset[1]).round());
                             let (w, h) = (s.w as f32, s.h as f32);
                             // Vertical: the line turned about its box, so a
@@ -676,12 +729,15 @@ impl UiRenderer {
         }
     }
 
-    /// Draws the interface over `view`: a draw call per run of quads from
-    /// one texture (the atlas, or an image's own).
-    pub fn draw(&self, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
+    /// Draws the interface over `target` (through its plain view, see
+    /// `new`): a draw call per run of quads from one texture (the atlas, or
+    /// an image's own).
+    pub fn draw(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::Texture) {
         if self.vertex_count == 0 {
             return;
         }
+        let format = if self.gamma_view { target.format().remove_srgb_suffix() } else { target.format() };
+        let view = &target.create_view(&wgpu::TextureViewDescriptor { label: Some("interface: target"), format: Some(format), ..Default::default() });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("interface"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, depth_slice: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],

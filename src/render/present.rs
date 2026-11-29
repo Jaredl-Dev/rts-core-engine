@@ -339,7 +339,7 @@ impl Presenter {
                 dimension: wgpu::TextureDimension::D2,
                 format: self.config.format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
+                view_formats: &self.config.view_formats,
             })
         });
         let frame_texture: &wgpu::Texture = match (&surface_texture, &offscreen) {
@@ -397,7 +397,7 @@ impl Presenter {
         // The SupCom interface over the scene (under the debug windows).
         {
             let _s = rts_core_engine::prof_span!("encode interface");
-            self.ui_renderer.draw(&mut encoder, &view);
+            self.ui_renderer.draw(&mut encoder, frame_texture);
         }
         let extra_cmd_bufs = self.egui_renderer.update_buffers(&self.device, &self.queue, &mut encoder, &late.egui, &screen_descriptor);
         {

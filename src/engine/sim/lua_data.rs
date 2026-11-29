@@ -1,4 +1,5 @@
-//! Lua values carried from a client to the sim (a `SimCallback`'s `Args`).
+//! Lua values carried from a client to the sim (a `SimCallback`'s `Args`, a
+//! script order's table).
 //!
 //! Moho serializes the interface's Lua table into the command stream, and
 //! every peer rebuilds it in its sim. Here it's a plain value tree: nil,

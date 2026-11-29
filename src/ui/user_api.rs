@@ -542,18 +542,18 @@ fn command_line_arg_in(args: &[String], name: &str) -> Option<Vec<String>> {
 /// One blueprint's part of [`unit_command_data`]: its command and toggle
 /// caps, and what its `Economy.BuildableCategory` expressions name.
 struct BlueprintCommands {
-    orders: Vec<String>,
-    toggles: Vec<String>,
+    /// Bits of `COMMAND_CAPS` / `TOGGLE_CAPS`.
+    orders: u32,
+    toggles: u32,
     buildable: Option<CategorySet>,
 }
 
 /// `General.CommandCaps` / `ToggleCaps` that are on, and the union of the
 /// `Economy.BuildableCategory` expressions that parse (moho skips bad ones).
 fn blueprint_commands(domain: &CategoryDomain, bp: &LuaTable) -> LuaResult<BlueprintCommands> {
-    let caps = |field: &str, names: &[&str]| -> LuaResult<Vec<String>> {
-        let Some(general) = bp.raw_get::<Option<LuaTable>>("General")? else { return Ok(Vec::new()) };
-        let bits = crate::engine::sim::unit_state::bitfield_bits(names, "", &general.raw_get::<LuaValue>(field)?)?;
-        Ok(names.iter().enumerate().filter(|(i, _)| bits & 1 << i != 0).map(|(_, n)| n.to_string()).collect())
+    let caps = |field: &str, names: &[&str]| -> LuaResult<u32> {
+        let Some(general) = bp.raw_get::<Option<LuaTable>>("General")? else { return Ok(0) };
+        crate::engine::sim::unit_state::bitfield_bits(names, "", &general.raw_get::<LuaValue>(field)?)
     };
     let mut buildable: Option<CategorySet> = None;
     let exprs = match bp.raw_get::<Option<LuaTable>>("Economy")? {
@@ -572,7 +572,9 @@ fn blueprint_commands(domain: &CategoryDomain, bp: &LuaTable) -> LuaResult<Bluep
 }
 
 /// moho's `GetUnitCommandData`: the command caps and toggle caps any of
-/// `units` has (sorted), and what every one of them can build, or will once the
+/// `units` has now (sorted; a unit's own where a script has changed them
+/// from its blueprint's, as the Nomads commander's orbital strike upgrade
+/// adds the launch and silo build orders; never `RULEUCC_Script`), and what every one of them can build, or will once the
 /// upgrades it has queued are done (a factory upgrading to T2 offers T2
 /// units to queue behind the upgrade), less what the sim's build
 /// restrictions forbid that unit now (the ACU's T2/T3 until its engineering
@@ -586,6 +588,8 @@ fn unit_command_data(lua: &Lua, units: &[Obj<moho::UserUnit>]) -> LuaResult<(Vec
         commands: Option<BlueprintCommands>,
         plain: bool,
         any: bool,
+        /// Whether a unit has its caps as they are.
+        caps: bool,
     }
     let domain = crate::engine::api::categories::domain(lua)?;
     let data: LuaTable = lua.globals().raw_get("__engine_unit_data")?;
@@ -594,12 +598,14 @@ fn unit_command_data(lua: &Lua, units: &[Obj<moho::UserUnit>]) -> LuaResult<(Vec
     let part = |used: &mut BTreeMap<String, Used>, id: &str| -> LuaResult<()> {
         if !used.contains_key(id) {
             let commands = blueprints.get::<Option<LuaTable>>(id)?.map(|bp| blueprint_commands(&domain, &bp)).transpose()?;
-            used.insert(id.to_string(), Used { commands, plain: false, any: false });
+            used.insert(id.to_string(), Used { commands, plain: false, any: false, caps: false });
         }
         Ok(())
     };
     let key = |k: &str| lua.create_string(k);
-    let (id_key, bp_key, queue_key, restricted_key) = (key("_id")?, key("bp")?, key("queue")?, key("restricted")?);
+    let (id_key, bp_key, queue_key, restricted_key, command_caps_key, toggle_caps_key) = (key("_id")?, key("bp")?, key("queue")?, key("restricted")?, key("commandCaps")?, key("toggleCaps")?);
+    // Caps of the units a script has changed them on.
+    let (mut order_bits, mut toggle_bits) = (0u32, 0u32);
     // Units with an upgrade queued or a restriction: their own sets.
     let mut own_sets: Vec<CategorySet> = Vec::new();
     for u in units {
@@ -610,6 +616,13 @@ fn unit_command_data(lua: &Lua, units: &[Obj<moho::UserUnit>]) -> LuaResult<(Vec
         part(&mut used, &bp)?;
         let Some(entry) = used.get_mut(&*bp).filter(|e| e.commands.is_some()) else { continue };
         entry.any = true;
+        match d.raw_get::<Option<u32>>(&command_caps_key)?.zip(d.raw_get::<Option<u32>>(&toggle_caps_key)?) {
+            Some((orders, toggles)) => {
+                order_bits |= orders;
+                toggle_bits |= toggles;
+            }
+            None => entry.caps = true,
+        }
         let mut upgrades: Vec<String> = Vec::new();
         if let Some(queue) = d.raw_get::<Option<LuaTable>>(&queue_key)? {
             for c in queue.sequence_values::<LuaTable>() {
@@ -642,14 +655,15 @@ fn unit_command_data(lua: &Lua, units: &[Obj<moho::UserUnit>]) -> LuaResult<(Vec
     // Orders are what any unit has; what can be built is what every unit can
     // build (the real game: engineer + factory, or engineer + tank, offer
     // nothing; `probe_ui_hover` build).
-    let (mut orders, mut toggles) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
     let empty = CategorySet::empty(domain.entries.len());
     let mut buildable: Option<CategorySet> = None;
     let mut meet = |set: &CategorySet| buildable = Some(buildable.as_ref().map_or_else(|| set.clone(), |b| b.intersection(set)));
     for e in used.values().filter(|e| e.any) {
         let c = e.commands.as_ref().expect("only blueprints that exist are used");
-        orders.extend(c.orders.iter().cloned());
-        toggles.extend(c.toggles.iter().cloned());
+        if e.caps {
+            order_bits |= c.orders;
+            toggle_bits |= c.toggles;
+        }
         if e.plain {
             meet(c.buildable.as_ref().unwrap_or(&empty));
         }
@@ -657,7 +671,18 @@ fn unit_command_data(lua: &Lua, units: &[Obj<moho::UserUnit>]) -> LuaResult<(Vec
     for o in &own_sets {
         meet(o);
     }
-    Ok((orders.into_iter().collect(), toggles.into_iter().collect(), EntityCategory(buildable.unwrap_or(empty))))
+    let named = |names: &[&str], bits: u32| {
+        let mut on: Vec<String> = names.iter().enumerate().filter(|(i, _)| bits & 1 << i != 0).map(|(_, n)| n.to_string()).collect();
+        on.sort_unstable();
+        on
+    };
+    use crate::engine::sim::unit_state::{cap_bit, COMMAND_CAPS, TOGGLE_CAPS};
+    // The script order is never listed, though a unit has the cap (the
+    // Nomads commander's blueprint; a tank given it): its buttons are the
+    // abilities' own. Nor is `RULEUCC_Invalid`. Every other command cap and
+    // every toggle cap is (`probe_script_click`: a tank given all of them).
+    order_bits &= !(cap_bit(&COMMAND_CAPS, "RULEUCC_Script").expect("a command cap") | cap_bit(&COMMAND_CAPS, "RULEUCC_Invalid").expect("a command cap"));
+    Ok((named(&COMMAND_CAPS, order_bits), named(&TOGGLE_CAPS, toggle_bits), EntityCategory(buildable.unwrap_or(empty))))
 }
 
 /// `loadstring`, on its own so it can be tested without the whole layer.

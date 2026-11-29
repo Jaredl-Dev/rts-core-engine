@@ -176,6 +176,7 @@ impl ApplicationHandler<UserEvent> for App {
             // Back over the window: its cursor is set again.
             WindowEvent::CursorEntered { .. } => s.os_cursor = None,
             // Moved to a screen of another density (a Resized follows).
+            WindowEvent::ScaleFactorChanged { .. } if s.fixed_scale => {}
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 s.scale_factor = *scale_factor as f32;
                 s.ui_resized = true;

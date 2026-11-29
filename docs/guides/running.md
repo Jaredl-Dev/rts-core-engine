@@ -203,6 +203,10 @@ cargo run -- --screenshot menu.png --ui-lua "<Lua that opens it>"
 In the main menu (no session), `--screenshot-tick` counts interface time (10 = 1 s) and is at least
 6 s, so the menu's opening animations have finished.
 
+`--ui-lua` code can use the mouse: `ConExecute('dev_mouse X Y')` moves it to a window point
+(physical pixels, as `--cursor`) and `ConExecute('dev_click X Y')` left-clicks there, through the
+same path as a real click (the interface first, then the world).
+
 ## Replays
 
 Every windowed game is recorded unless you pass `--no-record`. Recordings go to
@@ -273,6 +277,7 @@ and `--parent-pid` ([replays.md](../architecture/replays.md)). Networked games u
 | `--hold-shift` | Shift counts as held (screenshot queued orders, reclaim labels) |
 | `--prefs <file>` | the `Game.prefs` to read and save ([ui.md](../architecture/ui.md#preferences)). Screenshot runs use none unless given this |
 | `--window-size WxH` | the window's size in pixels, whatever the display (profile at another machine's resolution) |
+| `--ui-scale N` | the interface's scale (pixels per interface pixel), whatever the display's: `--ui-scale 1 --window-size 2560x1440` draws as a 2560x1440 screen at scale 1 does, for comparing screenshots with the real game's |
 | `--second-head <windowed\|offscreen\|w,h,hz>` | FAF's second head: a second window, drawn offscreen, or borderless on another monitor |
 | `--no-aa` | start with anti-aliasing off |
 | `--gpu-passes` | log each render pass's GPU time every 120 frames ([rendering.md](../architecture/rendering.md#gpu-time-per-pass---gpu-passes)) |

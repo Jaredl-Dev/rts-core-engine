@@ -787,6 +787,9 @@ pub struct UnitDetail {
     /// Blueprints its `BuildableCategory` allows but build restrictions
     /// forbid now (sorted ids).
     pub restricted: Vec<String>,
+    /// Its command and toggle caps now, when a script has changed them from
+    /// the blueprint's (`AddCommandCap`, `RemoveToggleCap`, ...).
+    pub caps: Option<(u32, u32)>,
     /// Unit statistics (`SetStat` / `UpdateStat`: veterancy level and
     /// experience, mass reclaimed, ...), name order, for the interface's
     /// `UserUnit:GetStat`.
@@ -2633,6 +2636,7 @@ fn debug_data(lua: &mlua::Lua, req: &DebugRequest, sink: &mut SnapshotSink) -> D
                         r.dedup();
                         r
                     },
+                    caps: ((u.command_caps, u.toggle_caps) != (u.blueprint_command_caps, u.blueprint_toggle_caps)).then_some((u.command_caps, u.toggle_caps)),
                     // `BTreeMap` iterates in name order (deterministic).
                     stats: u.stats.iter().map(|(k, v)| (k.clone(), *v as f32)).collect(),
                 })

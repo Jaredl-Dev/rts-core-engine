@@ -536,6 +536,7 @@ fn main() -> std::process::ExitCode {
             let (w, h) = v.split_once('x')?;
             Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
         }),
+        ui_scale: cli.ui_scale.filter(|s| s.is_finite() && *s > 0.0),
         hold_shift: cli.hold_shift,
         cursor: cli.cursor.as_deref().and_then(|v| {
             let (x, y) = v.split_once(',')?;
