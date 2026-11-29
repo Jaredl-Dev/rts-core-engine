@@ -48,8 +48,8 @@ pub struct PlayerCommand {
     /// A unit setting instead of an order (the order panel's toggles).
     pub toggle: Option<Toggle>,
     /// Script orders (`UNITCOMMAND_Script`, e.g. `TaskName = EnhanceTask`,
-    /// `Enhancement = ...`): the order table's string fields, in key order.
-    pub script: Vec<(String, String)>,
+    /// `Enhancement = ...`): the order table (the task's `commandData`).
+    pub script: Option<LuaData>,
     /// A `SimCallback` from the interface instead of an order: `units` is
     /// the sender's selection (when it asked for it), and nothing else is
     /// read.
@@ -77,19 +77,24 @@ impl SimCallback {
         let mut bytes = vec![self.with_selection as u8];
         LuaData::string(&self.func).encode(&mut bytes);
         self.args.encode(&mut bytes);
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
+        hex(&bytes)
     }
 
     fn decode(hex: &str) -> Result<Self, String> {
-        let bytes = (0..hex.len())
-            .step_by(2)
-            .map(|i| hex.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok()).ok_or_else(|| format!("bad callback hex `{hex}`")))
-            .collect::<Result<Vec<u8>, _>>()?;
+        let bytes = unhex(hex)?;
         let (&flag, mut rest) = bytes.split_first().ok_or("empty callback")?;
         let LuaData::String(func) = LuaData::decode(&mut rest)? else { return Err("callback without a function name".into()) };
         let args = LuaData::decode(&mut rest)?;
         Ok(SimCallback { func: String::from_utf8_lossy(&func).into_owned(), args, with_selection: flag != 0 })
     }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(hex: &str) -> Result<Vec<u8>, String> {
+    (0..hex.len()).step_by(2).map(|i| hex.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok()).ok_or_else(|| format!("bad hex `{hex}`"))).collect()
 }
 
 /// A setting a player changes on units.
@@ -237,7 +242,11 @@ pub fn encode(s: &Scheduled) -> String {
             Some(Toggle::AutoSurfaceMode(on)) => format!("u{}", on as u8),
             Some(Toggle::GameSpeed(step)) => format!("w{step}"),
         },
-        if c.script.is_empty() { "-".to_string() } else { c.script.iter().map(|(k, v)| format!("{}={}", escape(k), escape(v))).collect::<Vec<_>>().join(";") },
+        c.script.as_ref().map_or("-".to_string(), |d| {
+            let mut bytes = Vec::new();
+            d.encode(&mut bytes);
+            hex(&bytes)
+        }),
         c.callback.as_ref().map_or("-".to_string(), SimCallback::encode),
         encode_text(c.category.as_deref()),
         c.retarget.map_or("-".to_string(), |id| id.to_string()),
@@ -312,8 +321,18 @@ pub fn decode(line: &str) -> Result<Scheduled, String> {
         Some(hex) => Some(SimCallback::decode(hex)?),
     };
     let script = match script {
-        None | Some("-") => Vec::new(),
-        Some(s) => s.split(';').filter_map(|kv| kv.split_once('=')).map(|(k, v)| Ok((unescape(k)?, unescape(v)?))).collect::<Result<_, String>>()?,
+        None | Some("-") => None,
+        // Older recordings: `key=value;...` pairs of text (hex has no `=`).
+        Some(s) if s.contains('=') => {
+            let mut fields = s
+                .split(';')
+                .filter_map(|kv| kv.split_once('='))
+                .map(|(k, v)| Ok((LuaData::string(&unescape(k)?), LuaData::string(&unescape(v)?))))
+                .collect::<Result<Vec<_>, String>>()?;
+            fields.sort_by(|a, b| crate::engine::sim::lua_data::key_order(&a.0, &b.0));
+            Some(LuaData::Table(fields))
+        }
+        Some(s) => Some(LuaData::decode(&mut unhex(s)?.as_slice())?),
     };
     let toggle = match toggle {
         None | Some("-") => None,
@@ -386,6 +405,11 @@ pub fn decode(line: &str) -> Result<Scheduled, String> {
 mod tests {
     use super::*;
 
+    /// A script order's table of text fields (given in key order).
+    fn strings(fields: &[(&str, &str)]) -> LuaData {
+        LuaData::Table(fields.iter().map(|(k, v)| (LuaData::string(k), LuaData::string(v))).collect())
+    }
+
     fn cmd(army: u32) -> PlayerCommand {
         PlayerCommand {
             army,
@@ -398,7 +422,7 @@ mod tests {
             blueprint: None,
             count: 0,
             toggle: None,
-            script: Vec::new(),
+            script: None,
             callback: None,
             category: None,
             retarget: None,
@@ -421,7 +445,17 @@ mod tests {
             PlayerCommand { kind: CommandKind::Stop, units: vec![], toggle: Some(Toggle::GameSpeed(-3)), ..cmd(1) },
             PlayerCommand { kind: CommandKind::Stop, units: vec![], toggle: Some(Toggle::GameSpeed(4)), ..cmd(1) },
             PlayerCommand { kind: CommandKind::Stop, units: vec![], target: CommandTarget::Ground(FxVec3 { x: Fx::from_num(3), y: Fx::ZERO, z: Fx::from_num(-7) }), retarget: Some(41), ..cmd(1) },
-            PlayerCommand { kind: CommandKind::Script, script: vec![("Enhancement".into(), "AdvancedEngineering".into()), ("TaskName".into(), "EnhanceTask".into())], ..cmd(1) },
+            PlayerCommand { kind: CommandKind::Script, script: Some(strings(&[("Enhancement", "AdvancedEngineering"), ("TaskName", "EnhanceTask")])), ..cmd(1) },
+            // A targeted script order (`VerifyScriptCommand`'s table).
+            PlayerCommand {
+                kind: CommandKind::Script,
+                script: Some(LuaData::Table(vec![
+                    (LuaData::string("Location"), LuaData::Table(vec![(LuaData::number(1.0), LuaData::number(12.5)), (LuaData::number(2.0), LuaData::number(0.1))])),
+                    (LuaData::string("TaskName"), LuaData::string("TargetLocation")),
+                    (LuaData::string("UserValidated"), LuaData::Bool(true)),
+                ])),
+                ..cmd(1)
+            },
             PlayerCommand {
                 kind: CommandKind::Stop,
                 callback: Some(SimCallback {
@@ -434,7 +468,7 @@ mod tests {
             // Text a peer must read back exactly (a mod's names).
             PlayerCommand {
                 kind: CommandKind::Script,
-                script: vec![("Enhancement".into(), "Shield Upgrade;x=1 50%".into()), ("".into(), "-".into()), ("Name".into(), "tab\there é".into())],
+                script: Some(strings(&[("", "-"), ("Enhancement", "Shield Upgrade;x=1 50%"), ("Name", "tab\there é")])),
                 ..cmd(1)
             },
             PlayerCommand { kind: CommandKind::FormMove, formation: Some("Attack Formation".into()), blueprint: Some("".into()), ..cmd(1) },
@@ -458,6 +492,11 @@ mod tests {
         assert_eq!(decode(&line).unwrap(), s);
         assert!(decode("12 1 3 1 25 0 - - e5 4,9 - 0 - - - TECH1%20*%20LAND").unwrap().command.category == Some("TECH1 * LAND".into()));
         assert!(decode("12 1 3 1 2 1 - - e5 4,9").unwrap().command.category.is_none(), "older lines have no category");
+        assert_eq!(
+            decode("12 1 3 1 23 0 - - - 4 - 0 - TaskName=EnhanceTask;Enhancement=Shield%20Upgrade").unwrap().command.script,
+            Some(strings(&[("Enhancement", "Shield Upgrade"), ("TaskName", "EnhanceTask")])),
+            "older lines hold a script order as text pairs"
+        );
         assert!(decode("12 1 3 1 2 1 - - e5 4,9 - 0 - - - %zz").is_err(), "a bad escape fails");
         assert!(decode("12 1 3 1 2 1 - - e5 4,9 - 0 - - - -").unwrap().command.retarget.is_none(), "older lines move no command");
     }

@@ -139,8 +139,8 @@ pub struct UiOrder {
     pub clear: bool,
     /// A setting rather than an order.
     pub toggle: Option<crate::engine::sim::input::Toggle>,
-    /// Script orders: the order table's string fields, by key.
-    pub script: Vec<(String, String)>,
+    /// Script orders: the order table.
+    pub script: Option<crate::engine::sim::lua_data::LuaData>,
     /// A `SimCallback` (and the selection it carries in `units`).
     pub callback: Option<crate::engine::sim::input::SimCallback>,
 }
@@ -1665,7 +1665,50 @@ impl UserVm {
     /// Tells the interface about an order the player gave (moho's
     /// `OnCommandIssued(command)`, FAF's `commandmode.lua`: ends command
     /// mode unless shift-queued, per-type follow-ups, command feedback).
-    pub fn command_issued(&self, kind: crate::engine::sim::command::CommandKind, target: crate::engine::sim::command::CommandTarget, queue: bool, blueprint: Option<&str>, units: &[u32], script: &[(String, String)]) -> LuaResult<()> {
+    pub fn command_issued(&self, kind: crate::engine::sim::command::CommandKind, target: crate::engine::sim::command::CommandTarget, queue: bool, blueprint: Option<&str>, units: &[u32], script: Option<&crate::engine::sim::lua_data::LuaData>) -> LuaResult<()> {
+        let cmd = self.user_command(kind, target, queue, blueprint, units, script)?;
+        // A script order (an enhancement) is in its units' queues before
+        // FAF hears of it, as moho's are (units.lua).
+        if kind == crate::engine::sim::command::CommandKind::Script {
+            if let Some(f) = self.lua.globals().raw_get::<Option<LuaFunction>>("__engine_predict_command")? {
+                f.call::<()>((units, "Script", !queue))?;
+            }
+            let now = self.time();
+            let mut predicted = self.lua.remove_app_data::<PredictedOrders>().unwrap_or_default();
+            predicted.0.extend(units.iter().map(|&u| (u, now)));
+            self.lua.set_app_data(predicted);
+        }
+        let import: LuaFunction = self.lua.globals().get("import")?;
+        let cm: LuaTable = import.call("/lua/ui/game/commandmode.lua")?;
+        if let Some(f) = cm.get::<Option<LuaFunction>>("OnCommandIssued")? {
+            f.call::<()>(cmd)?;
+        }
+        Ok(())
+    }
+
+    /// A click on the world at `at` in the script command mode
+    /// (`RULEUCC_Script`: a unit ability aimed at a spot). FAF's
+    /// `VerifyScriptCommand` (`/lua/user/UserScriptCommand.lua`) is asked
+    /// about it, as moho asks: its table is the order's (the task's
+    /// `commandData`), but for `AuthorizedUnits`, the units the order goes
+    /// to. `None` when it leaves `UserValidated` unset: no order.
+    pub fn verify_script_command(&self, at: crate::engine::sim::math::FxVec3, queue: bool, selection: &[u32]) -> LuaResult<Option<(Vec<u32>, crate::engine::sim::lua_data::LuaData)>> {
+        use crate::engine::sim::command::{CommandKind, CommandTarget};
+        let cmd = self.user_command(CommandKind::Script, CommandTarget::Ground(at), queue, None, selection, None)?;
+        let import: LuaFunction = self.lua.globals().get("import")?;
+        let module: LuaTable = import.call("/lua/user/UserScriptCommand.lua")?;
+        let Some(verify) = module.get::<Option<LuaFunction>>("VerifyScriptCommand")? else { return Ok(None) };
+        let LuaValue::Table(result) = verify.call::<LuaValue>(cmd)? else { return Ok(None) };
+        if !matches!(result.raw_get::<LuaValue>("UserValidated")?, LuaValue::Boolean(true)) {
+            return Ok(None);
+        }
+        let units = result.raw_get::<Option<LuaTable>>("AuthorizedUnits")?.map(|t| orders::ids(&t)).unwrap_or_default();
+        result.raw_set("AuthorizedUnits", LuaNil)?;
+        Ok(Some((units, crate::engine::sim::lua_data::LuaData::from_lua(&LuaValue::Table(result)))))
+    }
+
+    /// An order as FAF's interface is handed it (moho's `UserCommand`).
+    fn user_command(&self, kind: crate::engine::sim::command::CommandKind, target: crate::engine::sim::command::CommandTarget, queue: bool, blueprint: Option<&str>, units: &[u32], script: Option<&crate::engine::sim::lua_data::LuaData>) -> LuaResult<LuaTable> {
         use crate::engine::sim::command::CommandTarget as T;
         let cmd = self.lua.create_table()?;
         cmd.set("CommandType", Self::command_type_name(kind))?;
@@ -1688,12 +1731,8 @@ impl UserVm {
             }
             _ => cmd.set("Blueprint", "")?,
         }
-        if !script.is_empty() {
-            let params = self.lua.create_table_with_capacity(0, script.len())?;
-            for (k, v) in script {
-                params.set(k.as_str(), v.as_str())?;
-            }
-            cmd.set("LuaParams", params)?;
+        if let Some(script) = script {
+            cmd.set("LuaParams", script.to_lua(&self.lua)?)?;
         }
         let t = self.lua.create_table()?;
         match target {
@@ -1721,23 +1760,7 @@ impl UserVm {
             }
         }
         cmd.set("Units", list)?;
-        // A script order (an enhancement) is in its units' queues before
-        // FAF hears of it, as moho's are (units.lua).
-        if kind == crate::engine::sim::command::CommandKind::Script {
-            if let Some(f) = self.lua.globals().raw_get::<Option<LuaFunction>>("__engine_predict_command")? {
-                f.call::<()>((units, "Script", !queue))?;
-            }
-            let now = self.time();
-            let mut predicted = self.lua.remove_app_data::<PredictedOrders>().unwrap_or_default();
-            predicted.0.extend(units.iter().map(|&u| (u, now)));
-            self.lua.set_app_data(predicted);
-        }
-        let import: LuaFunction = self.lua.globals().get("import")?;
-        let cm: LuaTable = import.call("/lua/ui/game/commandmode.lua")?;
-        if let Some(f) = cm.get::<Option<LuaFunction>>("OnCommandIssued")? {
-            f.call::<()>(cmd)?;
-        }
-        Ok(())
+        Ok(cmd)
     }
 
     /// Ends FAF's command mode (`isCancel`: the player cancelled it).

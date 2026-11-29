@@ -292,13 +292,7 @@ fn finish(lua: &Lua, c: &PlayerCommand, units: &[EntityId], target: CommandTarge
         // Script tasks (enhancements): the order table from its fields, as
         // `IssueScript` stores it.
         CommandKind::Script => {
-            if c.script.is_empty() {
-                return Ok(());
-            }
-            let order = lua.create_table()?;
-            for (k, v) in &c.script {
-                order.raw_set(k.as_str(), v.as_str())?;
-            }
+            let Some(LuaValue::Table(order)) = c.script.as_ref().map(|d| d.to_lua(lua)).transpose()? else { return Ok(()) };
             let handle = issue(lua, units, CommandKind::Script, CommandTarget::None, None, 0);
             crate::engine::api::script_task::store_order(lua, handle.0, order)?;
         }
@@ -432,7 +426,7 @@ mod tests {
             blueprint: None,
             count: 0,
             toggle: Some(crate::engine::sim::input::Toggle::BuildCount(1, -1)),
-            script: Vec::new(),
+            script: None,
             callback: None,
             category: None,
             retarget: None,

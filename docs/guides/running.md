@@ -203,6 +203,10 @@ cargo run -- --screenshot menu.png --ui-lua "<Lua that opens it>"
 In the main menu (no session), `--screenshot-tick` counts interface time (10 = 1 s) and is at least
 6 s, so the menu's opening animations have finished.
 
+`--ui-lua` code can use the mouse: `ConExecute('dev_mouse X Y')` moves it to a window point
+(physical pixels, as `--cursor`) and `ConExecute('dev_click X Y')` left-clicks there, through the
+same path as a real click (the interface first, then the world).
+
 ## Replays
 
 Every windowed game is recorded unless you pass `--no-record`. Recordings go to

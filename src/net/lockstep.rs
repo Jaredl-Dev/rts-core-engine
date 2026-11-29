@@ -946,7 +946,7 @@ fn speed_command(step: i32) -> crate::engine::sim::input::PlayerCommand {
         blueprint: None,
         count: 0,
         toggle: Some(crate::engine::sim::input::Toggle::GameSpeed(step)),
-        script: Vec::new(),
+        script: None,
         callback: None,
         category: None,
         retarget: None,

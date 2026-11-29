@@ -78,7 +78,7 @@ impl Bot {
             blueprint: None,
             count: 0,
             toggle: None,
-            script: Vec::new(),
+            script: None,
             callback: None,
             category: None,
             retarget: None,

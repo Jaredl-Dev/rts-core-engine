@@ -597,9 +597,9 @@ fn issued_orders_end_command_mode() {
     let start = "import('/lua/ui/game/commandmode.lua').StartCommandMode('order', { name = 'RULEUCC_Attack' })";
     vm.lua().load(start).exec().unwrap();
     let at = CommandTarget::Ground(FxVec3::from_f64(100.0, 10.0, 100.0));
-    vm.command_issued(CommandKind::Attack, at, true, None, &[], &[]).unwrap();
+    vm.command_issued(CommandKind::Attack, at, true, None, &[], None).unwrap();
     assert!(vm.command_mode().unwrap().is_some(), "a queued order keeps the mode");
-    vm.command_issued(CommandKind::Attack, at, false, None, &[], &[]).unwrap();
+    vm.command_issued(CommandKind::Attack, at, false, None, &[], None).unwrap();
     assert_eq!(vm.command_mode().unwrap(), None, "an order ends it");
 }
 
@@ -1650,7 +1650,7 @@ fn issued_orders_leave_feedback_markers() {
     vm.start_hud().expect("game interface");
     vm.frame(1.0 / 60.0).unwrap();
     let at = CommandTarget::Ground(FxVec3::from_f64(100.0, 10.0, 120.0));
-    vm.command_issued(CommandKind::Move, at, false, None, &[], &[]).unwrap();
+    vm.command_issued(CommandKind::Move, at, false, None, &[], None).unwrap();
     let meshes = vm.interface_meshes();
     let marker = meshes.iter().find(|m| m.mesh.eq_ignore_ascii_case("/meshes/game/Move_lod0.scm")).unwrap_or_else(|| panic!("a move marker: {meshes:?}"));
     assert_eq!(marker.shader, "CommandFeedback");
@@ -2482,8 +2482,9 @@ fn enhancement_orders_reach_the_enhancement_queue() {
     vm.start_hud().expect("game interface");
     vm.set_world(vec![UnitInfo { id: 42, blueprint: "uel0001".into(), army: 1, health: 1.0, max_health: 100.0, build_rate: 0.0, build: 1.0, position: [100.0, 20.0, 200.0], work: 0.0, shield: 0.0, detail: None }]);
     vm.frame(1.0 / 60.0).unwrap();
-    let script = [("TaskName".to_string(), "EnhanceTask".to_string()), ("Enhancement".to_string(), "AdvancedEngineering".to_string())];
-    vm.command_issued(CommandKind::Script, CommandTarget::None, false, None, &[42], &script).unwrap();
+    let text = rts_core_engine::engine::sim::lua_data::LuaData::string;
+    let script = rts_core_engine::engine::sim::lua_data::LuaData::Table(vec![(text("Enhancement"), text("AdvancedEngineering")), (text("TaskName"), text("EnhanceTask"))]);
+    vm.command_issued(CommandKind::Script, CommandTarget::None, false, None, &[42], Some(&script)).unwrap();
     let queued: Option<String> = vm
         .lua()
         .load("local q = import('/lua/ui/notify/enhancementqueue.lua').getEnhancementQueue()['42'] return q and q[1] and q[1].Name")
@@ -2509,7 +2510,7 @@ fn assisting_a_tech2_extractor_caps_it_with_storages() {
     // The order table as FAF's exe hands it over (FAF probe probe_guardcmd):
     // the guarded unit's blueprint, its id and position.
     vm.lua().load("local cm = import('/lua/ui/game/commandmode.lua') local f = cm.OnCommandIssued cm.OnCommandIssued = function(c) SeenCommand = c return f(c) end").exec().unwrap();
-    vm.command_issued(CommandKind::Guard, CommandTarget::Entity(43), false, None, &[42], &[]).unwrap();
+    vm.command_issued(CommandKind::Guard, CommandTarget::Entity(43), false, None, &[42], None).unwrap();
     let seen: String = vm.lua().load("local c = SeenCommand return c.Blueprint .. ' ' .. c.Target.Type .. ' ' .. c.Target.EntityId .. ' ' .. c.Target.Position[1]").eval().unwrap();
     assert_eq!(seen, "ueb1202 Entity 43 110");
     let callbacks: Vec<_> = vm.take_orders().unwrap().into_iter().filter_map(|o| o.callback.map(|c| (c.func, o.units))).collect();
@@ -2538,8 +2539,9 @@ fn enhancement_orders_stay_queued_until_the_sim_confirms() {
     // What the enhancement tab writes into the blueprint's entries when it opens.
     vm.lua().load("for name, t in __blueprints['uel0001'].Enhancements do if type(t) == 'table' and t.Slot then t.ID = name t.UnitID = 'uel0001' end end").exec().unwrap();
     for enhancement in ["AdvancedEngineering", "Shield"] {
-        let script = [("TaskName".to_string(), "EnhanceTask".to_string()), ("Enhancement".to_string(), enhancement.to_string())];
-        vm.command_issued(CommandKind::Script, CommandTarget::None, true, None, &[42], &script).unwrap();
+        let text = rts_core_engine::engine::sim::lua_data::LuaData::string;
+        let script = rts_core_engine::engine::sim::lua_data::LuaData::Table(vec![(text("Enhancement"), text(enhancement)), (text("TaskName"), text("EnhanceTask"))]);
+        vm.command_issued(CommandKind::Script, CommandTarget::None, true, None, &[42], Some(&script)).unwrap();
     }
     let state = || -> String {
         vm.lua()
@@ -2561,7 +2563,7 @@ fn enhancement_orders_stay_queued_until_the_sim_confirms() {
     vm.update_units(&[acu(vec![(script, None, 1, [0.0; 3]), (script, None, 1, [0.0; 3])])]).unwrap();
     assert_eq!(state(), "AdvancedEngineering,Shield | Script,Script");
     // An order the sim never confirms goes after 2 s.
-    vm.command_issued(CommandKind::Script, CommandTarget::None, false, None, &[42], &[]).unwrap();
+    vm.command_issued(CommandKind::Script, CommandTarget::None, false, None, &[42], None).unwrap();
     assert_eq!(state().split(" | ").nth(1), Some("Script"), "an unqueued order replaces the queue");
     for _ in 0..150 {
         vm.frame(1.0 / 60.0).unwrap();
@@ -3709,4 +3711,35 @@ fn key_bindings_dialog_resets_to_defaults() {
     click(&vm, "Close", false);
     assert!(stops(&vm, "S"), "S stops again");
     assert!(!stops(&vm, "H"));
+}
+
+/// A click in the script command mode (a unit ability aimed at a spot):
+/// FAF's `VerifyScriptCommand` says whether it's an order, for which units,
+/// and what the order holds. Its `AuthorizedUnits` stay in the interface.
+#[test]
+fn script_mode_click_is_verified_by_faf() {
+    use rts_core_engine::engine::sim::lua_data::LuaData;
+    use rts_core_engine::engine::sim::math::FxVec3;
+    use rts_core_engine::ui::UnitInfo;
+    let Some(vm) = vm() else { return };
+    vm.set_screen(1280.0, 720.0).unwrap();
+    vm.start_hud().expect("game interface");
+    vm.set_world(vec![UnitInfo { id: 42, blueprint: "xab3301".into(), army: 1, health: 1.0, max_health: 100.0, build_rate: 0.0, build: 1.0, position: [100.0, 20.0, 200.0], work: 0.0, shield: 0.0, detail: None }]);
+    vm.frame(1.0 / 60.0).unwrap();
+    let at = FxVec3::from_f64(300.0, 20.0, 500.0);
+    vm.lua().load("import('/lua/ui/game/commandmode.lua').StartCommandMode('order', { name = 'RULEUCC_Script', AbilityName = 'TargetLocation', TaskName = 'TargetLocation' })").exec().unwrap();
+    let (units, script) = vm.verify_script_command(at, false, &[42]).unwrap().expect("an order");
+    assert_eq!(units, [42]);
+    let (text, number) = (LuaData::string, LuaData::number);
+    assert_eq!(
+        script,
+        LuaData::Table(vec![
+            (text("Location"), LuaData::Table(vec![(number(1.0), number(300.0)), (number(2.0), number(20.0)), (number(3.0), number(500.0))])),
+            (text("TaskName"), text("TargetLocation")),
+            (text("UserValidated"), LuaData::Bool(true)),
+        ])
+    );
+    // In another order's mode FAF leaves the click unvalidated: no order.
+    vm.lua().load("import('/lua/ui/game/commandmode.lua').StartCommandMode('order', { name = 'RULEUCC_Attack' })").exec().unwrap();
+    assert_eq!(vm.verify_script_command(at, false, &[42]).unwrap(), None);
 }

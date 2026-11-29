@@ -505,7 +505,7 @@ fn cheat_menu_spawns_on_a_unitless_build() {
         .load("import('/lua/ui/game/commandmode.lua').StartCommandMode('build', { name = 'uel0201', cheat = true, army = 1, count = 2, vet = 0, yaw = 0, rand = 0 })")
         .exec()
         .unwrap();
-    vm.command_issued(CommandKind::BuildMobile, CommandTarget::Ground(FxVec3::from_f64(100.0, 20.0, 100.0)), false, Some("uel0201"), &[], &[]).unwrap();
+    vm.command_issued(CommandKind::BuildMobile, CommandTarget::Ground(FxVec3::from_f64(100.0, 20.0, 100.0)), false, Some("uel0201"), &[], None).unwrap();
     let orders = vm.take_orders().unwrap();
     let spawn = orders.iter().filter_map(|o| o.callback.as_ref()).map(|c| format!("{c:?}")).find(|c| c.contains("CheatSpawnUnit"));
     assert!(spawn.is_some(), "no CheatSpawnUnit callback: {orders:?}");
