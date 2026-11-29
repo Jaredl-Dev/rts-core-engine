@@ -135,7 +135,7 @@ impl Driver {
             return;
         }
         let Some(vm) = self.booting.take() else { return };
-        let campaign_mode = w.pending_sync.iter().any(|v| v.sets_campaign_mode());
+        let campaign_mode = w.campaign_mode;
         self.player.adopt_army(w.local_army, false);
         let observer = self.player.player.is_none();
         let started = vm

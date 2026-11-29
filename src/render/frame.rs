@@ -942,7 +942,7 @@ fn update_ui(s: &mut RenderState, dt: f32) {
         let _s = rts_core_engine::prof_span!("interface start (CreateUI)");
         // FAF builds the interface by the flag (`UserVm::start_hud_with`);
         // the Sync tables themselves go to `OnSync` below as always.
-        let campaign_mode = s.world.pending_sync.iter().any(|v| v.sets_campaign_mode());
+        let campaign_mode = s.world.campaign_mode;
         // A lobby's game: the player commands the army the sim gave them
         // (a replay's recorder's army isn't the viewer's).
         s.player.adopt_army(s.world.local_army, s.replay);

@@ -56,12 +56,6 @@ impl SyncValue {
         })
     }
 
-    /// Whether this beat's `Sync` sets `Sync.CampaignMode`.
-    pub fn sets_campaign_mode(&self) -> bool {
-        let SyncValue::Table(pairs) = self else { return false };
-        pairs.iter().any(|(k, v)| matches!(k, SyncValue::Str(k) if k == "CampaignMode") && !matches!(v, SyncValue::Nil | SyncValue::Bool(false)))
-    }
-
     pub fn is_empty_table(&self) -> bool {
         matches!(self, SyncValue::Table(p) if p.is_empty())
     }
@@ -72,9 +66,29 @@ impl SyncValue {
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct PendingSync(pub Vec<SyncValue>);
 
+/// The sim has set `Sync.CampaignMode` at some beat (app data, kept in
+/// keyframes). FAF builds the game interface by the flag, and a map sets it
+/// once at its start: an interface built later (after a replay seek loads a
+/// keyframe) is told by this, not by that beat's `Sync`.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub struct CampaignMode(pub bool);
+
+/// Whether the sim has set `Sync.CampaignMode` ([`CampaignMode`]).
+pub fn campaign_mode(lua: &Lua) -> bool {
+    lua.app_data_ref::<CampaignMode>().is_some_and(|c| c.0)
+}
+
 /// End of beat, before `ResetSyncTable`: copies `Sync` for the user layer
 /// if a renderer is attached.
 pub fn capture(lua: &Lua) -> LuaResult<()> {
+    // With a renderer or not: a keyframe written by the play-ahead process
+    // has to carry the flag too.
+    if !campaign_mode(lua)
+        && let Some(sync) = lua.globals().raw_get::<Option<LuaTable>>("Sync")?
+        && !matches!(sync.raw_get::<LuaValue>("CampaignMode")?, LuaValue::Nil | LuaValue::Boolean(false))
+    {
+        lua.set_app_data(CampaignMode(true));
+    }
     if lua.app_data_ref::<crate::engine::snapshot::SnapshotSink>().is_none() {
         return Ok(());
     }
@@ -99,6 +113,24 @@ pub fn capture(lua: &Lua) -> LuaResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Sync.CampaignMode` is set at one beat (a map's `OnPopulate`) and
+    /// remembered: with no renderer too, and after `Sync` is reset.
+    #[test]
+    fn campaign_mode_is_remembered_after_its_beat() {
+        let lua = Lua::new();
+        lua.load("Sync = { Score = 1 }").exec().unwrap();
+        capture(&lua).unwrap();
+        assert!(!campaign_mode(&lua));
+        lua.load("Sync.CampaignMode = true").exec().unwrap();
+        capture(&lua).unwrap();
+        assert!(campaign_mode(&lua));
+        lua.load("Sync = {}").exec().unwrap();
+        capture(&lua).unwrap();
+        assert!(campaign_mode(&lua));
+        let saved = postcard::to_allocvec(&*lua.app_data_ref::<CampaignMode>().unwrap()).unwrap();
+        assert!(postcard::from_bytes::<CampaignMode>(&saved).unwrap().0);
+    }
 
     #[test]
     fn values_round_trip_without_functions() {
