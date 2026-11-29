@@ -2077,7 +2077,10 @@ pub fn render_frame(s: &mut RenderState) {
         particles: s.world.frame.particles,
         log_lines: s.collector.len(),
         frame_history: s.frame_times.samples().collect(),
-        tick_history: s.tick_times.samples().collect(),
+        // The last 10 game seconds, about the span of the frame graph (all 300
+        // ticks barely scrolled and held a spawn spike for 30 s or more). The
+        // p50 / p99 readouts still use the whole window.
+        tick_history: s.tick_times.recent(100).collect(),
     };
     let mut bar = std::mem::take(&mut s.bar);
     let cursor_hint = s.player.cursor_hint();
