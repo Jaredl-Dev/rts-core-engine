@@ -2,7 +2,7 @@ cargo-features = ["codegen-backend"]
 
 [package]
 name = "rts-core-engine"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 repository = "https://github.com/ThomasMonkman/rts-core-engine"
 # Never published to crates.io (cargo-about then leaves it out of the
