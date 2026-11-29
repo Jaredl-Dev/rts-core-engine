@@ -97,7 +97,10 @@ only rebuilt when that part changed, so a big selection doesn't make thousands o
 
 **Selection.** When the renderer's selection changes, `UserVm::set_selection` runs FAF's
 `gamemain.OnSelectionChanged`, so the unit view, orders and construction panels follow it. Details
-arrive a beat after the selection, so the interface re-runs it when they do. Selecting from the
+arrive a beat after the selection, so the interface re-runs it when they do. The re-runs the engine
+makes on its own (selected units lost, their command data changed) are paced by their cost
+(`render::frame::SelectionPacing`): FAF's callback takes ~80 ms for 10k units, and a battle kills
+selected units every beat. Lost units leave `GetSelectedUnits` at once. Selecting from the
 interface (`SelectUnits`, `UISelectionByCategory`) is synchronous as in moho: `GetSelectedUnits()`
 and selection orders see it on the next line, and the renderer adopts it at the end of the frame.
 

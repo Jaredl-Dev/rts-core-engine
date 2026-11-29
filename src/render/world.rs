@@ -844,6 +844,23 @@ impl World {
         self.latest.as_ref().map(|s| &s.debug)
     }
 
+    /// The interface's data of the units `ids` (sorted) that are interface
+    /// units now, with their details when the snapshot carries them. The
+    /// details are looked up by id (a selection of thousands has as many
+    /// details: a scan per unit was quadratic).
+    pub fn interface_units(&self, ids: &[u32]) -> Vec<rts_core_engine::ui::UnitInfo> {
+        let details: std::collections::BTreeMap<u32, &crate::engine::snapshot::UnitDetail> =
+            self.debug().map(|d| d.units.iter().map(|u| (u.id, u)).collect()).unwrap_or_default();
+        ids.iter()
+            .filter_map(|&id| self.entities().binary_search_by_key(&id, |e| e.id).ok().map(|i| &self.entities()[i]))
+            .filter(|e| e.is_interface_unit())
+            .map(|e| rts_core_engine::ui::UnitInfo {
+                detail: details.get(&e.id).map(|&d| d.clone()),
+                ..rts_core_engine::ui::UnitInfo::from_view(e, self.blueprint_name(e.blueprint))
+            })
+            .collect()
+    }
+
     /// Sets the interface's team colours (`None`: the mode is off).
     pub fn set_team_colors(&mut self, colors: Option<Vec<u32>>) {
         self.team_colors = colors;

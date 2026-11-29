@@ -1262,18 +1262,6 @@ fn update_ui(s: &mut RenderState, dt: f32) {
         s.world.set_team_colors(team);
         s.ui_team_colors = version;
     }
-    // The selection the interface shows: units' data, then FAF's
-    // OnSelectionChanged when it changed.
-    let infos = |scene: &crate::render::world::World, ids: &[u32]| -> Vec<rts_core_engine::ui::UnitInfo> {
-        ids.iter()
-            .filter_map(|&id| scene.entities().binary_search_by_key(&id, |e| e.id).ok().map(|i| &scene.entities()[i]))
-            .filter(|e| e.is_interface_unit())
-            .map(|e| rts_core_engine::ui::UnitInfo {
-                detail: scene.debug().and_then(|d| d.units.iter().find(|u| u.id == e.id).cloned()),
-                ..rts_core_engine::ui::UnitInfo::from_view(e, scene.blueprint_name(e.blueprint))
-            })
-            .collect()
-    };
     // The sim's Sync tables, in order (FAF's OnSync).
     let sync_span = rts_core_engine::prof_span!("interface sync");
     for v in std::mem::take(&mut s.world.pending_sync) {
@@ -1337,11 +1325,30 @@ fn update_ui(s: &mut RenderState, dt: f32) {
             .or_else(|| s.world.camera().map(|c| c.target))
             .map(Into::into),
     });
-    if s.player.selection != s.ui_selection {
+    // The selection the interface shows: units' data, then FAF's
+    // OnSelectionChanged when it changed. Selected units lost (killed, gone
+    // from sight) leave `GetSelectedUnits` at once, but the callback for
+    // them is paced ([`SelectionPacing`]).
+    if s.player.selection != s.ui_selection || s.ui_selection_pacing.due() {
         let _s = rts_core_engine::prof_span!("interface selection");
-        let _ = vm.update_units(&infos(&s.world, &s.player.selection));
-        if let Err(e) = vm.set_selection(&s.player.selection) {
-            tracing::warn!("UI selection: {e}");
+        let lost_only = s.player.selection != s.ui_selection && lost_only(&s.ui_selection, &s.player.selection, |id| selectable_unit(&s.world, id));
+        if lost_only && !s.ui_selection_pacing.ready() {
+            if let Err(e) = vm.trim_selection(&s.player.selection) {
+                tracing::warn!("UI selection: {e}");
+            }
+            s.ui_selection_pacing.lost = true;
+        } else {
+            let started = std::time::Instant::now();
+            let _ = vm.update_units(&s.world.interface_units(&s.player.selection));
+            let told = if s.player.selection == s.ui_selection && !s.ui_selection_pacing.lost {
+                vm.refresh_selection()
+            } else {
+                vm.set_selection(&s.player.selection)
+            };
+            if let Err(e) = told {
+                tracing::warn!("UI selection: {e}");
+            }
+            s.ui_selection_pacing.ran(started.elapsed());
         }
         s.ui_selection = s.player.selection.clone();
     }
@@ -1424,13 +1431,22 @@ fn update_ui(s: &mut RenderState, dt: f32) {
         }
         let _ = world_span;
         let known_span = rts_core_engine::prof_span!("beat: held units refresh");
-        let _ = vm.refresh_held_units(&s.ui_selection, |others| infos(&s.world, others));
+        let _ = vm.refresh_held_units(&s.ui_selection, |others| s.world.interface_units(others));
         let _ = known_span;
         {
             let _s = rts_core_engine::prof_span!("beat: selection refresh");
-            if vm.update_units(&infos(&s.world, &s.ui_selection)).unwrap_or(false)
-                && let Err(e) = vm.refresh_selection() {
-                tracing::warn!("UI selection refresh: {e}");
+            // Their command data changed: OnSelectionChanged again, paced
+            // as lost units are.
+            if vm.update_units(&s.world.interface_units(&s.ui_selection)).unwrap_or(false) {
+                if s.ui_selection_pacing.ready() {
+                    let started = std::time::Instant::now();
+                    if let Err(e) = vm.refresh_selection() {
+                        tracing::warn!("UI selection refresh: {e}");
+                    }
+                    s.ui_selection_pacing.ran(started.elapsed());
+                } else {
+                    s.ui_selection_pacing.refresh = true;
+                }
             }
         }
         // The construction panel's factory when it isn't selected (a mobile
@@ -1525,6 +1541,63 @@ fn update_ui(s: &mut RenderState, dt: f32) {
     }
     let _ = draw_list_span;
     s.ui_items = items;
+}
+
+/// Pacing of the selection callbacks the engine makes on its own: FAF's
+/// `OnSelectionChanged` re-run when selected units are lost or their
+/// command data changes (FAF expects the former: gamemain restores the
+/// command mode when only removals come). It costs time in the selection's
+/// size (FAF's panels filter the whole selection several times: about
+/// 50 ms for 9000 aircraft). In a big battle selected units die
+/// every beat, so a large selection kept the render thread in the callback
+/// (a frozen window). A run waits until [`Self::FACTOR`] times the last
+/// run's cost has passed since it, so these take at most about a fifth of
+/// the frame time; a small selection's are as prompt as before. The
+/// player's own selection changes are never held back.
+#[derive(Default)]
+pub struct SelectionPacing {
+    /// When the last callback ran, and what it cost.
+    last: Option<(std::time::Instant, std::time::Duration)>,
+    /// Selected units were lost since the callback last ran.
+    pub lost: bool,
+    /// The selection's command data changed since it last ran.
+    pub refresh: bool,
+}
+
+impl SelectionPacing {
+    const FACTOR: u32 = 4;
+
+    /// May a paced callback run now?
+    pub fn ready(&self) -> bool {
+        self.last.is_none_or(|(at, cost)| at.elapsed() >= cost * Self::FACTOR)
+    }
+
+    /// A held-back callback is waiting and may run now.
+    pub fn due(&self) -> bool {
+        (self.lost || self.refresh) && self.ready()
+    }
+
+    /// The callback ran (for any reason), taking `cost`.
+    pub fn ran(&mut self, cost: std::time::Duration) {
+        self.last = Some((std::time::Instant::now(), cost));
+        self.lost = false;
+        self.refresh = false;
+    }
+}
+
+/// Whether `new` is `old` (both sorted) less units that aren't `live`
+/// (selectable, as [`super::player::PlayerControl::prune`] keeps): killed
+/// or gone, not deselected by the player.
+fn lost_only(old: &[u32], new: &[u32], live: impl Fn(u32) -> bool) -> bool {
+    new.iter().all(|id| old.binary_search(id).is_ok()) && old.iter().filter(|id| new.binary_search(id).is_err()).all(|&id| !live(id))
+}
+
+/// Is `id` a selectable unit in the scene (see [`lost_only`])?
+fn selectable_unit(scene: &crate::render::world::World, id: u32) -> bool {
+    scene.entities().binary_search_by_key(&id, |e| e.id).is_ok_and(|i| {
+        let e = &scene.entities()[i];
+        e.kind.is_unit() && !e.in_builder
+    })
 }
 
 /// The minimap's map preview (the `.scmap`'s image, uploaded as
@@ -2217,6 +2290,37 @@ mod follow_middle_tests {
         assert!(gone.is_empty());
     }
 
+}
+
+#[cfg(test)]
+mod selection_pacing_tests {
+    use super::{lost_only, SelectionPacing};
+    use std::time::Duration;
+
+    /// Only units no longer live leaving the selection count as lost; a
+    /// unit the player deselected, or one added, doesn't.
+    #[test]
+    fn only_dead_units_leaving_count_as_lost() {
+        let live = |id: u32| id != 3;
+        assert!(lost_only(&[1, 2, 3], &[1, 2], live));
+        assert!(!lost_only(&[1, 2, 3], &[1, 3], live), "2 deselected");
+        assert!(!lost_only(&[1, 3], &[1, 2], live), "2 added");
+    }
+
+    /// A paced callback waits FACTOR times the last one's cost; a cheap
+    /// one is ready again at once.
+    #[test]
+    fn a_costly_callback_holds_the_next_back() {
+        let mut p = SelectionPacing::default();
+        assert!(p.ready() && !p.due());
+        p.ran(Duration::from_secs(60));
+        p.lost = true;
+        assert!(!p.ready() && !p.due());
+        p.ran(Duration::ZERO);
+        assert!(!p.lost && p.ready());
+        p.refresh = true;
+        assert!(p.due());
+    }
 }
 
 #[cfg(test)]

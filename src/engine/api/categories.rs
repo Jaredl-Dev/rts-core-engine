@@ -199,6 +199,65 @@ fn index_of_in(lua: &Lua, domain: &dyn Fn() -> LuaResult<Arc<CategoryDomain>>, v
     index_of_slow(&*domain()?, value)
 }
 
+/// [`index_of_in`] over a whole list in one call (FAF filters selections of
+/// thousands of units several times per selection change): the lookups
+/// that don't depend on the unit are made once, and each blueprint id
+/// string is matched to its category index once.
+struct Batch {
+    domain: Arc<CategoryDomain>,
+    /// `_id` and `bp` (none before `register`).
+    keys: Option<(LuaString, LuaString)>,
+    /// The engine entity key, when engine entities can be met (sim VM).
+    c_object: Option<LuaString>,
+    /// `__engine_unit_data` (user VM).
+    user_data: Option<LuaTable>,
+    /// Blueprint id strings met and their index. The strings are held here
+    /// (and immutable), so a pointer identifies the text.
+    names: Vec<(LuaString, Option<u32>)>,
+}
+
+impl Batch {
+    fn new(lua: &Lua) -> LuaResult<Self> {
+        let domain = domain(lua)?;
+        let Some(k) = lua.app_data_ref::<Keys>() else { return Ok(Self { domain, keys: None, c_object: None, user_data: None, names: Vec::new() }) };
+        let has_world = lua.app_data_ref::<crate::engine::sim::entity::EntityWorld>().is_some();
+        Ok(Self {
+            domain,
+            keys: Some((k.user_id.clone(), k.user_bp.clone())),
+            c_object: has_world.then(|| k.c_object.clone()),
+            user_data: lua.globals().raw_get::<Option<LuaTable>>(&k.user_data)?,
+            names: Vec::new(),
+        })
+    }
+
+    /// As [`index_of_in`].
+    fn index(&mut self, lua: &Lua, value: &LuaValue, drop_destroyed: bool) -> LuaResult<Option<u32>> {
+        let (LuaValue::Table(t), Some((user_id, user_bp))) = (value, &self.keys) else {
+            return index_of_slow(&self.domain, value);
+        };
+        if let Some(c_object) = &self.c_object
+            && let LuaValue::UserData(_) = t.raw_get::<LuaValue>(c_object)? {
+            // An engine entity.
+            let d = self.domain.clone();
+            return index_of_in(lua, &|| Ok(d.clone()), value, drop_destroyed);
+        }
+        let id = t.raw_get::<LuaValue>(user_id)?;
+        if let (LuaValue::Integer(_) | LuaValue::Number(_), Some(data)) = (&id, &self.user_data) {
+            // A dead unit (its data dropped) is in no category.
+            let Some(unit) = data.raw_get::<Option<LuaTable>>(id)? else { return Ok(None) };
+            let LuaValue::String(bp) = unit.raw_get::<LuaValue>(user_bp)? else { return Ok(None) };
+            let at = bp.to_pointer();
+            if let Some((_, i)) = self.names.iter().find(|(s, _)| s.to_pointer() == at) {
+                return Ok(*i);
+            }
+            let i = self.domain.index_of(&bp.to_str()?);
+            self.names.push((bp, i));
+            return Ok(i);
+        }
+        index_of_slow(&self.domain, value)
+    }
+}
+
 fn index_of_slow(domain: &CategoryDomain, value: &LuaValue) -> LuaResult<Option<u32>> {
     Ok(match value {
         LuaValue::String(s) => domain.index_of(&s.to_str()?),
@@ -243,11 +302,11 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             |lua, (cat, list): (LuaUserDataRef<EntityCategory>, Option<List<LuaValue>>)| {
                 let out = List::<LuaValue>::new(lua.create_table()?);
                 let Some(list) = list else { return Ok(out) };
-                let d = domain(lua)?;
+                let mut batch = Batch::new(lua)?;
                 let mut n = 0;
                 for v in list.sequence_values::<LuaValue>() {
                     let v = v?;
-                    if index_of_in(lua, &|| Ok(d.clone()), &v, true)?.is_some_and(|i| cat.0.contains(i)) {
+                    if batch.index(lua, &v, true)?.is_some_and(|i| cat.0.contains(i)) {
                         n += 1;
                         out.raw_set(n, v)?;
                     }
@@ -262,11 +321,11 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         EntityCategoryFilterOut = |lua, (cat, list): (LuaUserDataRef<EntityCategory>, Option<List<LuaValue>>)| {
             let out = List::<LuaValue>::new(lua.create_table()?);
             let Some(list) = list else { return Ok(out) };
-            let d = domain(lua)?;
+            let mut batch = Batch::new(lua)?;
             let mut n = 0;
             for v in list.sequence_values::<LuaValue>() {
                 let v = v?;
-                if !index_of(lua, &|| Ok(d.clone()), &v)?.is_some_and(|i| cat.0.contains(i)) {
+                if !batch.index(lua, &v, false)?.is_some_and(|i| cat.0.contains(i)) {
                     n += 1;
                     out.raw_set(n, v)?;
                 }
@@ -301,10 +360,10 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         /// Moho's (SupremeCommander.exe; FAF's annotations: sim); ours in both VMs.
         EntityCategoryCount = |lua, (cat, list): (LuaUserDataRef<EntityCategory>, Option<List<LuaValue>>)| {
             let Some(list) = list else { return Ok(0) };
-            let d = domain(lua)?;
+            let mut batch = Batch::new(lua)?;
             let mut n = 0;
             for v in list.sequence_values::<LuaValue>() {
-                if index_of(lua, &|| Ok(d.clone()), &v?)?.is_some_and(|i| cat.0.contains(i)) {
+                if batch.index(lua, &v?, false)?.is_some_and(|i| cat.0.contains(i)) {
                     n += 1;
                 }
             }
