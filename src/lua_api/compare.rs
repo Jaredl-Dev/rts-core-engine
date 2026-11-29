@@ -9,6 +9,7 @@ use std::fmt::Write;
 use std::path::Path;
 
 use super::emit::signature;
+use super::origin;
 use super::registry::{ApiRegistry, Scope, Status};
 use super::ty::LuaTy;
 
@@ -56,30 +57,16 @@ pub const UNTAGGED: &[(&str, &str)] = &[("/engine/user/cameraimpl.lua", "CameraI
 /// Functions we register that FAF's annotations don't declare, whose origin
 /// is checked: (scope label, name, origin). The report lists them
 /// apart, so an unexplained one stands out. Each one's doc says more.
+/// Ours (new, or changed on purpose) are in [`origin::MARKS`] instead, which
+/// the API browser shows too.
 pub const ORIGINS: &[(&str, &str, &str)] = &[
-    ("`Replay` table", "AddEvent", "ours: the replay timeline"),
-    ("`Replay` table", "GetEvents", "ours: the replay timeline"),
-    ("`Replay` table", "GetLength", "ours: the replay timeline"),
-    ("`Replay` table", "GetSeekTarget", "ours: the replay timeline"),
-    ("`Replay` table", "IsSeeking", "ours: the replay timeline"),
-    ("`Replay` table", "Seek", "ours: the replay timeline"),
     ("`debug` table", "getinfo", "Lua 5.0's, which FAF's code calls (Luau has `debug.info`)"),
     ("globals", "dofile", "Lua's standard library"),
-    ("globals", "require", "Lua's standard library (disabled: scripts load through import)"),
     ("globals", "repr", "FAF's (`/lua/system/repr.lua`), provided before it loads"),
-    ("globals", "EntityCategoryFilterOut", "moho's, user VM only (MohoEngine.dll); ours in both"),
-    ("globals", "EntityCategoryCount", "moho's, sim (SupremeCommander.exe); ours in both"),
-    ("globals", "GetUnitBlueprintByName", "moho's, sim only (MohoEngine.dll); ours in both"),
-    ("`moho.entity_methods`", "HideBone", "moho's on units only (MohoEngine.dll); ours on any entity"),
-    ("`moho.entity_methods`", "ShowBone", "moho's on units only (MohoEngine.dll); ours on any entity"),
-    ("`moho.entity_methods`", "RevertCollisionShape", "moho's on units only (MohoEngine.dll); ours on any entity"),
-    ("`moho.IEffect`", "BeenDestroyed", "moho's on entities, weapons, slide manipulators; ours wider"),
-    ("`moho.manipulator_methods`", "BeenDestroyed", "moho's on the slide manipulator only; ours on every one"),
-    ("`moho.unit_methods`", "GetCreator", "moho's on `UserUnit` only (SupremeCommander.exe); ours on the sim's too"),
-    ("`moho.unit_methods`", "IsAutoSurfaceMode", "moho's on `UserUnit` only; ours carries the toggle to the sim"),
-    ("`moho.unit_methods`", "SetAutoSurfaceMode", "moho's as a user global only; ours carries the toggle to the sim"),
+    ("globals", "loadstring", "Lua's standard library"),
+    ("globals", "GetTimeForProfile", "FAF's binary patch"),
+    ("globals", "IssueUnitCommandToUnit", "moho's; FAF's annotations assign it (`IssueUnitCommandToUnit = function`), which the comparison doesn't read"),
     ("`moho.userunit_methods`", "AddSelectionSet", "moho's (MohoEngine.dll, `UserUnit`)"),
-    ("`moho.text_methods`", "SetVertical", "ours: an engine extension (the ping grid's labels)"),
 ];
 
 /// FAF annotations that put a function in the wrong place, as the
@@ -242,6 +229,10 @@ pub fn report(reg: &ApiRegistry, faf: &FafApi, vm: &str) -> (String, Summary) {
         if f.status == Status::Internal || name.starts_with("__") || faf_has(scope, name) {
             continue;
         }
+        if let Some(mark) = origin::find(vm, scope, name) {
+            known.push(format!("`{}`: ours ({}). {}", qualified(scope, name), mark.origin.as_str(), mark.note));
+            continue;
+        }
         if let Some((_, _, origin)) = ORIGINS.iter().find(|(l, n, _)| n == name && *l == scope_label(scope)) {
             known.push(format!("`{}`: {origin}", qualified(scope, name)));
             continue;
@@ -319,7 +310,7 @@ pub fn report(reg: &ApiRegistry, faf: &FafApi, vm: &str) -> (String, Summary) {
         let _ = writeln!(out, "- {scope} ({}): {}", names.len(), names.join(", "));
     }
     if !known.is_empty() {
-        let _ = writeln!(out, "\n### We register, FAF doesn't declare: origin known (`compare::ORIGINS`)\n");
+        let _ = writeln!(out, "\n### We register, FAF doesn't declare: origin known (`origin::MARKS`, `compare::ORIGINS`)\n");
         known.iter().for_each(|t| { let _ = writeln!(out, "- {t}"); });
     }
     let _ = writeln!(out);

@@ -15,7 +15,7 @@ the source of truth; FAF's `/engine` annotations are only compared against.
 | a function in a global table | `lua_fn!(lua, table(t, "TableName"), Name = ...)?;` | `t.set("Name", ...)` |
 | a moho class method | `lua_method!(lua, moho::Unit, /// doc \n Name = \|lua, (this, x): (Obj<moho::Unit>, f64)\| ...)?;` | `moho::add_method(lua, "unit_methods", "Name", ...)` |
 | names from a list (loops) | `lua_api::register_fn(lua, &t, "", name, None, "", Status::Implemented, false, f)` / `lua_api::add_class_fn(lua, moho::Unit::CLASS, name, None, "", status, f)` | |
-| call a script callback | `UnitCallbacks::on_stop_being_built(lua, &obj, what, builder, layer)?` (declared in `src/engine/api/callbacks.rs`) | `run_script(lua, &obj, "OnStopBeingBuilt", what, (b, l))` |
+| call a script callback, a global or a module function of the game's Lua | `UnitCallbacks::on_stop_being_built(lua, &obj, what, builder, layer)?`, `Gamemain::on_beat(&module)?` (declared in a `callbacks!` block: see below) | `run_script(lua, &obj, "OnStopBeingBuilt", what, (b, l))` |
 | read a Lua table into Rust | `#[derive(LuaTable)] struct X { ... }` then `t.get::<X>("Key")` / `X::from_lua_table` | a `get("Key")` per field |
 | write a Rust struct into a Lua table | `#[derive(LuaTable)]` (`#[lua(write_only)]` if never read) then `x.write_into(lua, &t)` / `t.raw_set(k, x)` | a `raw_set("key", ..)` per field |
 | a string-valued enum | `#[derive(LuaEnum)] enum Layer { Land, ... }` | matching on string literals |
@@ -50,19 +50,80 @@ specific class that is always right (`Obj<moho::Entity>` for "unit or prop").
 The class markers are in `src/lua_api/class.rs` and re-exported as
 `crate::engine::api::moho::{Unit, Entity, Weapon, AIBrain, ...}`.
 
-### Callbacks
+### Callbacks and entry points: `callbacks!`
 
-`src/engine/api/callbacks.rs` lists every callback the sim calls, by class,
-with typed arguments. Call sites use the generated `XCallbacks::on_name(lua,
-&obj, what, args...)` (a `run_script`: missing callback = no-op, error
-logged). Pass objects as `Obj::new(table)`, layers as `Layer`. If a call site
-picks the name at run time (`if on { "OnA" } else { "OnB" }`), call the two
-functions in an `if`. A callback whose argument shape differs by case (Prop
-`OnCollision` for tree groups) may stay a `run_script` with a comment saying why.
+Everything the engine calls in the game's Lua by name is declared in a
+`callbacks!` block: `src/engine/api/callbacks.rs` (sim) and
+`src/ui/callbacks.rs` (interface). The name, the arguments and the result
+are written once, there; the definitions and the API browser are generated
+from it, so they show what is really passed.
 
-UI callbacks into FAF modules (`gamemain.OnBeat`) and other direct
-`get(name)` + `call` sites: keep them, but the name should be a `const` or come
-from a `callbacks!` block where one fits.
+```rust
+callbacks! {
+    moho::Unit {                                   // on a class's script objects
+        OnStopBeingBuilt(builder: Option<Obj<moho::Unit>>, layer: Layer);
+        /// Time, energy, mass.
+        GetReclaimCosts(target: Obj<moho::Entity>) -> (Option<f64>, Option<f64>, Option<f64>);
+    }
+    global(sim) SimGlobals {                       // a global the scripts define
+        #[lua(required)]
+        SetupSession();
+    }
+    module(user, "/lua/ui/game/gamemain.lua") Gamemain {   // a module's function
+        OnBeat();
+    }
+}
+```
+
+Each callback generates:
+
+| Generated | For |
+|---|---|
+| `UnitCallbacks::on_stop_being_built(lua, &obj, what, builder, layer)` | a class callback with no result: a `run_script` (missing = no-op, error logged, `what` names the object in the log) |
+| `UnitCallbacks::get_reclaim_costs(&obj, target)` -> `Option<result>` | a class callback with a result: `None` when the script doesn't define it, errors propagate |
+| `Gamemain::on_beat(&module)` -> `Option<result>` | a global (`&lua.globals()`) or module function: `None` when missing; with `#[lua(required)]` a missing one is an error and the result isn't wrapped |
+| `Gamemain::PATH` | the module's path, for `import` |
+| `UnitCallbacks::GET_RECLAIM_COSTS` and `UnitCallbacks::call_get_reclaim_costs(&f, &obj, target)` | a call site with its own lookup or error handling (`raw_get`, fetch once and call in a loop, log and carry on with a default): fetch by the constant, call the function it got |
+
+- Pass objects as `Obj::new(table)`, layers as `Layer`, a list the site
+  built as `List::new(table)`.
+- A result the site reads loosely is declared as what scripts return and
+  read as mlua converts it: `-> bool` is Lua truthiness (nil and false are
+  false), `Loose<Option<f64>>` takes any value and leaves the match to the
+  site.
+- If a call site picks the name at run time (`if on { "OnA" } else {
+  "OnB" }`), call the two functions in an `if`, or pick between the two
+  constants. A callback whose argument shape differs by case (Prop
+  `OnCollision` for tree groups) may stay a `run_script` with a comment
+  saying why.
+
+### Called from the engine's own Lua, or oddly: `hooks::HOOKS`
+
+What `callbacks!` can't type is described by hand in
+`src/lua_api/hooks_list.rs`, for the API browser only: calls made from Lua
+the engine ships (`src/ui/lobby.lua`, `hud.lua`, a chunk in a Rust string:
+`uimain.SetupUI`, the `Lobby` callbacks), and a few Rust sites with a lookup
+of their own (`ShieldIsOn`, the silo's build-rate getters, a scrollable's
+`ScrollLines`). An entry says where the function is looked up, what it's
+passed, what is read back, whether a missing one is an error, and which
+file calls it.
+
+```rust
+Hook { vm: "user", at: At::Module("/lua/ui/uimain.lua"), name: "SetupUI", params: &[], returns: "", required: true,
+    doc: "Called first when the in-game interface or the front end starts.", file: "src/ui/hud.lua" },
+```
+
+- Types are strings, as the Luau definitions spell them: nothing checks
+  them against the call, and the source link is to the file. Prefer
+  `callbacks!` for anything called from Rust.
+- Globals and module functions, typed or described, are the browser's
+  "Entry points" page (`#user/entry/gamemain.OnBeat`); a class's are listed
+  with its callbacks.
+- `by_name_calls_are_listed` (`tests/api_types.rs`) fails for a
+  `get::<LuaFunction>("Name")` or `hook(lua, id, "Name", ..)` in the source
+  that is neither declared, described here, nor the engine's own API;
+  `hooks_name_their_call_sites` fails for an entry whose file no longer
+  mentions its name.
 
 ### Stubs and untyped functions: `signatures!`
 
@@ -180,6 +241,33 @@ struct AirBlueprint {
 - `X::unknown_keys(&t)` lists keys the struct doesn't know (typos in data,
   unimplemented fields).
 
+### New and changed against the base game: `origin::MARKS`
+
+`src/lua_api/origin.rs` lists the functions that depart from the base game
+(Forged Alliance as FAF runs it, binary patches included) because we chose
+so. The API browser tags them, filters on them and lists them on each VM's
+overview; `api.json` carries `origin` and `origin_note`.
+
+```rust
+new("user", "Text:SetVertical", "An engine extension (the ping grid's column labels)."),
+changed("sim", "Entity:HideBone", "Works on any entity; the base game has it on units only."),
+changed("", "require", "Always raises: scripts load through `import`, not from disk."),
+```
+
+- `new`: the base game has no such function there (that VM, that class), so
+  a script calling it doesn't run in the base game. A moho function we also
+  give the other VM is new in that VM.
+- `changed`: the base game has it and ours behaves differently on purpose
+  (wider, more lenient, deterministic). Not for gaps (that's a status) or
+  for behaviour a probe showed to be the real game's.
+- The VM is `"sim"`, `"user"` or `""` for both; the name is the browser's
+  label (`Name`, `table.Name`, `Class:Name`). The note is one sentence a
+  modder can act on.
+- When you add a function moho doesn't have, or decide to keep a difference,
+  add its line. `marks_name_registered_functions` (`tests/api_types.rs`)
+  fails for a mark that names nothing, and `faf-compare.md` lists what we
+  register that neither FAF nor a mark explains.
+
 ## Rules for converting
 
 1. **No behaviour change.** Same name, same table, `set` vs `raw_set` as
@@ -203,6 +291,7 @@ struct AirBlueprint {
 | definitions generate, deterministically | `cargo test --test api_types` | generation failing, or output that changes between runs (unsorted maps, registration order) |
 | macros, derives, error explanations | `cargo test --lib lua_api` | |
 | declared signatures used, once each | `cargo test --test api_types` | a `signatures!` entry for a function since implemented with types |
+| marks name real functions | `cargo test --test api_types` | an `origin::MARKS` entry for a function renamed or removed, or marked twice |
 | `.d.luau` valid Luau | `LUAU_LSP=/path/to/luau-lsp cargo test --test api_types -- --include-ignored` | syntax errors, unknown types (type-checks `tests/luau/*_usage.luau`) |
 | sim unchanged | `cargo test --test golden_fight` | behaviour changes |
 
@@ -224,7 +313,8 @@ build, and a zip on each `v*` release; see [packaging.md](packaging.md)). `cargo
 - `index.html`: the API browser, one page for both VMs: a search palette (`/` or
   Ctrl-K: names, words from the docs, the other VM's names, recent pages), the
   classes as a tree, each function's signature with its types linked, docs,
-  status (implemented / partial / stub), a link to the Rust line that
+  status (implemented / partial / stub), whether it's new or changed
+  against the base game (`origin::MARKS`, above), a link to the Rust line that
   registers it, what uses each type, and how much of each class works. The
   data is inlined, so it opens from disk (its libraries come from a CDN, so
   it needs a network connection). The page's source is
@@ -233,9 +323,10 @@ build, and a zip on each `v*` release; see [packaging.md](packaging.md)). `cargo
   (`python3 -m http.server`). A link is `#sim/Unit/SetBuildRate`,
   `#sim/globals/IssueMove`, `#sim/types/Vector`, `#sim/Unit/on.OnCreate`.
 - `api.json`: the same data for other tools (`src/lua_api/browser.rs`):
-  per VM, the classes (bases, methods, callbacks), table functions, globals
-  and named types; each function with its parameters, returns, overloads,
-  doc, status and `src` (file and line). Types are spelled as in the
+  per VM, the classes (bases, methods, callbacks), table functions, globals,
+  named types and `entry` (what the engine calls by name: `hooks::HOOKS`); each function with its parameters, returns, overloads,
+  doc, status, `src` (file and line) and, when marked, `origin` (`new` /
+  `changed`) with `origin_note`. Types are spelled as in the
   `.d.luau`.
 - `undocumented.md`: the functions and callbacks with no `///` doc, per
   VM and class, so filling them in can be tracked.

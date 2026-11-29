@@ -536,7 +536,7 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
     let entered = std::mem::take(&mut projectiles(lua).script_crossings);
     for &(id, entity) in &entered {
         if let (Some(e), Some(p)) = (crate::engine::api::entity::object(lua, entity)?, crate::engine::api::entity::object(lua, id)?) {
-            ask_collision(&e, (e.clone(), p))?;
+            ask_collision(&e, &p)?;
         }
     }
     projectiles(lua).script_crossings = entered;
@@ -585,9 +585,9 @@ fn run_collision_checks(
                 break;
             };
             let accepted = if impact.kind == ImpactKind::Projectile {
-                ask_collision(&target, (target.clone(), obj.clone()))? && ask_collision(&obj, (obj.clone(), target.clone()))?
+                ask_collision(&target, &obj)? && ask_collision(&obj, &target)?
             } else {
-                ask_collision(&target, (target.clone(), obj.clone(), LuaNil))?
+                ask_collision(&target, &obj)?
             };
             if accepted || refused.len() >= MAX_REFUSALS {
                 break;
@@ -664,12 +664,11 @@ fn run_impacts(lua: &Lua, impacts: Vec<crate::engine::sim::projectile::Impact>) 
 
 /// `OnCollisionCheck(args)` on `obj`: true unless it answers false or nil
 /// (no function, or an error: the collision counts).
-fn ask_collision(obj: &LuaTable, args: impl IntoLuaMulti) -> LuaResult<bool> {
-    Ok(match obj.get::<Option<LuaFunction>>("OnCollisionCheck")? {
-        Some(f) => match f.call::<LuaValue>(args) {
-            Ok(LuaValue::Boolean(b)) => b,
-            Ok(LuaValue::Nil) => false,
-            Ok(_) => true,
+fn ask_collision(obj: &LuaTable, other: &LuaTable) -> LuaResult<bool> {
+    Ok(match obj.get::<Option<LuaFunction>>(crate::engine::api::callbacks::EntityCallbacks::ON_COLLISION_CHECK)? {
+        // The firing weapon is always nil.
+        Some(f) => match crate::engine::api::callbacks::EntityCallbacks::call_on_collision_check(&f, obj, Obj::new(other.clone()), None) {
+            Ok(accepted) => accepted,
             Err(e) => {
                 tracing::warn!(target: "lua", "Error running OnCollisionCheck script: {e}");
                 true

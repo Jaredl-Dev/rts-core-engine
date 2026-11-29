@@ -701,11 +701,10 @@ fn script_allows_build(lua: &Lua, builder: &LuaTable, order: BuildOrder, bp: &st
     if order == BuildOrder::Upgrade {
         return Ok(true);
     }
-    let Some(f) = builder.get::<Option<LuaFunction>>("CheckBuildRestriction")? else { return Ok(true) };
+    let Some(f) = builder.get::<Option<LuaFunction>>(UnitCallbacks::CHECK_BUILD_RESTRICTION)? else { return Ok(true) };
     let bp_table = entity::blueprint_table(lua, crate::engine::api::blueprints::BlueprintKind::Unit, bp)?;
-    match f.call::<LuaValue>((builder.clone(), bp_table)) {
-        Ok(LuaValue::Boolean(false)) | Ok(LuaValue::Nil) => Ok(false),
-        Ok(_) => Ok(true),
+    match UnitCallbacks::call_check_build_restriction(&f, builder, bp_table) {
+        Ok(allowed) => Ok(allowed),
         Err(e) => {
             tracing::warn!(target: "lua", "Error running CheckBuildRestriction script in unit: {e}");
             Ok(true)
@@ -782,10 +781,7 @@ fn start(lua: &Lua, builder: EntityId, order: BuildOrder, command: CommandId, gu
     let bonus = match wreck {
         Some(_) => {
             let bp_table = entity::blueprint_table(lua, crate::engine::api::blueprints::BlueprintKind::Unit, &bp)?;
-            match builder_obj.get::<Option<LuaFunction>>("GetRebuildBonus")? {
-                Some(f) => f.call::<Option<f64>>((builder_obj.clone(), bp_table))?.unwrap_or(0.0),
-                None => 0.0,
-            }
+            UnitCallbacks::get_rebuild_bonus(&builder_obj, bp_table)?.flatten().unwrap_or(0.0)
         }
         None => 0.0,
     };

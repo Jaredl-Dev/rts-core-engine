@@ -76,8 +76,8 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             };
             if first && !human
                 && let LuaValue::Table(brain) = brain(lua, index)?
-                && let Some(f) = brain.get::<Option<LuaFunction>>("OnCreateAI")? {
-                f.call::<()>((brain, plans))?;
+                && let Some(f) = brain.get::<Option<LuaFunction>>(crate::engine::api::callbacks::AIBrainCallbacks::ON_CREATE_AI)? {
+                crate::engine::api::callbacks::AIBrainCallbacks::call_on_create_ai(&f, &brain, plans)?;
             }
             Ok(())
         })?;
@@ -266,8 +266,8 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             // An engine callback: its errors are logged, not the caller's
             // (FAF's raises once a unit has died: `Unit.OnDestroy` leaves
             // `false` in the `UnitData` it walks).
-            if let Some(note) = lua.globals().get::<Option<LuaFunction>>("NoteFocusArmyChanged")?
-                && let Err(e) = note.call::<()>((new, old)) {
+            if let Some(note) = lua.globals().get::<Option<LuaFunction>>(crate::engine::api::callbacks::SimGlobals::NOTE_FOCUS_ARMY_CHANGED)?
+                && let Err(e) = crate::engine::api::callbacks::SimGlobals::call_note_focus_army_changed(&note, new, old) {
                 tracing::warn!("NoteFocusArmyChanged: {e}");
             }
             Ok(())
@@ -1049,7 +1049,7 @@ pub fn create_armies(lua: &Lua) -> LuaResult<()> {
     // swap the metatable to an AI-specific class).
     let import: LuaFunction = lua.globals().get("import")?;
     let brain_class: LuaTable = import.call::<LuaTable>("/lua/aibrain.lua")?.get("AIBrain")?;
-    let on_create: LuaFunction = lua.globals().get("OnCreateArmyBrain")?;
+    let on_create: LuaFunction = lua.globals().get(crate::engine::api::callbacks::SimGlobals::ON_CREATE_ARMY_BRAIN)?;
     // Moho reads the colours from `/lua/gameColors.lua` (with its hooks).
     let game_colors: LuaTable = import.call::<LuaTable>("/lua/gamecolors.lua")?.get("GameColors")?;
     // Each human army's player is a command source, in army order
@@ -1095,7 +1095,7 @@ pub fn create_armies(lua: &Lua) -> LuaResult<()> {
         brains(lua)?.raw_set(index, brain.clone())?;
         crate::engine::api::platoon::create_army_pool(lua, index)?;
         tracing::info!(index, name, color = %format_args!("{color:08x}"), "creating army brain");
-        on_create.call::<()>((index, brain.clone(), name, nickname))?;
+        crate::engine::api::callbacks::SimGlobals::call_on_create_army_brain(&on_create, index, Obj::new(brain.clone()), name, nickname)?;
 
         // "Called after SetupSession but before BeginSession" (aibrain.lua).
         // AI brains normally got `OnCreateAI` from `InitializeArmyAI` inside
@@ -1105,17 +1105,18 @@ pub fn create_armies(lua: &Lua) -> LuaResult<()> {
             .and_then(|a| a.get(index).map(|a| (a.plans.clone(), a.ai_initialized)))
             .unwrap_or((None, false));
         let hook = match (human, ai_done) {
-            (true, _) => Some("OnCreateHuman"),
+            (true, _) => Some(crate::engine::api::callbacks::AIBrainCallbacks::ON_CREATE_HUMAN),
             (false, false) => {
                 if let Some(a) = lua.app_data_mut::<Armies>().expect("Armies").get_mut(index) {
                     a.ai_initialized = true;
                 }
-                Some("OnCreateAI")
+                Some(crate::engine::api::callbacks::AIBrainCallbacks::ON_CREATE_AI)
             }
             (false, true) => None,
         };
         if let Some(f) = hook.map(|h| brain.get::<Option<LuaFunction>>(h)).transpose()?.flatten() {
-            f.call::<()>((brain, plans))?;
+            // `OnCreateHuman` and `OnCreateAI` take the same.
+            crate::engine::api::callbacks::AIBrainCallbacks::call_on_create_ai(&f, &brain, plans)?;
         }
     }
     Ok(())

@@ -407,9 +407,8 @@ fn sim_callback(lua: &Lua, callback: &SimCallback, ids: &[EntityId]) -> LuaResul
     let args = callback.args.to_lua(lua)?;
     let result = (|| {
         let import: LuaFunction = lua.globals().get("import")?;
-        let module: LuaTable = import.call("/lua/SimCallbacks.lua")?;
-        let f: LuaFunction = module.get("DoCallback")?;
-        f.call::<()>((callback.func.as_str(), args, units))
+        let module: LuaTable = import.call(crate::engine::api::callbacks::SimCallbacks::PATH)?;
+        crate::engine::api::callbacks::SimCallbacks::do_callback(&module, callback.func.as_str(), args, crate::lua_api::shapes::Loose::new(units))
     })();
     if let Err(e) = result {
         tracing::warn!(target: "lua", "Error running sim lua callback function '{}': {e}", callback.func);

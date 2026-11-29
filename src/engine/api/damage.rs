@@ -269,8 +269,8 @@ fn shields_absorbing(
     let mut out = Vec::new();
     for id in candidates {
         let Some(obj) = object(lua, id)? else { continue };
-        let Some(f) = obj.get::<Option<LuaFunction>>("OnGetDamageAbsorption")? else { continue };
-        let absorbed = match f.call::<LuaValue>((obj.clone(), instigator.clone(), amount, kind.clone())) {
+        let Some(f) = obj.get::<Option<LuaFunction>>(crate::engine::api::callbacks::ShieldCallbacks::ON_GET_DAMAGE_ABSORPTION)? else { continue };
+        let absorbed = match crate::engine::api::callbacks::ShieldCallbacks::call_on_get_damage_absorption(&f, &obj, shapes::Instigator(instigator.clone()), amount, shapes::DamageType(kind.clone())).map(shapes::Loose::into_inner) {
             Ok(LuaValue::Number(n)) => n,
             Ok(LuaValue::Integer(n)) => n as f64,
             Ok(_) => 0.0,

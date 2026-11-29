@@ -148,8 +148,8 @@ fn run(lua: &Lua, unit: EntityId, task: Task, now: u64) -> LuaResult<()> {
     }
     let Some(obj) = registry(lua, OBJECTS)?.raw_get::<Option<LuaTable>>(unit)? else { return Ok(()) };
     for _ in 0..MAX_REPEATS {
-        let status = match obj.get::<Option<LuaFunction>>("TaskTick")? {
-            Some(f) => match f.call::<Option<i64>>(obj.clone()) {
+        let status = match obj.get::<Option<LuaFunction>>(crate::engine::api::callbacks::ScriptTaskCallbacks::TASK_TICK)? {
+            Some(f) => match crate::engine::api::callbacks::ScriptTaskCallbacks::call_task_tick(&f, &obj) {
                 Ok(s) => s.unwrap_or(DONE),
                 Err(e) => {
                     tracing::warn!(target: "lua", "Error running TaskTick script in script task: {e}");

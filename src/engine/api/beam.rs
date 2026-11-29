@@ -352,11 +352,9 @@ fn collide(lua: &Lua, beam: &Beam) -> LuaResult<(&'static str, LuaValue, FxVec3)
     // beams through shields); the first that does stops it.
     for (kind, e, at) in entities {
         let Some(t) = object(lua, e)? else { continue };
-        let accepted = match (&weapon, t.get::<Option<LuaFunction>>("OnCollisionCheckWeapon")?) {
-            (Some(w), Some(f)) => match f.call::<LuaValue>((t.clone(), w.clone())) {
-                Ok(LuaValue::Boolean(b)) => b,
-                Ok(LuaValue::Nil) => false,
-                Ok(_) => true,
+        let accepted = match (&weapon, t.get::<Option<LuaFunction>>(crate::engine::api::callbacks::EntityCallbacks::ON_COLLISION_CHECK_WEAPON)?) {
+            (Some(w), Some(f)) => match crate::engine::api::callbacks::EntityCallbacks::call_on_collision_check_weapon(&f, &t, Obj::new(w.clone())) {
+                Ok(accepted) => accepted,
                 Err(err) => {
                     tracing::warn!(target: "lua", "Error running OnCollisionCheckWeapon script: {err}");
                     true

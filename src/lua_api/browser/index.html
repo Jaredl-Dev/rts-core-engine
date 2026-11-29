@@ -29,6 +29,8 @@
   --partial: #e7b651;
   --stub: #ea6a5e;
   --internal: #6f8093;
+  --new: #a99bf7;
+  --changed: #e88bc4;
   --mark: #e7b65133;
   --sans: "IBM Plex Sans", system-ui, sans-serif;
   --cond: "IBM Plex Sans Condensed", "IBM Plex Sans", system-ui, sans-serif;
@@ -47,6 +49,8 @@
   --partial: #99680a;
   --stub: #c23b30;
   --internal: #74808c;
+  --new: #5b47c9;
+  --changed: #a82f7d;
   --mark: #ffd97a66;
 }
 * { box-sizing: border-box; }
@@ -127,7 +131,7 @@ h2 .n { color: var(--muted); font: 0.82rem var(--mono); }
 .chip[aria-pressed="true"] { color: var(--text); background: var(--raise); }
 .chip .dot { width: 0.55rem; height: 0.55rem; border-radius: 50%; background: currentColor; opacity: 0.35; }
 .chip[aria-pressed="true"] .dot { opacity: 1; }
-.dot.implemented { color: var(--ok); } .dot.partial { color: var(--partial); } .dot.stub { color: var(--stub); } .dot.internal { color: var(--internal); }
+.dot.implemented { color: var(--ok); } .dot.partial { color: var(--partial); } .dot.stub { color: var(--stub); } .dot.internal { color: var(--internal); } .dot.new { color: var(--new); } .dot.changed { color: var(--changed); }
 .chip .n { font: 0.76rem var(--mono); color: var(--muted); }
 
 /* A member: the bar at its left edge is its status (none: implemented). */
@@ -147,6 +151,14 @@ h2 .n { color: var(--muted); font: 0.82rem var(--mono); }
 .meta a:hover { color: var(--accent); }
 .tag { font-weight: 500; }
 .tag.stub { color: var(--stub); } .tag.partial { color: var(--partial); } .tag.internal { color: var(--internal); }
+/* Against the base game: a new function, or one we changed on purpose. */
+.origin { margin: 0.35rem 0 0; font-size: 0.86rem; color: var(--muted); }
+.origin b { display: inline-block; margin-right: 0.5rem; padding: 0 0.45rem; border: 1px solid currentColor; border-radius: 999px; font: 600 0.72rem/1.5 var(--cond); letter-spacing: 0.04em; text-transform: uppercase; }
+.origin.new b { color: var(--new); } .origin.changed b { color: var(--changed); }
+.differs td.name { white-space: nowrap; width: 24rem; }
+h3 { font: 600 0.98rem/1.3 var(--cond); margin: 1.3rem 0 0.2rem; display: flex; align-items: center; gap: 0.45rem; }
+h3 .dot { width: 0.6rem; height: 0.6rem; border-radius: 50%; background: currentColor; }
+h3 .n { color: var(--muted); font: 0.8rem var(--mono); }
 .copy { color: var(--muted); font-size: 0.8rem; }
 .copy:hover { color: var(--accent); }
 .empty { color: var(--muted); padding: 1rem 0; }
@@ -180,6 +192,13 @@ td.barcell { width: 40%; min-width: 7rem; vertical-align: middle; }
   .menu { display: inline; color: var(--accent); font-size: 0.85rem; margin-top: 0.6rem; }
   main { padding-top: 1.4rem; }
   h1 { font-size: 1.7rem; }
+  /* A phone: the palette fills what the on-screen keyboard leaves (`--vvh`,
+     `--vvt`: the visual viewport, set by `Palette`; iOS keeps `vh` and fixed
+     boxes on the layout viewport, under the keyboard). 16px stops iOS
+     zooming into the input. */
+  .palette { width: calc(100vw - 1rem); max-width: none; margin: 0.5rem auto 0; top: var(--vvt, 0px); max-height: calc(var(--vvh, 100dvh) - 1rem); }
+  .palette input { font-size: 16px; }
+  .palette .keys { display: none; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .member.target { animation: land 1.6s ease-out; }
@@ -230,16 +249,22 @@ try {
 
 const STATUSES = ['implemented', 'partial', 'stub', 'internal'];
 const STATUS_LABEL = { implemented: 'Implemented', partial: 'Partly implemented', stub: 'Not implemented yet', internal: 'Engine-internal' };
+/// Against the base game (Forged Alliance as FAF runs it): `origin` on a function.
+const ORIGINS = ['new', 'changed'];
+const ORIGIN_LABEL = { new: 'New', changed: 'Changed' };
+const ORIGIN_TITLE = { new: 'Not in the base game', changed: 'Behaves differently from the base game, on purpose' };
 const WORD = /[A-Za-z_][A-Za-z0-9_]*/g;
 
 /// Everything a VM has, indexed for the page: `entries` (what search finds),
 /// `names` (type and class names -> link), `usedBy` (name -> entries whose
-/// signature mentions it), `byLabel` (for links in docs).
+/// signature mentions it), `byLabel` (for links in docs), `differs` (the
+/// functions that are new or changed against the base game).
 function index(vm) {
   const at = (scope, member) => `#${vm.name}/${scope}${member ? '/' + member : ''}`;
   const entries = [];
   const names = new Map();
   const usedBy = new Map();
+  const differs = [];
   const uses = (entry, types) => {
     const seen = new Set();
     for (const t of types) for (const w of t.match(WORD) || []) seen.add(w);
@@ -250,8 +275,9 @@ function index(vm) {
   };
   const sigTypes = (f) => [f, ...(f.overloads || [])].flatMap((s) => [...s.params.map((p) => p.type), ...(s.returns || [])]);
   const fn = (f, scope, label, kind) => {
-    const e = { kind, label, name: f.name, href: at(scope, f.name), doc: [f.doc, f.note].filter(Boolean).join(' ') };
+    const e = { kind, label, name: f.name, href: at(scope, f.name), doc: [f.doc, f.note, f.origin_note].filter(Boolean).join(' '), origin: f.origin };
     entries.push(e);
+    if (f.origin) differs.push({ label, href: e.href, origin: f.origin, note: f.origin_note });
     uses(e, sigTypes(f));
   };
   for (const c of vm.classes) {
@@ -266,6 +292,11 @@ function index(vm) {
   }
   for (const t of vm.tables) for (const f of t.functions) fn(f, t.name, `${t.name}.${f.name}`, 'function');
   for (const f of vm.globals) fn(f, 'globals', f.name, 'global');
+  for (const h of vm.entry || []) {
+    const e = { kind: 'entry', label: h.label, name: h.name, href: at('entry', h.label), doc: h.doc };
+    entries.push(e);
+    uses(e, [...h.params.map((p) => p.type), ...h.returns]);
+  }
   for (const t of vm.types) {
     names.set(t.name, at('types', t.name));
     const e = { kind: 'type', label: t.name, name: t.name, href: at('types', t.name), doc: [t.doc, ...(t.fields || []).map((f) => f.doc)].filter(Boolean).join(' ') };
@@ -283,15 +314,17 @@ function index(vm) {
     }
     return text;
   };
-  return { vm, entries, names, usedBy, byLabel, classes, at, docs };
+  differs.sort((a, b) => a.label.localeCompare(b.label));
+  return { vm, entries, names, usedBy, byLabel, classes, at, docs, differs };
 }
 const VMS = new Map(DATA.vms.map((vm) => [vm.name, index(vm)]));
 const VM_NAMES = [...VMS.keys()];
 
 const count = (fns) => {
-  const n = { implemented: 0, partial: 0, stub: 0, internal: 0, total: fns.length, undocumented: 0 };
+  const n = { implemented: 0, partial: 0, stub: 0, internal: 0, new: 0, changed: 0, total: fns.length, undocumented: 0 };
   for (const f of fns) {
     n[f.status]++;
+    if (f.origin) n[f.origin]++;
     if (!f.doc && f.status !== 'internal') n.undocumented++;
   }
   return n;
@@ -301,7 +334,7 @@ const allFns = (vm) => [...vm.classes.flatMap((c) => c.methods), ...vm.tables.fl
 function sourceUrl(src) {
   if (!DATA.repository || !src) return null;
   const rev = !DATA.commit || DATA.commit === 'nogit' ? 'develop' : DATA.commit;
-  return `${DATA.repository}/blob/${rev}/${src.file}#L${src.line}`;
+  return `${DATA.repository}/blob/${rev}/${src.file}${src.line ? '#L' + src.line : ''}`;
 }
 
 // ------------------------------------------------------------------ pieces
@@ -309,10 +342,10 @@ function sourceUrl(src) {
 const docCache = new Map();
 /// A `///` doc as HTML: Markdown, with `Name` / `Class:Method` in backticks
 /// linked when this VM has them.
-function docHtml(ix, doc) {
-  const key = ix.vm.name + '\0' + doc;
+function docHtml(ix, doc, inline) {
+  const key = ix.vm.name + (inline ? '\x01' : '\0') + doc;
   if (!docCache.has(key)) {
-    let h = purify.sanitize(marked.parse(doc));
+    let h = purify.sanitize(inline ? marked.parseInline(doc) : marked.parse(doc));
     h = h.replace(/<code>([A-Za-z_][\w.:]*)(\(\))?<\/code>/g, (all, name, call) => {
       const href = ix.byLabel.get(name);
       return href ? `<a href="${href}"><code>${name}${call || ''}</code></a>` : all;
@@ -321,7 +354,8 @@ function docHtml(ix, doc) {
   }
   return docCache.get(key);
 }
-const Doc = ({ ix, text }) => (text ? html`<div class="doc" dangerouslySetInnerHTML=${{ __html: docHtml(ix, text) }} />` : null);
+const Doc = ({ ix, text, inline }) =>
+  !text ? null : inline ? html`<span class="doc" dangerouslySetInnerHTML=${{ __html: docHtml(ix, text, true) }} />` : html`<div class="doc" dangerouslySetInnerHTML=${{ __html: docHtml(ix, text) }} />`;
 
 /// A type as the definitions spell it, with the names this VM has linked.
 function Type({ ix, t }) {
@@ -374,10 +408,12 @@ function Member({ ix, id, recv, href, item, status, target }) {
       (o) => html`${'\n'}<span class="or">or </span><${Signature} ix=${ix} recv=${recv} name=${item.name} href=${href} sig=${o} />`,
     )}</pre>
     <${Doc} ix=${ix} text=${item.doc} />
+    ${item.origin && html`<p class=${`origin ${item.origin}`}><b title=${ORIGIN_TITLE[item.origin]}>${ORIGIN_LABEL[item.origin]}</b><${Doc} ix=${ix} text=${item.origin_note} inline /></p>`}
     <div class="meta">
       ${status && status !== 'implemented' && html`<span class=${`tag ${status}`}>${STATUS_LABEL[status]}${item.note ? `: ${item.note}` : ''}</span>`}
       ${other.map((n) => html`<a href=${href.replace('#' + ix.vm.name, '#' + n)}>also in ${n}</a>`)}
-      ${url && html`<a href=${url} target="_blank" rel="noopener">${item.src.file}:${item.src.line}</a>`}
+      ${item.required && html`<span class="tag" title="The engine raises when the script doesn’t define it">Must exist</span>`}
+      ${url && html`<a href=${url} target="_blank" rel="noopener">${item.src.file}${item.src.line ? ':' + item.src.line : ''}</a>`}
       <${CopyLink} href=${href} />
     </div>
   </div>`;
@@ -386,7 +422,7 @@ function Member({ ix, id, recv, href, item, status, target }) {
 function labelOf(href) {
   const [, scope, member] = href.slice(1).split('/');
   if (!member) return scope;
-  if (scope === 'globals' || scope === 'types') return member;
+  if (scope === 'globals' || scope === 'types' || scope === 'entry') return member;
   return `${scope}${/^[a-z]/.test(scope) ? '.' : ':'}${member.replace(/^on\./, '')}`;
 }
 
@@ -396,7 +432,7 @@ function Bar({ n }) {
   </div>`;
 }
 
-function Filters({ n, show, setShow, undocumented, setUndocumented }) {
+function Filters({ n, show, setShow, undocumented, setUndocumented, origin, setOrigin }) {
   const toggle = (s) => setShow({ ...show, [s]: !show[s] });
   return html`<div class="filters">
     ${STATUSES.filter((s) => n[s]).map(
@@ -408,11 +444,16 @@ function Filters({ n, show, setShow, undocumented, setUndocumented }) {
     html`<button class="chip" aria-pressed=${String(undocumented)} onClick=${() => setUndocumented(!undocumented)}>
       Only undocumented<span class="n">${n.undocumented}</span>
     </button>`}
+    ${ORIGINS.filter((o) => n[o]).map(
+      (o) => html`<button class="chip" title=${ORIGIN_TITLE[o]} aria-pressed=${String(origin === o)} onClick=${() => setOrigin(origin === o ? null : o)}>
+        <span class=${`dot ${o}`} />Only ${ORIGIN_LABEL[o].toLowerCase()}<span class="n">${n[o]}</span>
+      </button>`,
+    )}
   </div>`;
 }
 
 function FnList({ ix, fns, scope, recv, view, member }) {
-  const shown = fns.filter((f) => view.show[f.status] && (!view.undocumented || !f.doc));
+  const shown = fns.filter((f) => view.show[f.status] && (!view.undocumented || !f.doc) && (!view.origin || f.origin === view.origin));
   if (!shown.length) return html`<p class="empty">${fns.length ? 'Nothing matches the filters above.' : 'None.'}</p>`;
   return shown.map((f) => html`<${Member} key=${f.name} ix=${ix} id=${f.name} recv=${recv} href=${ix.at(scope, f.name)} item=${f} status=${f.status} target=${member === f.name} />`);
 }
@@ -441,7 +482,7 @@ function Overview({ ix }) {
   return html`
     <h1>Engine Lua API</h1>
     <p class="lede">
-      What the engine gives the ${vm.name === 'sim' ? 'simulation' : 'interface'} scripts: ${total.total} functions in ${vm.classes.length} classes${callbacks ? `, and ${callbacks} callbacks it calls back` : ''}. ${done}% of them work today. Built from engine ${DATA.engine} at ${DATA.commit}.
+      What the engine gives the ${vm.name === 'sim' ? 'simulation' : 'interface'} scripts: ${total.total} functions in ${vm.classes.length} classes${callbacks ? `, and ${callbacks} callbacks it calls back` : ''}${vm.entry.length ? `, plus ${vm.entry.length} entry points it calls by name` : ''}. ${done}% of them work today. Built from engine ${DATA.engine} at ${DATA.commit}.
     </p>
     <p class="lede">
       For your editor: <a href=${`${vm.name}.d.luau`}>${vm.name}.d.luau</a> (luau-lsp) or <a href=${`${vm.name}.lua`}>${vm.name}.lua</a> (lua-language-server). The same data for tools: <a href="api.json">api.json</a>.
@@ -460,19 +501,35 @@ function Overview({ ix }) {
           </tr>`,
         )}
       </tbody>
-    </table>`;
+    </table>
+    ${ix.differs.length > 0 &&
+    html`<h2 id="differs">Not as the base game</h2>
+      <p class="lede">
+        Against Forged Alliance as FAF runs it. A script that calls a <i>new</i> function doesn’t run in the base game; a <i>changed</i> one runs in both and behaves differently here, because we chose so.
+      </p>
+      ${ORIGINS.map((o) => {
+        const list = ix.differs.filter((m) => m.origin === o);
+        return (
+          list.length > 0 &&
+          html`<h3><i class=${`dot ${o}`} /> ${ORIGIN_LABEL[o]} <span class="n">${list.length}</span></h3>
+            <table class="differs">
+              <tbody>${list.map((m) => html`<tr><td class="name"><a href=${m.href}>${m.label}</a></td><td><${Doc} ix=${ix} text=${m.note} inline /></td></tr>`)}</tbody>
+            </table>`
+        );
+      })}`}`;
 }
 
 function useView() {
   const [show, setShow] = useState({ implemented: true, partial: true, stub: true, internal: false });
   const [undocumented, setUndocumented] = useState(false);
-  return { show, setShow, undocumented, setUndocumented };
+  const [origin, setOrigin] = useState(null);
+  return { show, setShow, undocumented, setUndocumented, origin, setOrigin };
 }
 /// A linked member the filters would hide is shown anyway.
 function reveal(view, fns, member) {
   const f = fns.find((f) => f.name === member);
   if (!f) return view;
-  return { ...view, show: { ...view.show, [f.status]: true }, undocumented: view.undocumented && !f.doc };
+  return { ...view, show: { ...view.show, [f.status]: true }, undocumented: view.undocumented && !f.doc, origin: view.origin === f.origin ? view.origin : null };
 }
 
 function ClassPage({ ix, cls, member, view }) {
@@ -516,6 +573,26 @@ function FnPage({ ix, title, lede, fns, scope, recv, member, view }) {
     <${FnList} ix=${ix} fns=${fns} scope=${scope} recv=${recv} view=${reveal(view, fns, member)} member=${member} />`;
 }
 
+/// What the engine calls by name outside any class: the VM's globals it
+/// expects, then FAF's modules.
+function EntryPage({ ix, member }) {
+  const groups = new Map();
+  for (const h of ix.vm.entry) {
+    const key = h.module || '';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(h);
+  }
+  return html`
+    <h1>Entry points</h1>
+    <p class="lede">
+      Functions of the game’s Lua that the engine calls by name: globals the scripts define, and functions of FAF’s modules. One that’s missing is skipped unless it says it must exist. What the engine calls on a script object is with that class, under Callbacks.
+    </p>
+    ${[...groups].map(
+      ([module, hooks]) => html`<h2>${module ? html`<code>${module}</code>` : 'Globals'} <span class="n">${hooks.length}</span></h2>
+        ${hooks.map((h) => html`<${Member} key=${h.label} ix=${ix} id=${h.label} recv=${module ? h.label.slice(0, -h.name.length) : ''} href=${ix.at('entry', h.label)} item=${h} target=${member === h.label} />`)}`,
+    )}`;
+}
+
 function TypeBody({ ix, t }) {
   if (t.kind === 'enum') return html`<p class="variants">One of ${t.variants.map((v) => html`<code>"${v}"</code>`)}</p>`;
   if (t.kind === 'opaque') return html`<p class="lede">An engine handle: scripts only pass it back to the engine.</p>`;
@@ -552,6 +629,7 @@ function Page({ ix, scope, member }) {
   if (!scope) return html`<${Overview} ix=${ix} />`;
   if (scope === 'globals')
     return html`<${FnPage} ix=${ix} title="Globals" lede="Functions any script can call by name." fns=${vm.globals} scope="globals" recv="" member=${member} view=${view} />`;
+  if (scope === 'entry' && vm.entry.length) return html`<${EntryPage} ix=${ix} member=${member} />`;
   if (scope === 'types') {
     const t = vm.types.find((t) => t.name === member);
     return t ? html`<${TypePage} ix=${ix} t=${t} />` : html`<${TypesPage} ix=${ix} />`;
@@ -586,6 +664,7 @@ function Nav({ ix, scope }) {
     <a class="plain" href=${`#${vm.name}`} aria-current=${cur(undefined)}>Overview</a>
     <a class="plain" href=${ix.at('globals')} aria-current=${cur('globals')}>Globals <span class="n">${vm.globals.length}</span></a>
     <a class="plain" href=${ix.at('types')} aria-current=${cur('types')}>Types <span class="n">${vm.types.length}</span></a>
+    ${vm.entry.length > 0 && html`<a class="plain" href=${ix.at('entry')} aria-current=${cur('entry')}>Entry points <span class="n">${vm.entry.length}</span></a>`}
     <div class="nav-group">Classes</div>
     ${rows.map(({ c, depth }) => html`<a href=${ix.at(c.name)} aria-current=${cur(c.name)} style=${{ paddingLeft: `${1 + depth * 0.9}rem` }}>${c.name}<span class="n">${c.methods.length || ''}</span></a>`)}
     ${vm.tables.length > 0 && html`<div class="nav-group">Tables</div>`}
@@ -593,7 +672,7 @@ function Nav({ ix, scope }) {
   </nav>`;
 }
 
-const KIND_LABEL = { class: 'class', type: 'type', callback: 'callback', method: '', global: '', function: '' };
+const KIND_LABEL = { class: 'class', type: 'type', callback: 'callback', entry: 'entry point', method: '', global: '', function: '' };
 
 /// The part of `doc` around the first word the search matched, with the
 /// matched words marked.
@@ -637,6 +716,20 @@ function Palette({ ix, theme, setTheme, onClose }) {
   useEffect(() => {
     dialog.current.showModal();
     input.current.focus();
+    // What's left above an on-screen keyboard, for the phone layout's CSS.
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const fit = () => {
+      dialog.current?.style.setProperty('--vvh', `${vv.height}px`);
+      dialog.current?.style.setProperty('--vvt', `${vv.offsetTop}px`);
+    };
+    fit();
+    vv.addEventListener('resize', fit);
+    vv.addEventListener('scroll', fit);
+    return () => {
+      vv.removeEventListener('resize', fit);
+      vv.removeEventListener('scroll', fit);
+    };
   }, []);
 
   const q = query.trim();
@@ -646,6 +739,7 @@ function Palette({ ix, theme, setTheme, onClose }) {
       go('Overview', `#${ix.vm.name}`, 'page'),
       go('Globals', ix.at('globals'), 'page'),
       go('Types', ix.at('types'), 'page'),
+      ...(ix.vm.entry.length ? [go('Entry points', ix.at('entry'), 'page')] : []),
       ...VM_NAMES.filter((n) => n !== ix.vm.name).map((n) => go(`Switch to the ${n} VM`, `#${n}`, 'action')),
       { label: `Use the ${theme === 'dark' ? 'light' : 'dark'} theme`, hint: 'action', run: () => setTheme(theme === 'dark' ? 'light' : 'dark') },
     ];
@@ -653,7 +747,7 @@ function Palette({ ix, theme, setTheme, onClose }) {
       const seen = recent().map((r) => go(r.label, r.href, r.href.slice(1).split('/')[0]));
       return [seen.length && { title: 'Recent', items: seen }, { title: 'Go to', items: actions }].filter(Boolean);
     }
-    const entry = (e, label, extra) => ({ label, hint: [extra, KIND_LABEL[e.kind]].filter(Boolean).join(' '), run: () => { remember(e.label, e.href); location.hash = e.href; } });
+    const entry = (e, label, extra) => ({ label, hint: [extra, e.origin, KIND_LABEL[e.kind]].filter(Boolean).join(' '), run: () => { remember(e.label, e.href); location.hash = e.href; } });
     const mark = (r) => r.highlight((m) => html`<b>${m}</b>`);
     const named = fuzzysort.go(q, ix.entries, { key: 'label', limit: 30, threshold: 0.5 });
     const have = new Set(named.map((r) => r.obj));

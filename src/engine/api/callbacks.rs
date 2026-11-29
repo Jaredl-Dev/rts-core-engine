@@ -13,7 +13,7 @@ use mlua::prelude::*;
 
 use crate::engine::api::moho;
 use crate::engine::sim::layer::Layer;
-use crate::lua_api::shapes::{DamageType, Instigator, Loose, Quaternion, TerrainType, Vector};
+use crate::lua_api::shapes::{DamageType, Instigator, List, Loose, Quaternion, TerrainType, Vector};
 use crate::lua_api::{Obj, callbacks};
 
 callbacks! {
@@ -44,6 +44,32 @@ callbacks! {
         OnReclaimed(reclaimer: Obj<moho::Unit>);
         /// The engine destroying the object through its script (`self:Destroy()`).
         Destroy();
+        /// On a target that was fully reclaimed, after `OnReclaimed` and
+        /// before it is destroyed (always with 0): a prop it returns is the
+        /// wreck left behind.
+        CreateWreckageProp(overkill_ratio: f64) -> Loose<Option<Obj<moho::Prop>>>;
+        /// Asked of an entity a projectile enters or would hit (and of a
+        /// projectile hitting another projectile, each way; `firing_weapon`
+        /// is always nil): false or nil refuses the collision. Missing or
+        /// failing accepts it.
+        OnCollisionCheck(other: Obj<moho::Entity>, firing_weapon: Option<Obj<moho::Weapon>>) -> bool;
+        /// Asked of each entity along a beam, nearest first: false or nil
+        /// lets the beam pass, and the first that accepts stops it. Missing
+        /// or failing accepts.
+        OnCollisionCheckWeapon(weapon: Obj<moho::Weapon>) -> bool;
+    }
+
+    /// Callbacks on a blip's script object.
+    moho::Blip {
+        /// Its unit was destroyed, or the blip was dropped.
+        OnDestroy();
+    }
+
+    /// Callbacks on a shield entity's script object.
+    moho::Shield {
+        /// Asked of each shield an area damage touches from outside: a
+        /// number above 0 is the damage it absorbs (anything else: none).
+        OnGetDamageAbsorption(instigator: Instigator, amount: f64, kind: DamageType) -> Loose<Option<f64>>;
     }
 
     /// Callbacks on unit script objects.
@@ -93,6 +119,20 @@ callbacks! {
         OnFailedToBuild();
         /// `order`: `"MobileBuild"`, `"FactoryBuild"`, `"Upgrade"`, `"Repair"`, ...
         OnStartBuild(target: Obj<moho::Unit>, order: &str);
+        /// Asked of the builder before a build that isn't an upgrade, with
+        /// the unit blueprint: false or nil refuses it. Missing or failing
+        /// allows it.
+        CheckBuildRestriction(blueprint: LuaTable) -> bool;
+        /// Asked of the builder when a mobile build starts on a wreck of the
+        /// same unit: the share of the build the wreck gives (nil: none).
+        GetRebuildBonus(blueprint: LuaTable) -> Option<f64>;
+        /// What reclaiming `target` costs this unit: time in seconds,
+        /// energy, mass (nil counts as 0). Missing or failing: all 0.
+        GetReclaimCosts(target: Obj<moho::Entity>) -> (Option<f64>, Option<f64>, Option<f64>);
+        /// What capturing `target` costs this unit: time in seconds, energy,
+        /// mass (nil counts as 0; time 0 means it can't). Missing or
+        /// failing: all 0.
+        GetCaptureCosts(target: Obj<moho::Unit>) -> (Option<f64>, Option<f64>, Option<f64>);
         OnStopBuild(target: Obj<moho::Unit>, order: &str);
         OnFailedToBeBuilt();
         OnBuildProgress(target: Obj<moho::Unit>, old: f64, new: f64);
@@ -194,6 +234,14 @@ callbacks! {
 
     /// Callbacks on AI brain script objects.
     moho::AIBrain {
+        /// On a non-human army's brain, once: from `InitializeArmyAI`, or
+        /// after `OnCreateArmyBrain` when the script never called that.
+        OnCreateAI(plans: Option<String>);
+        /// On a human army's brain, right after `OnCreateArmyBrain`.
+        OnCreateHuman(plans: Option<String>);
+        /// The army's intel on a unit changed: its blip, the kind of intel
+        /// (`LOSNow`, `Radar`, ...) and whether it now has it.
+        OnIntelChange(blip: Obj<moho::Blip>, recon_type: &str, on: bool);
         OnStatsTrigger(name: String);
         OnTransportFull();
         OnUnitCapLimitReached();
@@ -207,5 +255,46 @@ callbacks! {
     moho::ScriptTask {
         OnCreate(order: Option<LuaTable>);
         OnDestroy();
+        /// Run when the task is due: the status it returns ends the task
+        /// (done, or abort), runs it again at once, or waits that many
+        /// ticks. nil or a missing method is done; an error aborts.
+        TaskTick() -> Option<i64>;
+    }
+
+    /// Globals of FAF's sim scripts that the engine calls.
+    global(sim) SimGlobals {
+        /// Once at session start, after the launch's scenario and armies are
+        /// set up and before the map's props and the army brains are made.
+        #[lua(required)]
+        SetupSession();
+        /// For each army as its brain is created (an instance of
+        /// `/lua/aibrain.lua`'s `AIBrain`), before the brain's
+        /// `OnCreateHuman` / `OnCreateAI`.
+        #[lua(required)]
+        OnCreateArmyBrain(index: u32, brain: Obj<moho::AIBrain>, name: String, nickname: String);
+        /// Once after the army brains are created, before prebuilt units and
+        /// any `--script` file.
+        #[lua(required)]
+        BeginSession();
+        /// With the `PrebuiltUnits` option on, after `BeginSession`, once
+        /// for each army that isn't civilian, in army order.
+        #[lua(required)]
+        InitializePrebuiltUnits(army_name: String);
+        /// The focus army changed (1-based, -1 for an observer). An error is
+        /// logged, not raised to the caller.
+        NoteFocusArmyChanged(new: i32, old: i32);
+        /// At the end of every beat, after the `Sync` table has been copied
+        /// for the user layer.
+        ResetSyncTable();
+        /// The disk watch, for each changed `.bp` file. An error is logged.
+        ReloadBlueprint(path: &str);
+    }
+
+    module(sim, "/lua/SimCallbacks.lua") SimCallbacks {
+        /// For each sim callback a player's interface sent (`SimCallback`):
+        /// its name, its arguments and the units of the selection sent with
+        /// it, or nil. An error is logged.
+        #[lua(required)]
+        DoCallback(name: &str, args: LuaValue, units: Loose<Option<List<Obj<moho::Unit>>>>);
     }
 }

@@ -7,6 +7,7 @@
 //! `OnUpdateCursor` (moho calls it every frame), where FAF works out the
 //! cursor for the command mode and the keys held. Render-thread only.
 
+use crate::ui::callbacks::UIWorldViewCallbacks;
 use mlua::prelude::*;
 
 use crate::engine::api::moho;
@@ -81,8 +82,8 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
 /// tree each frame costs more than the rest of the interface frame).
 pub fn update(lua: &Lua) -> LuaResult<()> {
     let Some(view) = crate::ui::controls::hovered_world_view(lua)? else { return Ok(()) };
-    if let Some(f) = view.get::<Option<LuaFunction>>("OnUpdateCursor")?
-        && let Err(e) = f.call::<()>(view) {
+    if let Some(f) = view.get::<Option<LuaFunction>>(UIWorldViewCallbacks::ON_UPDATE_CURSOR)?
+        && let Err(e) = UIWorldViewCallbacks::call_on_update_cursor(&f, &view) {
         tracing::warn!(target: "lua", "OnUpdateCursor failed: {e}");
     }
     Ok(())

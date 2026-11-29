@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, RwLock};
 
+use crate::ui::callbacks::MovieCallbacks;
 use mlua::prelude::*;
 
 use super::controls::{self, ControlId};
@@ -302,8 +303,8 @@ pub fn tick(lua: &Lua, dt: f32) -> LuaResult<()> {
     };
     for id in finished {
         let Some(obj) = controls::object(lua, id)? else { continue };
-        if let Some(f) = obj.get::<Option<LuaFunction>>("OnFinished")?
-            && let Err(e) = f.call::<()>(obj.clone()) {
+        if let Some(f) = obj.get::<Option<LuaFunction>>(MovieCallbacks::ON_FINISHED)?
+            && let Err(e) = MovieCallbacks::call_on_finished(&f, &obj) {
             tracing::warn!(target: "lua", "movie OnFinished failed: {e}");
         }
     }

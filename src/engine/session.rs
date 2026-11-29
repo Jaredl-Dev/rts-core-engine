@@ -240,8 +240,7 @@ pub fn setup(lua: &Lua, cfg: &SessionConfig) -> LuaResult<()> {
     lua.set_app_data(crate::engine::api::command_source::Cheats { enabled: cheats, cheaters: Vec::new() });
     {
         let _s = crate::prof_span!("SetupSession");
-        let setup: LuaFunction = lua.globals().get("SetupSession")?;
-        setup.call::<()>(())?;
+        crate::engine::api::callbacks::SimGlobals::setup_session(&lua.globals())?;
     }
     info!("SetupSession complete");
     // After the map's script (which may add start markers), before the
@@ -262,8 +261,7 @@ pub fn setup(lua: &Lua, cfg: &SessionConfig) -> LuaResult<()> {
     profile_begin_session(lua)?;
     {
         let _s = crate::prof_span!("BeginSession");
-        let begin: LuaFunction = lua.globals().get("BeginSession")?;
-        begin.call::<()>(())?;
+        crate::engine::api::callbacks::SimGlobals::begin_session(&lua.globals())?;
     }
     info!("BeginSession complete");
     {
@@ -295,14 +293,14 @@ fn initialize_prebuilt_units(lua: &Lua) -> LuaResult<()> {
     if !on {
         return Ok(());
     }
-    let init: LuaFunction = lua.globals().get("InitializePrebuiltUnits")?;
+    let init: LuaFunction = lua.globals().get(crate::engine::api::callbacks::SimGlobals::INITIALIZE_PREBUILT_UNITS)?;
     let names: Vec<(String, bool)> = lua
         .app_data_ref::<crate::engine::sim::army::Armies>()
         .map(|a| a.list.iter().map(|army| (army.name.clone(), army.civilian)).collect())
         .unwrap_or_default();
     for (name, civilian) in names {
         if !civilian {
-            init.call::<()>(name)?;
+            crate::engine::api::callbacks::SimGlobals::call_initialize_prebuilt_units(&init, name)?;
         }
     }
     Ok(())

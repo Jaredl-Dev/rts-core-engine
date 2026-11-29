@@ -249,10 +249,10 @@ fn deliver_changes(lua: &Lua, after_blueprints: impl FnOnce(&Lua) -> LuaResult<(
     }
     // A removed blueprint has nothing to run.
     let blueprints: Vec<&String> = events.iter().filter(|(p, a)| p.ends_with(".bp") && *a != Action::Removed && *a != Action::RenamedFrom).map(|(p, _)| p).collect();
-    let Some(reload) = globals.raw_get::<Option<LuaFunction>>("ReloadBlueprint")?.filter(|_| !blueprints.is_empty()) else { return Ok(changes) };
+    let Some(reload) = globals.raw_get::<Option<LuaFunction>>(crate::engine::api::callbacks::SimGlobals::RELOAD_BLUEPRINT)?.filter(|_| !blueprints.is_empty()) else { return Ok(changes) };
     for path in blueprints {
         info!(path, "disk watch: reloading the blueprint");
-        let result = crate::engine::api::blueprints::reloading(lua, || reload.call::<()>(path.as_str()));
+        let result = crate::engine::api::blueprints::reloading(lua, || crate::engine::api::callbacks::SimGlobals::call_reload_blueprint(&reload, path.as_str()));
         if let Err(e) = result {
             warn!(target: "lua", path, "ReloadBlueprint: {e}");
         }
