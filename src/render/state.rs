@@ -1132,6 +1132,11 @@ impl Percentiles {
         self.samples.iter().copied()
     }
 
+    /// The newest `n` samples (or fewer), oldest first.
+    pub fn recent(&self, n: usize) -> impl Iterator<Item = f32> + '_ {
+        self.samples.iter().skip(self.samples.len().saturating_sub(n)).copied()
+    }
+
     /// The `q` (0..1) percentile of the window, 0 when empty.
     pub fn get(&self, q: f32) -> f32 {
         if self.samples.is_empty() {
