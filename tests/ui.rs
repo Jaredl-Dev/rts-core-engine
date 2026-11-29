@@ -1499,6 +1499,70 @@ fn unit_command_data_unions_the_selection() {
     assert!(ok, "{why}");
 }
 
+/// `GetUnitCommandData` gives a unit's caps as a script has changed them
+/// (`AddCommandCap`, `RemoveToggleCap`), not its blueprint's: the Nomads
+/// commander's orbital strike upgrade adds the launch and silo build orders
+/// (the real game shows both buttons). The script order is never listed. The
+/// change refreshes the panel; other units of the selection keep their
+/// blueprints' caps (`probe_nomads_ui`).
+#[test]
+fn unit_command_data_uses_caps_a_script_changed() {
+    use rts_core_engine::engine::sim::unit_state::{cap_bit, COMMAND_CAPS, TOGGLE_CAPS};
+    use rts_core_engine::engine::snapshot::UnitDetail;
+    use rts_core_engine::ui::UnitInfo;
+    let Some(vm) = vm() else { return };
+    let info = |id, bp: &str, caps| UnitInfo { id, blueprint: bp.into(), army: 1, health: 1.0, max_health: 100.0, build_rate: 0.0, build: 1.0, position: [0.0; 3], work: 0.0, shield: 0.0, detail: Some(UnitDetail { id, caps, ..Default::default() }) };
+    let order = |name: &str| cap_bit(&COMMAND_CAPS, name).unwrap();
+    let changed = Some((order("RULEUCC_Move") | order("RULEUCC_Tactical") | order("RULEUCC_SiloBuildTactical") | order("RULEUCC_Script"), cap_bit(&TOGGLE_CAPS, "RULEUTC_ShieldToggle").unwrap()));
+    vm.update_units(&[info(1, "uel0201", None), info(2, "uea0102", None)]).unwrap();
+    assert!(!vm.update_units(&[info(1, "uel0201", None), info(2, "uea0102", None)]).unwrap(), "blueprint caps don't refresh");
+    let data = |vm: &UserVm, units: &str| -> (String, String) {
+        vm.lua().load(format!("local o, t = GetUnitCommandData({units}) return table.concat(o, ','), table.concat(t, ',')")).eval().unwrap()
+    };
+    let (tank, _) = data(&vm, "{ __engine_unit(1) }");
+    assert!(tank.contains("RULEUCC_Attack") && !tank.contains("RULEUCC_Tactical"), "{tank}");
+    assert!(vm.update_units(&[info(1, "uel0201", changed), info(2, "uea0102", None)]).unwrap(), "changed caps refresh the panel");
+    assert_eq!(data(&vm, "{ __engine_unit(1) }"), ("RULEUCC_Move,RULEUCC_SiloBuildTactical,RULEUCC_Tactical".into(), "RULEUTC_ShieldToggle".into()));
+    // With a unit that has its blueprint's: the union.
+    let (both, toggles) = data(&vm, "{ __engine_unit(1), __engine_unit(2) }");
+    assert!(both.contains("RULEUCC_Tactical") && both.contains("RULEUCC_Attack"), "{both}");
+    assert_eq!(toggles, "RULEUTC_ShieldToggle");
+    assert!(!vm.update_units(&[info(1, "uel0201", changed), info(2, "uea0102", None)]).unwrap(), "unchanged caps don't refresh");
+    // Restored: the blueprint's again.
+    assert!(vm.update_units(&[info(1, "uel0201", None), info(2, "uea0102", None)]).unwrap());
+    assert_eq!(data(&vm, "{ __engine_unit(1) }").0, tank);
+}
+
+/// Text in a family that is neither the game's nor a system font is Arial,
+/// and a character no font has keeps the font's missing-glyph box (its
+/// room). A family the system has (Calibri on Windows, as FAF's score panel
+/// asks for) and a character a system symbol font has are used instead:
+/// not checked here, the fonts differ by machine (`probe_nomads_ui`).
+#[test]
+fn unknown_font_family_and_missing_character_fall_back() {
+    let Some(vm) = vm() else { return };
+    let (same, missing, arial_missing): (bool, f64, f64) = vm
+        .lua()
+        .load(
+            r#"
+            local UIUtil = import('/lua/ui/uiutil.lua')
+            local function width(text, family)
+                local t = UIUtil.CreateText(GetFrame(0), text, 13, family)
+                local w = t.Width()
+                t:Destroy()
+                return w
+            end
+            -- U+10FFFD: a private-use character.
+            local none = '\244\143\191\189'
+            return width('Hello World', 'No Such Family Xyz') == width('Hello World', 'Arial'), width(none, 'No Such Family Xyz'), width(none, 'Arial')
+            "#,
+        )
+        .eval()
+        .unwrap();
+    assert!(same, "an unknown family measures as Arial");
+    assert!(missing > 0.0 && missing == arial_missing, "the missing-glyph box: {missing} / {arial_missing}");
+}
+
 /// A selected unit's detail tables are rebuilt only when their part
 /// changed: the same queue keeps its table from beat to beat, a changed
 /// economy is rewritten, and a unit whose data was dropped gets all of it

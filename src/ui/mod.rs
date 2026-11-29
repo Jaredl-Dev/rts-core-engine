@@ -987,6 +987,16 @@ impl UserVm {
                         t.raw_set("restricted", d.restricted.clone())?;
                     }
                 }
+                // Caps a script changed: the orders panel offers these, not
+                // the blueprint's.
+                if changed(&|p| p.caps == d.caps) {
+                    let old = t.raw_get::<Option<u32>>("commandCaps")?.zip(t.raw_get::<Option<u32>>("toggleCaps")?);
+                    if old != d.caps {
+                        command_data_changed = true;
+                        t.raw_set("commandCaps", d.caps.map(|c| c.0))?;
+                        t.raw_set("toggleCaps", d.caps.map(|c| c.1))?;
+                    }
+                }
                 written.0.insert(u.id, d.clone());
             }
         }
