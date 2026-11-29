@@ -412,13 +412,14 @@ kill $(jobs -p)
 ## LOUD
 
 LOUD (github.com/LOUD-Project/Git-LOUD) isn't an FAF mod. It replaces the base game's Lua and data,
-and it is launched with its own init file, which `--fa` takes like FAF's:
+and it is launched with its own init file, given with `--init` (another name for `--fa`, which takes a
+folder or an init file):
 
 ```sh
 # Git-LOUD checked out as <FA>/Git-LOUD (its README's layout): its dev init file
-cargo run -- --fa "<FA>/Git-LOUD/bin/SupComDataPath.lua" --game-dir "<FA>" --vault "<FA>"
+cargo run -- --init "<FA>/Git-LOUD/bin/SupComDataPath.lua" --game-dir "<FA>" --vault "<FA>"
 # a headless game: 8 LOUD AIs on Seton's Clutch
-cargo run -- --fa "<FA>/Git-LOUD/bin/SupComDataPath.lua" --game-dir "<FA>" --vault "<FA>" \
+cargo run -- --init "<FA>/Git-LOUD/bin/SupComDataPath.lua" --game-dir "<FA>" --vault "<FA>" \
     --headless --map /maps/scmp_009/scmp_009_scenario.lua --ticks 3000
 ```
 
