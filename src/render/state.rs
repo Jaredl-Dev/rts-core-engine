@@ -459,7 +459,8 @@ impl RenderState {
             height: size.height.max(1),
             present_mode: present_mode(true, &surface_caps.present_modes, wayland),
             alpha_mode: surface_caps.alpha_modes[0],
-            view_formats: vec![],
+            // (The interface draws through the plain view: `UiRenderer::new`.)
+            view_formats: if adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS) { super::ui::target_view_formats(surface_format) } else { Vec::new() },
             desired_maximum_frame_latency: 2,
         };
         surface.configure(&device, &surface_config);
@@ -476,7 +477,7 @@ impl RenderState {
         let scene = super::scene::Scene::new(&device, &queue, surface_format, surface_config.width, surface_config.height);
         let world = super::world::World::new(surface_config.width, surface_config.height);
         let settings = super::world::RenderSettings { smaa: options.aa, ..Default::default() };
-        let ui_renderer = super::ui::UiRenderer::new(&device, surface_format);
+        let ui_renderer = super::ui::UiRenderer::new(&device, surface_format, &surface_config.view_formats);
         let presenter = super::present::Presenter::new(device.clone(), queue.clone(), Some(surface), surface_config.clone(), scene, ui_renderer, options.screenshot.is_some(), options.gpu_passes);
         // The window draws on its own thread, paced by its swapchain; each
         // frame it starts asks this (the main) thread for the next.
@@ -807,6 +808,9 @@ impl RenderState {
             let caps = surface.get_capabilities(&self.gpu.adapter);
             if !caps.formats.contains(&config.format) {
                 config.format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
+                if !config.view_formats.is_empty() {
+                    config.view_formats = super::ui::target_view_formats(config.format);
+                }
             }
             if !caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
                 config.usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
@@ -820,7 +824,7 @@ impl RenderState {
         let queue = &self.gpu.queue;
         let mut scene = super::scene::Scene::new(&self.device, queue, config.format, w, h);
         scene.stage.models.share_textures(self.gpu.textures.clone());
-        let ui_renderer = super::ui::UiRenderer::new(&self.device, config.format);
+        let ui_renderer = super::ui::UiRenderer::new(&self.device, config.format, &config.view_formats);
         // (Pass timing is the main head's: the heads would share its queries.)
         let mode = config.present_mode;
         let presenter = super::present::Presenter::new(self.device.clone(), queue.clone(), surface, config, scene, ui_renderer, self.screenshot.is_some(), false);

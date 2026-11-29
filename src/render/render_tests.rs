@@ -2756,13 +2756,15 @@ fn strategic_icon_transparent_texels_draw_nothing() {
     h.frame();
     let vfs = h.world.models_vfs().expect("vfs");
     let format = wgpu::TextureFormat::Bgra8UnormSrgb;
-    let mut ui = super::ui::UiRenderer::new(&h.device, format);
+    let mut ui = super::ui::UiRenderer::new(&h.device, format, &super::ui::target_view_formats(format));
     ui.set_vfs(vfs);
     let (w, ht) = (64u32, 64u32);
     // The 16x16 icon at twice its size (a retina interface scale), tinted.
     let icon = "/textures/ui/common/game/strategicicons/icon_land1_directfire_rest.dds";
     let item = rts_core_engine::ui::controls::DrawItem::Quad { rect: [16.0, 16.0, 48.0, 48.0], texture: Some(icon.into()), uv: [0.0, 0.0, 1.0, 1.0], color: [0.1, 0.3, 0.9, 1.0], tiled: false };
-    ui.prepare(&h.device, &h.queue, &[item], [w as f32, ht as f32]);
+    // And a half-transparent black panel in a corner (see below).
+    let panel = rts_core_engine::ui::controls::DrawItem::Quad { rect: [0.0, 48.0, 16.0, 64.0], texture: None, uv: [0.0, 0.0, 1.0, 1.0], color: [0.0, 0.0, 0.0, 0.5], tiled: false };
+    ui.prepare(&h.device, &h.queue, &[item, panel], [w as f32, ht as f32]);
     let target = h.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("icon test"),
         size: wgpu::Extent3d { width: w, height: ht, depth_or_array_layers: 1 },
@@ -2771,7 +2773,7 @@ fn strategic_icon_transparent_texels_draw_nothing() {
         dimension: wgpu::TextureDimension::D2,
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
+        view_formats: &super::ui::target_view_formats(format),
     });
     let view = target.create_view(&Default::default());
     let row = (w * 4).div_ceil(256) * 256;
@@ -2786,7 +2788,7 @@ fn strategic_icon_transparent_texels_draw_nothing() {
         occlusion_query_set: None,
         multiview_mask: None,
     });
-    ui.draw(&mut enc, &view);
+    ui.draw(&mut enc, &target);
     enc.copy_texture_to_buffer(
         target.as_image_copy(),
         wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(ht) } },
@@ -2811,6 +2813,12 @@ fn strategic_icon_transparent_texels_draw_nothing() {
     }
     // The diamond's centre is drawn (the tint over the texture's grey).
     assert_ne!(px(32, 28), ground, "the icon itself drew nothing");
+    // The interface blends as moho does, on the sRGB values: half-transparent
+    // black halves what's under it (in linear light it would leave ~73%).
+    let under = px(8, 56);
+    for c in 0..3 {
+        assert!((under[c] as i32 - ground[c] as i32 / 2).abs() <= 2, "half-transparent black over {ground:?} gave {under:?}");
+    }
 }
 
 /// Every mip level of `view`'s texture, read back from the GPU.

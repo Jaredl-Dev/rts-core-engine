@@ -337,8 +337,21 @@ playing movie control keeps Y / Cb / Cr textures (plane sizes, macroblock
 padded; the quad's UVs crop to the picture), uploaded with
 `queue.write_texture` only when its frame changes (at most 30 times a
 second), and freed when the movie
-isn't drawn. The fragment shader converts BT.601 studio-range YCbCr to sRGB
-and then linear for the sRGB target, times the control's alpha.
+isn't drawn. The fragment shader converts BT.601 studio-range YCbCr to sRGB,
+times the control's alpha.
+
+## How the interface blends (`render/ui.rs` `UiRenderer::new`)
+Moho (Direct3D 9, no sRGB writes) blends the interface over the frame on the
+textures' bytes: a half-transparent black panel halves the sRGB value of
+what's under it. Blended in linear light the same panel leaves about 73% and
+every dark translucent panel looks washed out (seen comparing the Nomads build
+panel with the real game, `probe_nomads_ui`: the real game leaves 45% of the
+ground's value under its fill, linear blending left 62%). So the interface's
+textures are plain `Rgba8Unorm`, colours are not converted, and the pass draws
+through the target's plain view (`Bgra8Unorm` of the `Bgra8UnormSrgb` surface:
+the surface and the offscreen target are made with that view format,
+`ui::target_view_formats`). Where the surface can't have that view the shader
+converts its result to linear instead and the blend differs (a warning says so).
 
 Decoding (`ui::movie`, `engine::assets::mpeg`): SupCom's `.sfd` movies are
 plain MPEG-1 streams with no audio. The vendored pl_mpeg (`vendor/pl_mpeg`,

@@ -1,5 +1,14 @@
 // The interface's quads (`render/ui.rs`).
-struct Screen { size: vec2<f32>, pad: vec2<f32> };
+// `linear_target`: 1 when the pass can't draw through the target's plain
+// view (`UiRenderer::new`): results are converted to linear at the end.
+struct Screen { size: vec2<f32>, linear_target: f32, pad: f32 };
+// Everything here is in sRGB, as the bytes of the textures are.
+fn result(c: vec4<f32>) -> vec4<f32> {
+    if (screen.linear_target > 0.0) {
+        return vec4<f32>(srgb_to_linear(c.rgb), c.a);
+    }
+    return c;
+}
 @group(0) @binding(0) var<uniform> screen: Screen;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
@@ -18,7 +27,7 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>, @lo
     if (i.icon > 0.0) {
         return strategic_icon(i);
     }
-    return t * i.color;
+    return result(t * i.color);
 }
 
 // A strategic icon (`DrawItem::Icon`), moho's `primbatcher.fx`
@@ -35,17 +44,14 @@ fn strategic_icon(i: VOut) -> vec4<f32> {
     if (texel.a <= 0.0) {
         discard;
     }
-    let c = linear_to_srgb(texel.rgb);
+    let c = texel.rgb;
     let d = (c - vec3<f32>(0.5)) * (c - vec3<f32>(0.5));
     let rgb = select(c, i.color.rgb, dot(d, vec3<f32>(1.0)) < 0.25);
-    return vec4<f32>(srgb_to_linear(rgb), texel.a * i.color.a);
-}
-fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
-    return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
+    return result(vec4<f32>(rgb, texel.a * i.color.a));
 }
 
 // Movies (`DrawItem::Movie`): MPEG-1's YCbCr 4:2:0 planes, BT.601 studio
-// range (pl_mpeg's `plm_frame_to_rgb` coefficients), to linear RGB.
+// range (pl_mpeg's `plm_frame_to_rgb` coefficients), to sRGB.
 @group(0) @binding(3) var plane_y: texture_2d<f32>;
 @group(0) @binding(4) var plane_cb: texture_2d<f32>;
 @group(0) @binding(5) var plane_cr: texture_2d<f32>;
@@ -57,5 +63,5 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     let cb = textureSample(plane_cb, samp, i.uv).r - 128.0 / 255.0;
     let cr = textureSample(plane_cr, samp, i.uv).r - 128.0 / 255.0;
     let rgb = clamp(vec3<f32>(y + 1.596 * cr, y - 0.391 * cb - 0.813 * cr, y + 2.018 * cb), vec3<f32>(0.0), vec3<f32>(1.0));
-    return vec4<f32>(srgb_to_linear(rgb), 1.0) * i.color;
+    return result(vec4<f32>(rgb, 1.0) * i.color);
 }
