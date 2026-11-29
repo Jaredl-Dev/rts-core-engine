@@ -44,10 +44,10 @@ Two adjustments make any FAF install work from anywhere:
   uses. After that `dofile` the engine restores `fa_path` to the folder it found, so a FAF data folder
   copied from Windows to a Mac still works.
 
-`--fa` also takes any init file: LOUD's (`<FA>/LOUD/bin/LoudDataPath.lua`, or a Git-LOUD
+`--fa` also takes any init file (`--init <FILE>` is the same option under the name that fits one): LOUD's (`<FA>/LOUD/bin/LoudDataPath.lua`, or a Git-LOUD
 checkout's `bin/SupComDataPath.lua`) runs LOUD instead of FAF ([running.md](running.md#loud)). Init files
 are read as moho reads them: Windows paths and wildcards in `mount_dir` work on every platform.
-Nothing finds LOUD by itself yet: a player gives `--fa` (or `RTS_FA`).
+Nothing finds LOUD by itself yet: a player gives `--init` (or `--fa`, or `RTS_FA`).
 
 ### Standing in for `bin/SupremeCommander.exe` (LOUD's launcher)
 
@@ -56,7 +56,7 @@ by whatever starts that. LOUD's `LOVE-LOUD.exe` runs, from the Forged Alliance f
 `bin\SupremeCommander.exe /log "LOUD\bin\LOUD.log" /init "..\LOUD\bin\LoudDataPath.lua"`
 (older versions: `/log "..\LOUD\bin\LOUD.log"`).
 
-- `/init <file>` is `--fa <file>`, `/log <file>` is `--log <file>` (`cli::moho_args`). Relative
+- `/init <file>` is `--init <file>` (`--fa`), `/log <file>` is `--log <file>` (`cli::moho_args`). Relative
   paths are read as the real game reads them: `/init` from the program's folder, `/log`
   from the working directory, each from the other folder when only that one has the file (or
   the log's folder). A log that still can't be created falls back to the default log. Other switches (`/nobugreport`, `/gpgnet ...`) are dropped with their

@@ -210,9 +210,11 @@ pub struct Cli {
     pub log: Option<PathBuf>,
 
     /// FAF's Lua: the FAF client's data folder (C:\ProgramData\FAForever),
-    /// a checkout of github.com/FAForever/fa, or an init file. Found by
-    /// itself when left out (see docs/guides/packaging.md).
-    #[arg(long, value_name = "DIR")]
+    /// a checkout of github.com/FAForever/fa, or an init file (the real
+    /// game's `/init`: `--init <FILE>` reads better for one, as a featured
+    /// mod's or LOUD's). Found by itself when left out (see
+    /// docs/guides/packaging.md).
+    #[arg(long, visible_alias = "init", value_name = "DIR|FILE")]
     pub fa: Option<PathBuf>,
 
     /// The Supreme Commander: Forged Alliance install folder (the one with
@@ -717,6 +719,8 @@ mod tests {
         assert_eq!(moho_args(args(&["exe", "/INIT", abs]), Some(bin)).0, args(&["exe", "--fa", abs]));
         let c = Cli::try_parse_from(moho_args(args(&["exe", "/init", "a.lua", "/log", "b.log"]), Some(bin)).0).unwrap();
         assert_eq!((c.fa, c.log), (Some(bin.join("a.lua")), Some(PathBuf::from("b.log"))));
+        // Ours under the real game's name.
+        assert_eq!(Cli::try_parse_from(["exe", "--init", "a.lua"]).unwrap().fa, Some(PathBuf::from("a.lua")));
         // Each from the other folder when only that one has it: the
         // repository root (the tests' working directory) has these.
         let c = Cli::try_parse_from(moho_args(args(&["exe", "/log", "src/x.log", "/init", "Cargo.toml"]), Some(bin)).0).unwrap();
