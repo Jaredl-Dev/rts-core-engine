@@ -3,9 +3,10 @@
 -- anyone playing, and logs a `SURVDEF` line every 30 game seconds (units per
 -- army, defences left, the commander's health).
 --
--- Run (any survival map from a vault; the player army builds nothing):
+-- Run (any survival map from a vault; the player army builds nothing; a
+-- vault folder keeps its version, e.g. /maps/survival_horde_ee.v0021/survival_horde_ee_scenario.lua):
 --   ./target/release/rts-core-engine --headless --vault <vault> --player 1 --armies 1 \
---       --map /maps/<map>/<map>_scenario.lua --script dev/scenes/stress/survival_defence.lua --ticks 18000
+--       --map /maps/<folder>/<map>_scenario.lua --script dev/scenes/stress/survival_defence.lua --ticks 18000
 --
 -- `SurvivalDefenceArmy` (default 1) picks the army.
 local ARMY = rawget(_G, 'SurvivalDefenceArmy') or 1
