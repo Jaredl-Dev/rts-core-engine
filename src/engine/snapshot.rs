@@ -1014,6 +1014,9 @@ pub struct Snapshot {
     /// The game is over (`EndGame` in an earlier tick): the sim no longer
     /// advances. The user layer's `SessionIsGameOver`, `NoteGameOver`.
     pub game_over: bool,
+    /// The sim has set `Sync.CampaignMode` (`sync::CampaignMode`): the game
+    /// interface is built by it.
+    pub campaign_mode: bool,
     /// The sim's counts for the interface's `__EngineStats`.
     pub engine_counts: EngineCounts,
 }
@@ -2931,7 +2934,7 @@ fn offer(lua: &mlua::Lua, started: Option<std::time::Instant>, advance: bool) {
     let view = fog::view(lua, &request);
     let domain = crate::engine::api::categories::domain(lua).ok();
     let structure = domain.as_ref().and_then(|d| d.named.get("STRUCTURE"));
-    let mut snap = Snapshot { tick: sink.tick, sim_tick: crate::engine::api::sim_time::current_tick(lua), game_over: crate::engine::api::sim_time::has_ended(lua), ..Default::default() };
+    let mut snap = Snapshot { tick: sink.tick, sim_tick: crate::engine::api::sim_time::current_tick(lua), game_over: crate::engine::api::sim_time::has_ended(lua), campaign_mode: crate::engine::sync::campaign_mode(lua), ..Default::default() };
     // Props changed since the last delivered snapshot.
     drop(head_span);
     let mut prop_ids = std::mem::take(&mut sink.pending_props);

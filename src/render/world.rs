@@ -275,6 +275,8 @@ pub struct World {
     /// `Sync` tables received and not yet given to the user layer.
     pub pending_sync: Vec<crate::engine::sync::SyncValue>,
     pub game_over: bool,
+    /// The sim has set `Sync.CampaignMode` (`Snapshot::campaign_mode`).
+    pub campaign_mode: bool,
     /// World sounds go here (the process's audio, if any), and the
     /// listener last sent.
     audio: Option<crate::audio::Audio>,
@@ -347,6 +349,7 @@ impl World {
             economy: Vec::new(),
             pending_sync: Vec::new(),
             game_over: false,
+            campaign_mode: false,
             audio: crate::audio::Audio::installed(),
             listener: None,
             tick_ms: 0.0,
@@ -699,6 +702,7 @@ impl World {
             self.economy = std::mem::take(&mut snap.economy);
             self.pending_sync.append(&mut snap.sync);
             self.game_over |= snap.game_over;
+            self.campaign_mode |= snap.campaign_mode;
             // World sounds (presentation: nothing goes back to the sim).
             if let Some(audio) = &self.audio {
                 if !snap.sounds.is_empty() {

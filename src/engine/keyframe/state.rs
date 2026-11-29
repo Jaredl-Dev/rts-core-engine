@@ -105,6 +105,7 @@ saved_types! {
     "playable_rect" => api::terrain::PlayableRect,
     "ignore_playable_rect" => api::terrain::IgnorePlayableRect,
     "pending_sync" => crate::engine::sync::PendingSync,
+    "campaign_mode" => crate::engine::sync::CampaignMode,
     "hidden_bone_owners" => crate::engine::snapshot::HiddenBoneOwners,
     "meshes" => api::mesh::MeshRegistry,
     // Caches, saved anyway: filling one reads blueprints through Lua, which
