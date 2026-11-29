@@ -91,6 +91,13 @@ through `--ui-lua` with `PROBE_NO_PAUSE` set, and `--screenshot` at the same tic
 `maps/probe_buildbeams`, whose `ui_probe.lua` pauses, points the camera with `SnapTo` and logs a shot
 per view.
 
+### Mouse clicks
+
+A `PROBE click X Y` log line makes `run_faf.ps1` move the mouse to that screen pixel and click the
+left button (the runner reads the log four times a second: wait a second or two before reading the
+result). In ours the same script calls `ConExecute('dev_click X Y')` instead; `__engine_controls`
+exists only in ours, which tells the two apart. Example: `maps/probe_script_click`.
+
 At the same `SnapTo` zoom, moho's camera shows about 0.81x the ground ours does (unexplained).
 Comparisons scale ours with `PROBE_ZOOM_SCALE`.
 

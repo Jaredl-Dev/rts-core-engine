@@ -289,11 +289,18 @@ fn finish(lua: &Lua, c: &PlayerCommand, units: &[EntityId], target: CommandTarge
             let Some(bp) = c.blueprint.as_deref().map(str::to_lowercase) else { return Ok(()) };
             issue(lua, units, CommandKind::BuildMobile, target, Some(bp), 1);
         }
-        // Script tasks (enhancements): the order table from its fields, as
-        // `IssueScript` stores it.
+        // Script tasks (enhancements, abilities aimed at a spot): the order
+        // table from its fields, as `IssueScript` stores it. An aimed one
+        // keeps where it was clicked (the real game's `GetCommandQueue`
+        // gives it: FAF's attack move reads it from the dummy script order,
+        // `probe_script_click`); nothing walks there for it.
         CommandKind::Script => {
             let Some(LuaValue::Table(order)) = c.script.as_ref().map(|d| d.to_lua(lua)).transpose()? else { return Ok(()) };
-            let handle = issue(lua, units, CommandKind::Script, CommandTarget::None, None, 0);
+            let target = match c.target {
+                CommandTarget::Ground(at) => CommandTarget::Ground(at),
+                _ => CommandTarget::None,
+            };
+            let handle = issue(lua, units, CommandKind::Script, target, None, 0);
             crate::engine::api::script_task::store_order(lua, handle.0, order)?;
         }
         CommandKind::BuildFactory | CommandKind::Upgrade => {

@@ -2077,3 +2077,40 @@ fn targeted_script_order_carries_its_table() {
     let at: Option<Vec<f64>> = engine.sim_lua().load("local d = TestEye.RemoteViewingData return d and d.VisibleLocation and { d.VisibleLocation[1], d.VisibleLocation[3] }").eval().unwrap();
     assert_eq!(at, Some(vec![300.0, 500.0]), "the eye looks where the order said");
 }
+
+/// An aimed script order keeps where it was clicked in the unit's queue:
+/// FAF's attack move button gives a dummy `AttackMove` script order, then
+/// its sim callback reads the spot back from `GetCommandQueue` and gives the
+/// aggressive move there (the real game: both tanks end with one
+/// AggressiveMove order, `probe_script_click`).
+#[test]
+fn attack_move_button_reads_its_spot_from_the_script_order() {
+    if !have_data() {
+        return;
+    }
+    let (mut engine, _, _) = setup(None);
+    let tank: u32 = engine
+        .sim_lua()
+        .load("local t = CreateUnitHPR('uel0201', 'ARMY_1', 400, GetTerrainHeight(400, 640), 640, 0, 0, 0) rawset(_G, 'TestTank', t) return tonumber(t:GetEntityId())")
+        .eval()
+        .unwrap();
+    for _ in 0..5 {
+        engine.tick().unwrap();
+    }
+    let script = Some(LuaData::Table(vec![(LuaData::string("TaskName"), LuaData::string("AttackMove")), (LuaData::string("UserValidated"), LuaData::Bool(true))]));
+    let target = CommandTarget::Ground(FxVec3::from_f64(430.0, 20.0, 600.0));
+    let order = PlayerCommand { kind: CommandKind::Script, target, formation: None, facing: None, script, ..move_to(1, &[tank], 0.0, 0.0) };
+    let at = tick_now(&engine) + 1;
+    send(&engine, at, 0, order);
+    send(&engine, at, 1, callback("AttackMove", LuaData::Table(vec![(LuaData::string("Clear"), LuaData::Bool(true))]), &[tank]));
+    for _ in 0..3 {
+        engine.tick().unwrap();
+    }
+    let q = engine.sim_lua().app_data_ref::<Commands>().unwrap();
+    let orders: Vec<(CommandKind, CommandTarget)> = q.queue(tank).map(|c| (c.kind, c.target)).collect();
+    assert_eq!(orders.len(), 1, "{orders:?}");
+    assert_eq!(orders[0].0, CommandKind::AggressiveMove);
+    let CommandTarget::Ground(p) = orders[0].1 else { panic!("{orders:?}") };
+    let (x, _, z) = p.to_f64();
+    assert!((x - 430.0).abs() < 0.01 && (z - 600.0).abs() < 0.01, "where the click was: {x} {z}");
+}

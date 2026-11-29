@@ -1502,7 +1502,8 @@ fn unit_command_data_unions_the_selection() {
 /// `GetUnitCommandData` gives a unit's caps as a script has changed them
 /// (`AddCommandCap`, `RemoveToggleCap`), not its blueprint's: the Nomads
 /// commander's orbital strike upgrade adds the launch and silo build orders
-/// (the real game shows both buttons). The script order is never listed. The
+/// (the real game shows both buttons). The script order and `RULEUCC_Invalid`
+/// are never listed (`probe_script_click`: every other cap is). The
 /// change refreshes the panel; other units of the selection keep their
 /// blueprints' caps (`probe_nomads_ui`).
 #[test]
@@ -1513,7 +1514,7 @@ fn unit_command_data_uses_caps_a_script_changed() {
     let Some(vm) = vm() else { return };
     let info = |id, bp: &str, caps| UnitInfo { id, blueprint: bp.into(), army: 1, health: 1.0, max_health: 100.0, build_rate: 0.0, build: 1.0, position: [0.0; 3], work: 0.0, shield: 0.0, detail: Some(UnitDetail { id, caps, ..Default::default() }) };
     let order = |name: &str| cap_bit(&COMMAND_CAPS, name).unwrap();
-    let changed = Some((order("RULEUCC_Move") | order("RULEUCC_Tactical") | order("RULEUCC_SiloBuildTactical") | order("RULEUCC_Script"), cap_bit(&TOGGLE_CAPS, "RULEUTC_ShieldToggle").unwrap()));
+    let changed = Some((order("RULEUCC_Move") | order("RULEUCC_Tactical") | order("RULEUCC_SiloBuildTactical") | order("RULEUCC_Script") | order("RULEUCC_Invalid"), cap_bit(&TOGGLE_CAPS, "RULEUTC_ShieldToggle").unwrap()));
     vm.update_units(&[info(1, "uel0201", None), info(2, "uea0102", None)]).unwrap();
     assert!(!vm.update_units(&[info(1, "uel0201", None), info(2, "uea0102", None)]).unwrap(), "blueprint caps don't refresh");
     let data = |vm: &UserVm, units: &str| -> (String, String) {

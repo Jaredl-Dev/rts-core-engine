@@ -679,8 +679,9 @@ fn unit_command_data(lua: &Lua, units: &[Obj<moho::UserUnit>]) -> LuaResult<(Vec
     use crate::engine::sim::unit_state::{cap_bit, COMMAND_CAPS, TOGGLE_CAPS};
     // The script order is never listed, though a unit has the cap (the
     // Nomads commander's blueprint; a tank given it): its buttons are the
-    // abilities' own (`probe_nomads_ui`).
-    order_bits &= !cap_bit(&COMMAND_CAPS, "RULEUCC_Script").expect("a command cap");
+    // abilities' own. Nor is `RULEUCC_Invalid`. Every other command cap and
+    // every toggle cap is (`probe_script_click`: a tank given all of them).
+    order_bits &= !(cap_bit(&COMMAND_CAPS, "RULEUCC_Script").expect("a command cap") | cap_bit(&COMMAND_CAPS, "RULEUCC_Invalid").expect("a command cap"));
     Ok((named(&COMMAND_CAPS, order_bits), named(&TOGGLE_CAPS, toggle_bits), EntityCategory(buildable.unwrap_or(empty))))
 }
 
