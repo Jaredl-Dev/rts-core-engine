@@ -3743,3 +3743,64 @@ fn script_mode_click_is_verified_by_faf() {
     vm.lua().load("import('/lua/ui/game/commandmode.lua').StartCommandMode('order', { name = 'RULEUCC_Attack' })").exec().unwrap();
     assert_eq!(vm.verify_script_command(at, false, &[42]).unwrap(), None);
 }
+
+/// A control is drawn by its own hidden flag, whatever its parents' (real
+/// game, `probe_ui_hidden`): one shown or moved under a hidden parent is
+/// drawn, as is a FAF grid's item (the grid itself stays hidden when its
+/// parent is shown again). One made under a hidden parent starts hidden.
+#[test]
+fn a_control_is_drawn_by_its_own_hidden_flag() {
+    let Some(vm) = vm() else { return };
+    vm.set_screen(1280.0, 720.0).unwrap();
+    let flags: String = vm
+        .lua()
+        .load(
+            r#"
+            local Group = import('/lua/maui/group.lua').Group
+            local Text = import('/lua/maui/text.lua').Text
+            local LayoutHelpers = import('/lua/maui/layouthelpers.lua')
+            local function label(parent, text)
+                local t = Text(parent)
+                t:SetFont('Arial', 14)
+                t:SetText(text)
+                LayoutHelpers.AtLeftTopIn(t, GetFrame(0), 10, 10)
+                return t
+            end
+            local a = Group(GetFrame(0))
+            local shown = label(a, 'shown')
+            a:Hide()
+            shown:Show()
+            local b = Group(GetFrame(0))
+            b:Hide()
+            local made = label(b, 'made')
+            local c = Group(GetFrame(0))
+            c:Hide()
+            local moved = label(GetFrame(0), 'moved')
+            moved:SetParent(c)
+            local d = Group(GetFrame(0))
+            local grid = Group(d)
+            local item = label(grid, 'item')
+            grid.OnHide = function(self, hidden)
+                item:SetHidden(false)
+                return not hidden
+            end
+            d:Hide()
+            d:Show()
+            return table.concat({ tostring(shown:IsHidden()), tostring(made:IsHidden()), tostring(moved:IsHidden()), tostring(grid:IsHidden()), tostring(item:IsHidden()) }, ' ')
+            "#,
+        )
+        .eval()
+        .unwrap();
+    assert_eq!(flags, "false true false true false");
+    let mut drawn: Vec<String> = vm
+        .draw_list()
+        .unwrap()
+        .into_iter()
+        .filter_map(|i| match i {
+            DrawItem::Text { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    drawn.sort();
+    assert_eq!(drawn, ["item", "moved", "shown"]);
+}
