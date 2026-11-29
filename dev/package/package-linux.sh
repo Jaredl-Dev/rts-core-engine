@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the Linux download: dist/rts-core-engine-<version>-<commit>-linux-x64.tar.gz,
-# holding rts-core-engine, README.txt, LICENSE.txt and THIRD-PARTY-LICENSES.txt.
+# holding rts-core-engine, README.txt, LICENSE.txt, THIRD-PARTY-LICENSES.txt and stress-tests/.
 # Run on Linux (WSL on the Windows PC works). See docs/guides/packaging.md.
 #
 #   dev/package/package-linux.sh [dist|release]
@@ -23,5 +23,6 @@ cp "$CARGO_TARGET_DIR/$profile/rts-core-engine" "$out/rts-core-engine"
 cp dev/package/README.txt "$out/README.txt"
 cp LICENSE "$out/LICENSE.txt"
 cp dev/package/THIRD-PARTY-LICENSES.txt "$out/THIRD-PARTY-LICENSES.txt"
+dev/package/stress-tests.sh "$out/stress-tests"
 tar -czf "$out.tar.gz" -C "$repo/dist" "$name"
 echo "$out.tar.gz"

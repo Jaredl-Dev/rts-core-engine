@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds the macOS download: dist/rts-core-engine-<version>-macos.zip, holding
 # "RTS Core Engine.app" (one binary for Apple silicon and Intel, ad-hoc signed),
-# README.txt, LICENSE.txt and THIRD-PARTY-LICENSES.txt. See docs/guides/packaging.md.
+# README.txt, LICENSE.txt, THIRD-PARTY-LICENSES.txt and stress-tests/. See docs/guides/packaging.md.
 #
 #   dev/package/package-macos.sh [dist|release] [universal|native]
 set -eu
@@ -75,5 +75,6 @@ codesign --force --deep --sign - "$app"
 cp dev/package/README.txt "$out/README.txt"
 cp LICENSE "$out/LICENSE.txt"
 cp dev/package/THIRD-PARTY-LICENSES.txt "$out/THIRD-PARTY-LICENSES.txt"
+dev/package/stress-tests.sh "$out/stress-tests"
 (cd "$repo/dist" && ditto -c -k --keepParent "$name" "$name.zip")
 echo "$out.zip"
