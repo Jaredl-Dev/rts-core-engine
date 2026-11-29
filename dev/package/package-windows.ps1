@@ -1,6 +1,6 @@
 # Builds the Windows download: dist/rts-core-engine-<version>-windows-x64.zip,
 # holding rts-core-engine.exe (the C runtime linked in, so no VC++ redistributable
-# is needed), README.txt, LICENSE.txt and THIRD-PARTY-LICENSES.txt. See docs/guides/packaging.md.
+# is needed), README.txt, LICENSE.txt, THIRD-PARTY-LICENSES.txt and stress-tests\. See docs/guides/packaging.md.
 #
 #   powershell -ExecutionPolicy Bypass -File dev\package\package-windows.ps1 [-Profile dist|release]
 param([string]$Profile = "dist")
@@ -28,6 +28,17 @@ Copy-Item $exe "$out\rts-core-engine.exe"
 Copy-Item "$repo\dev\package\README.txt" "$out\README.txt"
 Copy-Item "$repo\LICENSE" "$out\LICENSE.txt"
 Copy-Item "$repo\dev\package\THIRD-PARTY-LICENSES.txt" "$out\THIRD-PARTY-LICENSES.txt"
+# The stress tests: scripts, their maps (the folder is its own --vault) and a
+# README. Keep the list in step with stress-tests.sh.
+$stress = "$out\stress-tests"
+New-Item -ItemType Directory "$stress\maps" | Out-Null
+foreach ($s in "air", "land", "air_duel") {
+    Copy-Item "$repo\dev\scenes\stress\$s.lua" "$stress\$s.lua"
+}
+foreach ($m in "dev\vault\maps\stress_63") {
+    Copy-Item -Recurse "$repo\$m" "$stress\maps\"
+}
+Copy-Item "$repo\dev\package\stress-tests\README.txt" "$stress\README.txt"
 # tar.exe (Windows 10+) writes a standard zip; PowerShell 5's Compress-Archive
 # stores `\` in paths, which unzips as odd file names on macOS and Linux.
 Remove-Item "$out.zip" -ErrorAction SilentlyContinue

@@ -80,6 +80,9 @@ terminal, --game-dir <folder> and --fa <folder> set them for one run, and
 own maps and mods (with maps and / or mods folders inside) goes to
 --vault <folder>.
 
+The stress-tests folder holds big battles for seeing how fast the engine
+runs on your machine: its README.txt has the commands.
+
 
 Licence
 -------
