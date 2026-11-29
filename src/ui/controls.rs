@@ -22,6 +22,7 @@ use mlua::prelude::*;
 
 use crate::engine::api::moho::{self, MohoClass};
 use crate::lua_api::{Obj, Status, lua_fn, lua_method};
+use crate::ui::callbacks::{BitmapCallbacks, ControlCallbacks, DraggerCallbacks, EditCallbacks, ItemListCallbacks, Uimain};
 use crate::engine::api::script_object::{self, C_OBJECT};
 
 pub type ControlId = u32;
@@ -575,8 +576,8 @@ fn create(lua: &Lua, obj: &LuaTable, parent: Option<&LuaTable>, kind: Kind) -> L
         set_var(obj, name, 0)?;
     }
     lua.named_registry_value::<LuaFunction>("ui.reset")?.call::<()>(obj.clone())?;
-    if let Some(on_init) = obj.get::<Option<LuaFunction>>("OnInit")? {
-        on_init.call::<()>(obj.clone())?;
+    if let Some(on_init) = obj.get::<Option<LuaFunction>>(ControlCallbacks::ON_INIT)? {
+        ControlCallbacks::call_on_init(&on_init, obj)?;
     }
     Ok(id)
 }
@@ -609,8 +610,8 @@ fn destroy(lua: &Lua, id: ControlId) -> LuaResult<()> {
     let ids = subtree(&controls(lua), id);
     for &d in ids.iter().rev() {
         if let Some(obj) = object(lua, d)?
-            && let Some(f) = obj.get::<Option<LuaFunction>>("OnDestroy")?
-            && let Err(e) = f.call::<()>(obj.clone()) {
+            && let Some(f) = obj.get::<Option<LuaFunction>>(ControlCallbacks::ON_DESTROY)?
+            && let Err(e) = ControlCallbacks::call_on_destroy(&f, &obj) {
             tracing::warn!(target: "lua", "UI OnDestroy failed: {e}");
         }
     }
@@ -1003,8 +1004,8 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     /// The control's `OnHide(hidden)`: true when it vetoes.
     fn on_hide(lua: &Lua, id: ControlId, hidden: bool) -> LuaResult<bool> {
         let Some(obj) = object(lua, id)? else { return Ok(false) };
-        let Some(f) = obj.get::<Option<LuaFunction>>("OnHide")? else { return Ok(false) };
-        Ok(f.call::<Option<bool>>((obj.clone(), hidden)).unwrap_or(None) == Some(true))
+        let Some(f) = obj.get::<Option<LuaFunction>>(ControlCallbacks::ON_HIDE)? else { return Ok(false) };
+        Ok(ControlCallbacks::call_on_hide(&f, &obj, hidden).unwrap_or(false))
     }
     fn hide_children(lua: &Lua, id: ControlId, hidden: bool) -> LuaResult<()> {
         let children = controls(lua).map.get(&id).map(|c| c.children.clone()).unwrap_or_default();
@@ -1464,8 +1465,8 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         Stop = |lua, this: Obj<moho::Bitmap>| {
             let was = with_bitmap(lua, &this, |b| std::mem::replace(&mut b.anim.playing, false))?.unwrap_or(false);
             if was
-                && let Some(f) = this.get::<Option<LuaFunction>>("OnAnimationStopped")? {
-                f.call::<()>(this.clone())?;
+                && let Some(f) = this.get::<Option<LuaFunction>>(BitmapCallbacks::ON_ANIMATION_STOPPED)? {
+                BitmapCallbacks::call_on_animation_stopped(&f, &this)?;
             }
             Ok(())
         })?;
@@ -1747,13 +1748,13 @@ fn animate(lua: &Lua, dt: f32) -> LuaResult<()> {
     for (id, frame, finished) in events {
         let Some(obj) = object(lua, id)? else { continue };
         if let Some(f) = frame
-            && let Some(cb) = obj.get::<Option<LuaFunction>>("OnAnimationFrame")?
-            && let Err(e) = cb.call::<()>((obj.clone(), f)) {
+            && let Some(cb) = obj.get::<Option<LuaFunction>>(BitmapCallbacks::ON_ANIMATION_FRAME)?
+            && let Err(e) = BitmapCallbacks::call_on_animation_frame(&cb, &obj, f) {
             tracing::warn!(target: "lua", "UI OnAnimationFrame failed: {e}");
         }
         if finished
-            && let Some(cb) = obj.get::<Option<LuaFunction>>("OnAnimationFinished")?
-            && let Err(e) = cb.call::<()>(obj.clone()) {
+            && let Some(cb) = obj.get::<Option<LuaFunction>>(BitmapCallbacks::ON_ANIMATION_FINISHED)?
+            && let Err(e) = BitmapCallbacks::call_on_animation_finished(&cb, &obj) {
             tracing::warn!(target: "lua", "UI OnAnimationFinished failed: {e}");
         }
     }
@@ -1765,8 +1766,8 @@ pub fn on_frame(lua: &Lua, dt: f32) -> LuaResult<()> {
     let ids: Vec<ControlId> = controls(lua).map.iter().filter(|(_, c)| c.needs_frame).map(|(&id, _)| id).collect();
     for id in ids {
         let Some(obj) = object(lua, id)? else { continue };
-        if let Some(f) = obj.get::<Option<LuaFunction>>("OnFrame")?
-            && let Err(e) = f.call::<()>((obj.clone(), dt)) {
+        if let Some(f) = obj.get::<Option<LuaFunction>>(ControlCallbacks::ON_FRAME)?
+            && let Err(e) = ControlCallbacks::call_on_frame(&f, &obj, dt) {
             tracing::warn!(target: "lua", "UI OnFrame failed: {e}");
         }
     }
@@ -2147,15 +2148,15 @@ fn list_mouse(lua: &Lua, id: ControlId, x: f32, y: f32, ev: Option<&LuaTable>) -
         if let Some(Control { kind: Kind::ItemList(l), .. }) = controls(lua).map.get_mut(&id) {
             l.hover = row;
         }
-        hook(lua, id, "OnMouseoverItem", row.map_or(-1, |r| r as i64))?;
+        hook(lua, id, ItemListCallbacks::ON_MOUSEOVER_ITEM, |f, obj| ItemListCallbacks::call_on_mouseover_item(f, obj, row.map_or(-1, |r| r as i64)))?;
     }
     let Some(ev) = ev else { return Ok(false) };
     match (ev.raw_get::<String>("Type")?.as_str(), row) {
         ("ButtonPress", Some(row)) => {
-            hook(lua, id, "OnClick", (row as i64, ev.clone()))?;
+            hook(lua, id, ItemListCallbacks::ON_CLICK, |f, obj| ItemListCallbacks::call_on_click(f, obj, row as i64, ev.clone()))?;
         }
         ("ButtonDClick", Some(row)) => {
-            hook(lua, id, "OnDoubleClick", (row as i64, ev.clone()))?;
+            hook(lua, id, ItemListCallbacks::ON_DOUBLE_CLICK, |f, obj| ItemListCallbacks::call_on_double_click(f, obj, row as i64, ev.clone()))?;
         }
         ("WheelRotation", _) => {
             let notches: f64 = ev.raw_get("WheelRotation")?;
@@ -2269,7 +2270,7 @@ fn press_focus(lua: &Lua, target: ControlId, x: f32) -> LuaResult<()> {
     let previous = focused_edit(lua).filter(|&p| p != target);
     if let Some(p) = previous {
         abandon_focus(lua, p)?;
-        hook(lua, p, "OnLoseKeyboardFocus", ())?;
+        hook(lua, p, ControlCallbacks::ON_LOSE_KEYBOARD_FOCUS, ControlCallbacks::call_on_lose_keyboard_focus)?;
     }
     if let Some(e) = edit {
         acquire_focus(lua, target, true)?;
@@ -2381,9 +2382,9 @@ fn event_table(lua: &Lua, kind: &str, x: f32, y: f32, mods: Modifiers, wheel: f3
 fn bubble(lua: &Lua, mut id: Option<ControlId>, event: &LuaTable) -> LuaResult<bool> {
     while let Some(i) = id {
         let Some(obj) = object(lua, i)? else { return Ok(false) };
-        if let Some(f) = obj.get::<Option<LuaFunction>>("HandleEvent")? {
-            match f.call::<Option<bool>>((obj.clone(), event.clone())) {
-                Ok(Some(true)) => return Ok(true),
+        if let Some(f) = obj.get::<Option<LuaFunction>>(ControlCallbacks::HANDLE_EVENT)? {
+            match ControlCallbacks::call_handle_event(&f, &obj, event.clone()) {
+                Ok(true) => return Ok(true),
                 Ok(_) => {}
                 Err(e) => tracing::warn!(target: "lua", "UI HandleEvent failed: {e}"),
             }
@@ -2408,7 +2409,7 @@ pub fn hovered_world_view(lua: &Lua) -> LuaResult<Option<LuaTable>> {
 /// up as usual.
 fn deliver(lua: &Lua, id: ControlId, e: &LuaTable) -> LuaResult<()> {
     if matches!(controls(lua).map.get(&id).map(|c| &c.kind), Some(Kind::WorldView(_))) {
-        hook(lua, id, "HandleEvent", e.clone())?;
+        hook(lua, id, ControlCallbacks::HANDLE_EVENT, |f, obj| ControlCallbacks::call_handle_event(f, obj, e.clone()))?;
         return Ok(());
     }
     bubble(lua, Some(id), e).map(|_| ())
@@ -2446,16 +2447,16 @@ pub fn mouse(lua: &Lua, ev: MouseEvent, x: f32, y: f32, mods: Modifiers) -> LuaR
     if let Some(dragger) = lua.named_registry_value::<Option<LuaTable>>("user.dragger")? {
         match ev {
             MouseEvent::Move => {
-                if let Some(f) = dragger.get::<Option<LuaFunction>>("OnMove")?
-                    && let Err(e) = f.call::<()>((dragger.clone(), x, y)) {
+                if let Some(f) = dragger.get::<Option<LuaFunction>>(DraggerCallbacks::ON_MOVE)?
+                    && let Err(e) = DraggerCallbacks::call_on_move(&f, &dragger, x, y) {
                     tracing::warn!(target: "lua", "UI dragger OnMove failed: {e}");
                 }
                 return Ok(true);
             }
             MouseEvent::Release(_) => {
                 lua.set_named_registry_value("user.dragger", LuaNil)?;
-                if let Some(f) = dragger.get::<Option<LuaFunction>>("OnRelease")?
-                    && let Err(e) = f.call::<()>((dragger, x, y)) {
+                if let Some(f) = dragger.get::<Option<LuaFunction>>(DraggerCallbacks::ON_RELEASE)?
+                    && let Err(e) = DraggerCallbacks::call_on_release(&f, &dragger, x, y) {
                     tracing::warn!(target: "lua", "UI dragger OnRelease failed: {e}");
                 }
                 return Ok(true);
@@ -2467,13 +2468,13 @@ pub fn mouse(lua: &Lua, ev: MouseEvent, x: f32, y: f32, mods: Modifiers) -> LuaR
     // first (combo drop-downs and popups close on a click outside them).
     if let MouseEvent::Press(_) = ev {
         let import: LuaFunction = lua.globals().get("import")?;
-        if let Ok(main) = import.call::<LuaTable>("/lua/ui/uimain.lua")
-            && let Some(f) = main.get::<Option<LuaFunction>>("OnMouseButtonPress")? {
+        if let Ok(main) = import.call::<LuaTable>(Uimain::PATH)
+            && let Some(f) = main.get::<Option<LuaFunction>>(Uimain::ON_MOUSE_BUTTON_PRESS)? {
             let e = lua.create_table()?;
             e.raw_set("Type", "ButtonPress")?;
             e.raw_set("x", x)?;
             e.raw_set("y", y)?;
-            if let Err(err) = f.call::<()>(e) {
+            if let Err(err) = Uimain::call_on_mouse_button_press(&f, e) {
                 tracing::warn!(target: "lua", "uimain.OnMouseButtonPress failed: {err}");
             }
         }
@@ -2632,23 +2633,21 @@ fn acquire_focus(lua: &Lua, id: ControlId, blocks: bool) -> LuaResult<()> {
     let previous = focused(lua).map(|f| f.0).filter(|&p| p != id);
     controls(lua).focus = Some((id, blocks));
     if let Some(p) = previous {
-        hook(lua, p, "OnKeyboardFocusChange", ())?;
+        hook(lua, p, ControlCallbacks::ON_KEYBOARD_FOCUS_CHANGE, ControlCallbacks::call_on_keyboard_focus_change)?;
     }
     Ok(())
 }
 
 /// Calls Lua method `name` on control `id`, if it has one: its first
 /// result (nil when missing or it failed; failures are logged).
-fn hook(lua: &Lua, id: ControlId, name: &str, args: impl IntoLuaMulti) -> LuaResult<LuaValue> {
-    let Some(obj) = object(lua, id)? else { return Ok(LuaNil) };
-    let Some(f) = obj.get::<Option<LuaFunction>>(name)? else { return Ok(LuaNil) };
-    let mut all = args.into_lua_multi(lua)?;
-    all.push_front(LuaValue::Table(obj));
-    match f.call::<LuaValue>(all) {
+fn hook<R: Default>(lua: &Lua, id: ControlId, name: &str, call: impl FnOnce(&LuaFunction, &LuaTable) -> LuaResult<R>) -> LuaResult<R> {
+    let Some(obj) = object(lua, id)? else { return Ok(R::default()) };
+    let Some(f) = obj.get::<Option<LuaFunction>>(name)? else { return Ok(R::default()) };
+    match call(&f, &obj) {
         Ok(v) => Ok(v),
         Err(e) => {
             tracing::warn!(target: "lua", "UI {name} failed: {e}");
-            Ok(LuaNil)
+            Ok(R::default())
         }
     }
 }
@@ -2757,7 +2756,7 @@ fn text_changed(lua: &Lua, id: ControlId, new: String, old: String) -> LuaResult
     if !set_flag(true) {
         return Ok(());
     }
-    let result = hook(lua, id, "OnTextChanged", (new, old));
+    let result = hook(lua, id, EditCallbacks::ON_TEXT_CHANGED, |f, obj| EditCallbacks::call_on_text_changed(f, obj, new, old));
     set_flag(false);
     result.map(|_| ())
 }
@@ -2821,7 +2820,7 @@ fn edit_key_native(lua: &Lua, id: ControlId, name: &str, mods: Modifiers, types:
         // Then emptied (FAF's lobby chat and console send and never clear
         // the box themselves), without `OnTextChanged`.
         "Enter" => {
-            hook(lua, id, "OnEnterPressed", text())?;
+            hook(lua, id, EditCallbacks::ON_ENTER_PRESSED, |f, obj| EditCallbacks::call_on_enter_pressed(f, obj, text()))?;
             if let Some(Control { kind: Kind::Edit(e), .. }) = controls(lua).map.get_mut(&id) {
                 e.text.text.clear();
                 e.caret = 0;
@@ -2829,8 +2828,8 @@ fn edit_key_native(lua: &Lua, id: ControlId, name: &str, mods: Modifiers, types:
             Ok(())
         }
         "Esc" => {
-            let kept = hook(lua, id, "OnEscPressed", text())?;
-            if matches!(kept, LuaNil | LuaValue::Boolean(false)) {
+            let kept = hook(lua, id, EditCallbacks::ON_ESC_PRESSED, |f, obj| EditCallbacks::call_on_esc_pressed(f, obj, text()))?;
+            if !kept {
                 edit_text(lua, id, |t, c, _| {
                     t.clear();
                     *c = 0;
@@ -2842,7 +2841,7 @@ fn edit_key_native(lua: &Lua, id: ControlId, name: &str, mods: Modifiers, types:
         _ => {
             let e = key_event(lua, name, mods)?;
             let vk: i64 = e.raw_get("RawKeyCode")?;
-            hook(lua, id, "OnNonTextKeyPressed", (vk, e)).map(|_| ())
+            hook(lua, id, EditCallbacks::ON_NON_TEXT_KEY_PRESSED, |f, obj| EditCallbacks::call_on_non_text_key_pressed(f, obj, vk, e))
         }
     }
 }
@@ -2855,7 +2854,7 @@ pub fn edit_char(lua: &Lua, ch: char) -> LuaResult<bool> {
     if ch.is_control() {
         return Ok(true);
     }
-    if !matches!(hook(lua, id, "OnCharPressed", ch as u32)?, LuaNil | LuaValue::Boolean(false)) {
+    if hook(lua, id, EditCallbacks::ON_CHAR_PRESSED, |f, obj| EditCallbacks::call_on_char_pressed(f, obj, ch as u32))? {
         return Ok(true);
     }
     edit_text(lua, id, |t, c, max| {

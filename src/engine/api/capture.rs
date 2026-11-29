@@ -122,9 +122,9 @@ pub fn orders_cleared(lua: &Lua, unit: EntityId) -> LuaResult<()> {
 /// `GetCaptureCosts(target)` on the captor: (time in seconds, energy,
 /// mass); time 0 = can't.
 fn capture_costs(captor: &LuaTable, target: &LuaTable) -> LuaResult<(Fx, Fx, Fx)> {
-    let Some(f) = captor.get::<Option<LuaFunction>>("GetCaptureCosts")? else { return Ok((Fx::ZERO, Fx::ZERO, Fx::ZERO)) };
+    let Some(f) = captor.get::<Option<LuaFunction>>(crate::engine::api::callbacks::UnitCallbacks::GET_CAPTURE_COSTS)? else { return Ok((Fx::ZERO, Fx::ZERO, Fx::ZERO)) };
     let fx = crate::engine::sim::math::from_lua;
-    match f.call::<(Option<f64>, Option<f64>, Option<f64>)>((captor.clone(), target.clone())) {
+    match crate::engine::api::callbacks::UnitCallbacks::call_get_capture_costs(&f, captor, Obj::new(target.clone())) {
         Ok((t, e, m)) => Ok((fx(t.unwrap_or(0.0)), fx(e.unwrap_or(0.0)), fx(m.unwrap_or(0.0)))),
         Err(e) => {
             tracing::warn!(target: "lua", "Error running GetCaptureCosts script in unit: {e}");

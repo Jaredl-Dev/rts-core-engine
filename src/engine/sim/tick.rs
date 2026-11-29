@@ -336,9 +336,7 @@ fn economy(lua: &Lua) {
 fn sync_beat(lua: &Lua) -> LuaResult<()> {
     // The user layer gets a copy (windowed runs), then the sim clears it.
     crate::engine::sync::capture(lua)?;
-    if let Some(reset) = lua.globals().get::<Option<LuaFunction>>("ResetSyncTable")? {
-        reset.call::<()>(())?;
-    }
+    crate::engine::api::callbacks::SimGlobals::reset_sync_table(&lua.globals())?;
     Ok(())
 }
 

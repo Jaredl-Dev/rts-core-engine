@@ -17,6 +17,7 @@
 
 use std::sync::Arc;
 
+use crate::ui::callbacks::UIWorldViewCallbacks;
 use mlua::prelude::*;
 
 use crate::engine::api::debug_draw::{DebugCircle, DebugDraw, DebugLine, point};
@@ -57,10 +58,10 @@ fn add(lua: &Lua, f: impl FnOnce(&mut DebugDraw)) {
 /// Runs world view `obj`'s `OnRenderWorld` (when it has one) and returns
 /// what it drew. Its errors are logged, as the patch's `WarningF`.
 pub fn render_world(lua: &Lua, obj: &LuaTable) -> LuaResult<Option<Arc<DebugDraw>>> {
-    let Some(f) = obj.get::<Option<LuaFunction>>("OnRenderWorld")? else { return Ok(None) };
+    let Some(f) = obj.get::<Option<LuaFunction>>(UIWorldViewCallbacks::ON_RENDER_WORLD)? else { return Ok(None) };
     let delta = lua.app_data_ref::<FrameDelta>().map_or(0.0, |d| d.0);
     lua.set_app_data(Collecting(Some(DebugDraw::default())));
-    if let Err(e) = f.call::<()>((obj.clone(), delta)) {
+    if let Err(e) = UIWorldViewCallbacks::call_on_render_world(&f, obj, delta) {
         tracing::warn!(target: "lua", "OnRenderWorld: {e}");
     }
     let drawn = lua.remove_app_data::<Collecting>().and_then(|c| c.0).unwrap_or_default();

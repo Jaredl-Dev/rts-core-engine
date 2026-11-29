@@ -1,6 +1,8 @@
 //! The API browser (`--dump-api` writes `index.html` and `api.json`): every
 //! VM's [`ApiRegistry`] as JSON, with what the definition files flatten into
-//! comments kept as data (status, overloads, where each thing is declared),
+//! comments kept as data (status, overloads, where each thing is declared,
+//! what the engine calls by name: [`hooks`],
+//! what is new or changed against the base game: [`origin`]),
 //! and a page that reads it. The page is one file with the data inlined, so
 //! it opens from disk; `api.json` is the same data for other tools.
 //!
@@ -10,7 +12,9 @@
 use serde_json::{Value, json};
 
 use super::emit::{self, Sig};
-use super::registry::{ApiRegistry, FnEntry, Src, Status};
+use super::hooks;
+use super::origin;
+use super::registry::{ApiRegistry, CallbackInfo, EntryBlock, FnEntry, Src, Status};
 use super::ty::LuaTy;
 
 /// The page, with `/*API_DATA*/` where the data goes.
@@ -36,7 +40,7 @@ fn returns(rets: &[LuaTy]) -> Value {
     rets.iter().map(emit::luau_ty).collect()
 }
 
-fn function(f: &FnEntry) -> Value {
+fn function(vm: &str, f: &FnEntry) -> Value {
     let sig = emit::signature(f);
     let (status, note) = match f.status {
         Status::Implemented => ("implemented", None),
@@ -55,10 +59,58 @@ fn function(f: &FnEntry) -> Value {
     if let Some(note) = note {
         v["note"] = note.into();
     }
+    if let Some(mark) = origin::find(vm, &f.scope, &f.name) {
+        v["origin"] = mark.origin.as_str().into();
+        v["origin_note"] = mark.note.into();
+    }
     if !sig.overloads.is_empty() {
         v["overloads"] = sig.overloads.iter().map(|o| json!({ "params": params(o), "returns": returns(&o.rets) })).collect();
     }
     v
+}
+
+/// A `callbacks!` entry: `returns` when the engine reads a result,
+/// `required` when a missing one is an error.
+fn callback(c: &CallbackInfo) -> Value {
+    let types = (c.args)();
+    let params: Vec<Value> = types
+        .iter()
+        .enumerate()
+        .map(|(i, t)| json!({ "name": c.params.get(i).map_or(format!("arg{}", i + 1), |s| s.to_string()), "type": emit::luau_ty(t) }))
+        .collect();
+    let mut v = json!({ "name": c.name, "doc": c.doc.trim(), "params": params, "src": src(c.src) });
+    if let Some(rets) = c.rets {
+        v["returns"] = returns(&rets());
+    }
+    if c.required {
+        v["required"] = true.into();
+    }
+    v
+}
+
+/// What VM `vm` calls by name outside any class: the typed ones
+/// (`callbacks!`'s `global` / `module` blocks) and the described ones
+/// ([`hooks`]), globals first, then by module.
+fn entry_points(vm: &str) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    for block in inventory::iter::<EntryBlock>.into_iter().filter(|b| b.vm == vm) {
+        for c in block.callbacks {
+            let mut v = callback(c);
+            if c.rets.is_none() {
+                v["returns"] = json!([]);
+            }
+            if block.module.is_empty() {
+                v["label"] = c.name.into();
+            } else {
+                v["module"] = block.module.into();
+                v["label"] = format!("{}.{}", hooks::module_stem(block.module), c.name).into();
+            }
+            out.push(v);
+        }
+    }
+    out.extend(hooks::entry_points(vm).into_iter().map(hooks::Hook::json));
+    out.sort_by(|a, b| (a["module"].as_str(), a["label"].as_str()).cmp(&(b["module"].as_str(), b["label"].as_str())));
+    out
 }
 
 fn vm(name: &str, reg: &ApiRegistry) -> Value {
@@ -67,25 +119,20 @@ fn vm(name: &str, reg: &ApiRegistry) -> Value {
     let classes: Vec<Value> = emit::class_order(reg, &methods)
         .into_iter()
         .map(|(class, bases)| {
-            let cbs: Vec<Value> = callbacks
+            let mut cbs: Vec<Value> = callbacks
                 .get(class.as_str())
                 .into_iter()
                 .flatten()
-                .map(|c| {
-                    let types = (c.args)();
-                    let params: Vec<Value> = types
-                        .iter()
-                        .enumerate()
-                        .map(|(i, t)| json!({ "name": c.params.get(i).map_or(format!("arg{}", i + 1), |s| s.to_string()), "type": emit::luau_ty(t) }))
-                        .collect();
-                    json!({ "name": c.name, "doc": c.doc.trim(), "params": params, "src": src(c.src) })
-                })
+                .map(|c| callback(c))
                 .collect();
+            // Methods the engine looks up at a call site (`hooks`).
+            cbs.extend(hooks::on_class(name, &emit::luau_class(&class)).map(hooks::Hook::json));
+            cbs.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
             json!({
                 "name": emit::luau_class(&class),
                 "moho": class,
                 "bases": bases.iter().map(|b| emit::luau_class(b)).collect::<Vec<_>>(),
-                "methods": methods.get(&class).into_iter().flatten().map(|f| function(f)).collect::<Vec<_>>(),
+                "methods": methods.get(&class).into_iter().flatten().map(|f| function(name, f)).collect::<Vec<_>>(),
                 "callbacks": cbs,
             })
         })
@@ -117,9 +164,10 @@ fn vm(name: &str, reg: &ApiRegistry) -> Value {
     json!({
         "name": name,
         "classes": classes,
-        "tables": tables.iter().map(|(t, fns)| json!({ "name": t, "functions": fns.iter().map(|f| function(f)).collect::<Vec<_>>() })).collect::<Vec<_>>(),
-        "globals": globals.into_iter().map(function).collect::<Vec<_>>(),
+        "tables": tables.iter().map(|(t, fns)| json!({ "name": t, "functions": fns.iter().map(|f| function(name, f)).collect::<Vec<_>>() })).collect::<Vec<_>>(),
+        "globals": globals.into_iter().map(|f| function(name, f)).collect::<Vec<_>>(),
         "types": types,
+        "entry": entry_points(name),
     })
 }
 

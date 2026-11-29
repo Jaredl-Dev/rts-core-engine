@@ -601,11 +601,22 @@ struct CallbackDecl {
     attrs: Vec<Attribute>,
     name: Ident,
     params: Vec<(Ident, Type)>,
+    ret: Option<Type>,
+}
+
+/// Where a block's functions are looked up.
+enum CallbackScope {
+    /// On a moho class's script objects.
+    Class(syn::Path),
+    /// Among a VM's globals: `global(sim) SimSession { .. }`.
+    Global { vm: Ident, holder: Ident },
+    /// In a Lua module: `module(user, "/lua/ui/game/gamemain.lua") Gamemain { .. }`.
+    Module { vm: Ident, path: LitStr, holder: Ident },
 }
 
 struct CallbackBlock {
     attrs: Vec<Attribute>,
-    class: syn::Path,
+    scope: CallbackScope,
     callbacks: Vec<CallbackDecl>,
 }
 
@@ -616,7 +627,26 @@ impl Parse for CallbacksInput {
         let mut blocks = Vec::new();
         while !input.is_empty() {
             let attrs = input.call(Attribute::parse_outer)?;
-            let class: syn::Path = input.parse()?;
+            let keyword = input.peek2(syn::token::Paren).then(|| input.fork().parse::<Ident>().ok()).flatten().map(|i| i.to_string());
+            let scope = match keyword.as_deref() {
+                Some(kind @ ("global" | "module")) => {
+                    input.parse::<Ident>()?;
+                    let head;
+                    syn::parenthesized!(head in input);
+                    let vm: Ident = head.parse()?;
+                    if vm != "sim" && vm != "user" {
+                        return Err(syn::Error::new(vm.span(), "the VM: `sim` or `user`"));
+                    }
+                    if kind == "global" {
+                        CallbackScope::Global { vm, holder: input.parse()? }
+                    } else {
+                        head.parse::<Token![,]>()?;
+                        let path: LitStr = head.parse()?;
+                        CallbackScope::Module { vm, path, holder: input.parse()? }
+                    }
+                }
+                _ => CallbackScope::Class(input.parse()?),
+            };
             let body;
             syn::braced!(body in input);
             let mut callbacks = Vec::new();
@@ -636,17 +666,41 @@ impl Parse for CallbacksInput {
                     }
                     args.parse::<Token![,]>()?;
                 }
+                let ret = if body.peek(Token![->]) {
+                    body.parse::<Token![->]>()?;
+                    Some(body.parse::<Type>()?)
+                } else {
+                    None
+                };
                 body.parse::<Token![;]>()?;
-                callbacks.push(CallbackDecl { attrs, name, params });
+                callbacks.push(CallbackDecl { attrs, name, params, ret });
             }
-            blocks.push(CallbackBlock { attrs, class, callbacks });
+            blocks.push(CallbackBlock { attrs, scope, callbacks });
         }
         Ok(Self(blocks))
     }
 }
 
-/// Declares the script callbacks the engine calls on a moho class's script
-/// objects, as typed functions (the name is written once, here):
+/// `#[lua(required)]` on a callback: the engine raises when the script
+/// doesn't define it.
+fn required_of(attrs: &[Attribute]) -> syn::Result<bool> {
+    let mut required = false;
+    for a in attrs.iter().filter(|a| a.path().is_ident("lua")) {
+        a.parse_nested_meta(|m| {
+            if m.path.is_ident("required") {
+                required = true;
+                Ok(())
+            } else {
+                Err(m.error("unknown #[lua(..)] option (required)"))
+            }
+        })?;
+    }
+    Ok(required)
+}
+
+/// Declares the script functions the engine calls by name, as typed
+/// functions (each name is written once, here): callbacks on a moho class's
+/// script objects, globals the scripts define, functions of a Lua module.
 ///
 /// ```ignore
 /// callbacks! {
@@ -655,61 +709,183 @@ impl Parse for CallbacksInput {
 ///         /// After the unit's script object is created.
 ///         OnCreate();
 ///         OnStopBeingBuilt(builder: Option<LuaTable>, layer: Layer);
+///         /// What a reclaim costs: time, energy, mass.
+///         GetReclaimCosts(target: Obj<Entity>) -> (Option<f64>, Option<f64>, Option<f64>);
+///     }
+///     global(sim) SimSession {
+///         #[lua(required)]
+///         SetupSession();
+///     }
+///     module(user, "/lua/ui/game/gamemain.lua") Gamemain {
+///         OnBeat();
 ///     }
 /// }
-/// // -> UnitCallbacks::on_stop_being_built(lua, &obj, what, builder, layer)
-/// // and the block is collected at link time for --dump-api.
 /// ```
-/// Each call goes through `script_object::run_script` (a missing callback
-/// is a no-op; an error is logged, not propagated; `what` names the object in
-/// the log).
+/// Every callback gets its name as a constant (`UnitCallbacks::ON_CREATE`)
+/// and a typed call of a function already fetched
+/// (`UnitCallbacks::call_get_reclaim_costs(&f, &obj, target)`,
+/// `Gamemain::call_on_beat(&f)`), for a call site with its own lookup or
+/// error handling. And the usual way to call it:
+///
+/// - on a class, with no result: `UnitCallbacks::on_create(lua, &obj, what)`
+///   through `script_object::run_script` (a missing callback is a no-op; an
+///   error is logged, not propagated; `what` names the object in the log);
+/// - on a class, with a result: `UnitCallbacks::get_reclaim_costs(&obj,
+///   target)` gives `Ok(None)` when the script doesn't define it, and
+///   propagates an error;
+/// - a global or a module's (`from` is the globals or the module's table,
+///   `Gamemain::PATH` its path): `Gamemain::on_beat(&from)` gives
+///   `Ok(None)` when missing; with `#[lua(required)]` a missing one is an
+///   error and the result isn't wrapped.
+///
+/// The blocks are collected at link time for `--dump-api`.
 #[proc_macro]
 pub fn callbacks(input: TokenStream) -> TokenStream {
     let CallbacksInput(blocks) = parse_macro_input!(input as CallbacksInput);
     let mut out = TokenStream2::new();
     for b in blocks {
-        let class = &b.class;
-        let last = &class.segments.last().unwrap().ident;
-        let holder = format_ident!("{}Callbacks", last);
+        let (holder, is_class) = match &b.scope {
+            CallbackScope::Class(class) => (format_ident!("{}Callbacks", class.segments.last().unwrap().ident), true),
+            CallbackScope::Global { holder, .. } | CallbackScope::Module { holder, .. } => (holder.clone(), false),
+        };
         let block_doc = doc_of(&b.attrs);
-        let block_doc = if block_doc.is_empty() { format!("Script callbacks of `{last}` objects.") } else { block_doc };
+        let block_doc = if !block_doc.is_empty() {
+            block_doc
+        } else {
+            match &b.scope {
+                CallbackScope::Class(class) => format!("Script callbacks of `{}` objects.", class.segments.last().unwrap().ident),
+                CallbackScope::Global { vm, .. } => format!("Globals of the {vm} VM's scripts that the engine calls."),
+                CallbackScope::Module { path, .. } => format!("Functions of `{}` that the engine calls.", path.value()),
+            }
+        };
         let mut fns = Vec::new();
         let mut infos = Vec::new();
         for c in &b.callbacks {
+            let required = match required_of(&c.attrs) {
+                Ok(r) => r,
+                Err(e) => return e.into_compile_error().into(),
+            };
             let lua_name = c.name.to_string();
-            let fn_name = format_ident!("{}", heck::ToSnakeCase::to_snake_case(lua_name.as_str()));
+            let snake = heck::ToSnakeCase::to_snake_case(lua_name.as_str());
+            let fn_name = format_ident!("{}", snake);
+            let call_name = format_ident!("call_{}", snake);
+            let const_name = format_ident!("{}", heck::ToShoutySnakeCase::to_shouty_snake_case(lua_name.as_str()));
             let doc = doc_of(&c.attrs);
-            let doc_attr = if doc.is_empty() { format!("Calls `obj:{lua_name}(...)` if the script defines it.") } else { doc.clone() };
+            let what = if is_class { format!("obj:{lua_name}(...)") } else { format!("{lua_name}(...)") };
+            let doc_attr = if doc.is_empty() { format!("Calls `{what}` if the script defines it.") } else { doc.clone() };
+            let call_doc = format!("Calls `{what}` on `f`, the function already fetched under [`Self::{const_name}`].");
             let src = src_of(&c.name);
             let pnames: Vec<&Ident> = c.params.iter().map(|(p, _)| p).collect();
             let ptypes: Vec<&Type> = c.params.iter().map(|(_, t)| t).collect();
             let pname_strs: Vec<String> = pnames.iter().map(|p| p.to_string().trim_start_matches('_').to_string()).collect();
+            let ret: Type = c.ret.clone().unwrap_or_else(|| syn::parse_quote!(()));
             fns.push(quote! {
-                #[doc = #doc_attr]
-                #[allow(clippy::too_many_arguments)]
-                pub fn #fn_name(lua: &::mlua::Lua, obj: &::mlua::Table, what: &str #(, #pnames: #ptypes)*) -> ::mlua::Result<()> {
-                    crate::engine::api::script_object::run_script(lua, obj, #lua_name, what, (#(#pnames,)*))
-                }
+                #[doc = concat!("The name of `", #lua_name, "`.")]
+                pub const #const_name: &'static str = #lua_name;
             });
+            if is_class {
+                fns.push(quote! {
+                    #[doc = #call_doc]
+                    #[allow(clippy::too_many_arguments)]
+                    pub fn #call_name(f: &::mlua::Function, obj: &::mlua::Table #(, #pnames: #ptypes)*) -> ::mlua::Result<#ret> {
+                        f.call::<#ret>((obj, #(#pnames,)*))
+                    }
+                });
+                fns.push(if c.ret.is_none() {
+                    quote! {
+                        #[doc = #doc_attr]
+                        #[allow(clippy::too_many_arguments)]
+                        pub fn #fn_name(lua: &::mlua::Lua, obj: &::mlua::Table, what: &str #(, #pnames: #ptypes)*) -> ::mlua::Result<()> {
+                            crate::engine::api::script_object::run_script(lua, obj, #lua_name, what, (#(#pnames,)*))
+                        }
+                    }
+                } else {
+                    quote! {
+                        #[doc = #doc_attr]
+                        #[allow(clippy::too_many_arguments)]
+                        pub fn #fn_name(obj: &::mlua::Table #(, #pnames: #ptypes)*) -> ::mlua::Result<::std::option::Option<#ret>> {
+                            match obj.get::<::std::option::Option<::mlua::Function>>(#lua_name)? {
+                                ::std::option::Option::Some(f) => f.call::<#ret>((obj, #(#pnames,)*)).map(::std::option::Option::Some),
+                                ::std::option::Option::None => ::std::result::Result::Ok(::std::option::Option::None),
+                            }
+                        }
+                    }
+                });
+            } else {
+                fns.push(quote! {
+                    #[doc = #call_doc]
+                    #[allow(clippy::too_many_arguments)]
+                    pub fn #call_name(f: &::mlua::Function #(, #pnames: #ptypes)*) -> ::mlua::Result<#ret> {
+                        f.call::<#ret>((#(#pnames,)*))
+                    }
+                });
+                fns.push(if required {
+                    quote! {
+                        #[doc = #doc_attr]
+                        #[allow(clippy::too_many_arguments)]
+                        pub fn #fn_name(from: &::mlua::Table #(, #pnames: #ptypes)*) -> ::mlua::Result<#ret> {
+                            from.get::<::mlua::Function>(#lua_name)?.call::<#ret>((#(#pnames,)*))
+                        }
+                    }
+                } else {
+                    quote! {
+                        #[doc = #doc_attr]
+                        #[allow(clippy::too_many_arguments)]
+                        pub fn #fn_name(from: &::mlua::Table #(, #pnames: #ptypes)*) -> ::mlua::Result<::std::option::Option<#ret>> {
+                            match from.get::<::std::option::Option<::mlua::Function>>(#lua_name)? {
+                                ::std::option::Option::Some(f) => f.call::<#ret>((#(#pnames,)*)).map(::std::option::Option::Some),
+                                ::std::option::Option::None => ::std::result::Result::Ok(::std::option::Option::None),
+                            }
+                        }
+                    }
+                });
+            }
+            let rets = match &c.ret {
+                Some(t) => quote!(::std::option::Option::Some(<#t as crate::lua_api::LuaArgs>::types)),
+                None => quote!(::std::option::Option::None),
+            };
             infos.push(quote! {
                 crate::lua_api::CallbackInfo {
                     name: #lua_name,
                     params: &[#(#pname_strs),*],
                     args: <(#(#ptypes,)*) as crate::lua_api::LuaArgs>::types,
+                    rets: #rets,
+                    required: #required,
                     doc: #doc,
                     src: #src,
                 }
             });
         }
+        let (path_const, submit) = match &b.scope {
+            CallbackScope::Class(class) => (
+                quote!(),
+                quote! {
+                    crate::lua_api::CallbackBlock { class: <#class as crate::lua_api::MohoClass>::CLASS, callbacks: &[#(#infos),*] }
+                },
+            ),
+            CallbackScope::Global { vm, .. } => {
+                let vm = vm.to_string();
+                (quote!(), quote! { crate::lua_api::EntryBlock { vm: #vm, module: "", callbacks: &[#(#infos),*] } })
+            }
+            CallbackScope::Module { vm, path, .. } => {
+                let vm = vm.to_string();
+                (
+                    quote! {
+                        /// The module's path, for `import`.
+                        pub const PATH: &'static str = #path;
+                    },
+                    quote! { crate::lua_api::EntryBlock { vm: #vm, module: #path, callbacks: &[#(#infos),*] } },
+                )
+            }
+        };
         out.extend(quote! {
             #[doc = #block_doc]
             pub struct #holder;
             impl #holder {
+                #path_const
                 #(#fns)*
             }
-            crate::lua_api::inventory::submit! {
-                crate::lua_api::CallbackBlock { class: <#class as crate::lua_api::MohoClass>::CLASS, callbacks: &[#(#infos),*] }
-            }
+            crate::lua_api::inventory::submit! { #submit }
         });
     }
     out.into()

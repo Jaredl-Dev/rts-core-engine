@@ -20,6 +20,8 @@ pub mod compare;
 pub mod dump;
 pub mod emit;
 pub mod errors;
+pub mod hooks;
+pub mod origin;
 pub mod registry;
 pub mod script;
 pub mod shapes;
@@ -27,7 +29,7 @@ pub mod ty;
 
 pub use class::{EntityClass, MohoClass, Obj};
 pub use lua_api_macros::{LuaEnum, LuaTable, callbacks, lua_fn, lua_method, signatures};
-pub use registry::{ApiRegistry, CallbackBlock, CallbackInfo, FnEntry, Scope, Signature, SignatureBlock, Src, Status, TypeDecl, with_registry};
+pub use registry::{ApiRegistry, CallbackBlock, CallbackInfo, EntryBlock, FnEntry, Scope, Signature, SignatureBlock, Src, Status, TypeDecl, with_registry};
 #[doc(hidden)]
 pub use inventory;
 pub use ty::{AliasInfo, Arity, EnumInfo, FieldInfo, FieldIntoLua, LuaArgs, LuaTy, LuaType, StructInfo};

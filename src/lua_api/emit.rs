@@ -350,7 +350,8 @@ pub fn luau(reg: &ApiRegistry, vm: &str) -> String {
             let types = (c.args)();
             doc_lines(&mut out, "    ", c.doc, None);
             let params: Vec<(String, LuaTy)> = types.into_iter().enumerate().map(|(i, t)| (c.params.get(i).map_or(format!("arg{}", i + 1), |s| s.to_string()), t)).collect();
-            let _ = writeln!(out, "    {}: (self: {}{}{}) -> (),", c.name, luau_class(class), if params.is_empty() { "" } else { ", " }, luau_type_params(&params));
+            let rets = c.rets.map_or_else(|| "()".to_string(), |r| luau_rets(&r()));
+            let _ = writeln!(out, "    {}: (self: {}{}{}) -> {rets},", c.name, luau_class(class), if params.is_empty() { "" } else { ", " }, luau_type_params(&params));
         }
         let _ = writeln!(out, "}}\n");
     }

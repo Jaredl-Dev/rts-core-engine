@@ -390,7 +390,7 @@ pub fn intel_callbacks(lua: &Lua) -> LuaResult<()> {
             Some(h) => h.clone(),
             None => {
                 let h = match crate::engine::api::army::brain(lua, c.army)? {
-                    LuaValue::Table(brain) => brain.get::<Option<LuaFunction>>("OnIntelChange")?.map(|f| (brain, f)),
+                    LuaValue::Table(brain) => brain.get::<Option<LuaFunction>>(crate::engine::api::callbacks::AIBrainCallbacks::ON_INTEL_CHANGE)?.map(|f| (brain, f)),
                     _ => None,
                 };
                 handlers.insert(c.army, h.clone());
@@ -399,7 +399,7 @@ pub fn intel_callbacks(lua: &Lua) -> LuaResult<()> {
         };
         let Some((brain, f)) = handler else { continue };
         let blip = blip_object(lua, &cache, &class, c.army, c.unit)?;
-        if let Err(e) = f.call::<()>((brain, blip, c.recon.name(), c.on)) {
+        if let Err(e) = crate::engine::api::callbacks::AIBrainCallbacks::call_on_intel_change(&f, &brain, crate::lua_api::Obj::new(blip), c.recon.name(), c.on) {
             tracing::warn!(target: "lua", "Error running OnIntelChange script in brain: {e}");
         }
     }

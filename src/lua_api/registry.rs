@@ -72,6 +72,10 @@ pub struct CallbackInfo {
     pub name: &'static str,
     pub params: &'static [&'static str],
     pub args: fn() -> Vec<LuaTy>,
+    /// What the engine reads from the result, when it reads one.
+    pub rets: Option<fn() -> Vec<LuaTy>>,
+    /// The engine raises when the script doesn't define it.
+    pub required: bool,
     pub doc: &'static str,
     pub src: Src,
 }
@@ -84,6 +88,17 @@ pub struct CallbackBlock {
     pub callbacks: &'static [CallbackInfo],
 }
 inventory::collect!(CallbackBlock);
+
+/// A `callbacks!` block of entry points: globals of VM `vm` (`module` is
+/// `""`) or functions of the Lua module at `module`, that the engine calls.
+#[derive(Debug)]
+pub struct EntryBlock {
+    /// `"sim"` or `"user"`.
+    pub vm: &'static str,
+    pub module: &'static str,
+    pub callbacks: &'static [CallbackInfo],
+}
+inventory::collect!(EntryBlock);
 
 /// A declared signature (`signatures!`) for a function registered without
 /// types (a stub, or one taking `LuaMultiValue`): parameters without `self`.

@@ -118,8 +118,8 @@ fn stop(lua: &Lua, reclaimer: EntityId, used_up: bool) -> LuaResult<()> {
 
 /// `GetReclaimCosts(target)` on the reclaimer: (time in seconds, energy, mass).
 fn costs(reclaimer: &LuaTable, target: &LuaTable) -> LuaResult<(Fx, Fx, Fx)> {
-    let Some(f) = reclaimer.get::<Option<LuaFunction>>("GetReclaimCosts")? else { return Ok((Fx::ZERO, Fx::ZERO, Fx::ZERO)) };
-    match f.call::<(Option<f64>, Option<f64>, Option<f64>)>((reclaimer.clone(), target.clone())) {
+    let Some(f) = reclaimer.get::<Option<LuaFunction>>(UnitCallbacks::GET_RECLAIM_COSTS)? else { return Ok((Fx::ZERO, Fx::ZERO, Fx::ZERO)) };
+    match UnitCallbacks::call_get_reclaim_costs(&f, reclaimer, Obj::new(target.clone())) {
         Ok((t, e, m)) => {
             let fx = |v: Option<f64>| crate::engine::sim::math::from_lua(v.unwrap_or(0.0));
             Ok((fx(t), fx(e), fx(m)))
@@ -342,8 +342,8 @@ fn drain(lua: &Lua, reclaimer: EntityId, mut job: Job, step: Fx, r_obj: &LuaTabl
         return Ok(());
     }
     EntityCallbacks::on_reclaimed(lua, t_obj, "entity", Obj::new(r_obj.clone()))?;
-    let wreck = match t_obj.get::<Option<LuaFunction>>("CreateWreckageProp")? {
-        Some(f) => match f.call::<LuaValue>((t_obj.clone(), 0.0)) {
+    let wreck = match t_obj.get::<Option<LuaFunction>>(EntityCallbacks::CREATE_WRECKAGE_PROP)? {
+        Some(f) => match EntityCallbacks::call_create_wreckage_prop(&f, t_obj, 0.0).map(crate::lua_api::shapes::Loose::into_inner) {
             Ok(LuaValue::Table(prop)) => entity::entity_id(&Obj::<crate::engine::api::moho::Entity>::new(prop)).ok(),
             Ok(_) => None,
             Err(e) => {
