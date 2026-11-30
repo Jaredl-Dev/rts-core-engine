@@ -330,10 +330,12 @@ build, and a zip on each `v*` release; see [packaging.md](packaging.md)). `cargo
   `changed`) with `origin_note`. Types are spelled as in the
   `.d.luau`.
 - The **Modules** page (`modules` in `api.json`): the engine's own Lua
-  modules a mod can `import` (`src/lua_overrides/lua/...`, not the
-  `engine_hook/` files), read from their source by `src/lua_api/modules.rs`
+  modules made for mods to `import` (`src/lua_overrides/lua/...`, listed in
+  `modules::API_MODULES`; the engine's other Lua, such as the replay
+  timeline, isn't an API and isn't listed), read from their source by `src/lua_api/modules.rs`
   (parsed with `full_moon` after `lua_translation`, as the game runs them).
-  Every top-level non-`local` function and value is listed, with the `---`
+  Every top-level non-`local` function and value is listed, marked new (no
+  file of FAF's has its path, checked against `../fa`), with the `---`
   lines above it as its doc and `---@param name type # doc`,
   `---@return type [name] [# doc]`, `---@type type` as its types (the
   annotations lua-language-server reads, so they aren't in the `.d.luau`). A

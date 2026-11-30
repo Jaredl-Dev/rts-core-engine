@@ -1,6 +1,8 @@
-//! The engine's own Lua modules (`src/lua_overrides/lua/...`, mounted ahead
-//! of FAF's files: `/lua/ui/game/pip.lua`), for the API browser: what a mod
-//! can `import` and use. Read from the Lua source, so the docs live beside
+//! The engine's own Lua modules that are an API (`src/lua_overrides/lua/...`,
+//! mounted ahead of FAF's files: `/lua/ui/game/pip.lua`), for the API
+//! browser: what a mod can `import` and use. Only the modules in
+//! [`API_MODULES`] are listed: the engine's other Lua (the replay timeline)
+//! is its own interface, not something mods call. Read from the Lua source, so the docs live beside
 //! the code, in the annotations lua-language-server reads:
 //!
 //! - every top-level assignment or `function` that isn't `local` is the
@@ -32,6 +34,9 @@ use crate::engine::{ENGINE_HOOK, LUA_OVERRIDES};
 
 /// Where the override files live in the repository.
 const SOURCE_DIR: &str = "src/lua_overrides";
+/// Every engine module is new against the base game: none replaces a file
+/// of FAF's (`tests` checks it against the FAF checkout).
+const ORIGIN_NOTE: &str = "Not in the base game or FAF: a module the engine adds. A mod that imports it runs only here.";
 /// A value's initial text is shown up to this many lines.
 const MAX_VALUE_LINES: usize = 16;
 
@@ -86,12 +91,15 @@ pub fn vm_of(path: &str) -> Option<&'static str> {
     }
 }
 
-/// The engine's modules: (VM, path, source); a path of no VM is left out
+/// The engine modules made for mods to call, by path.
+pub const API_MODULES: &[&str] = &["/lua/sim/pip.lua", "/lua/ui/game/pip.lua"];
+
+/// The [`API_MODULES`]: (VM, path, source); a path of no VM is left out
 /// (`tests` checks there are none).
 pub fn engine_modules() -> impl Iterator<Item = (Option<&'static str>, &'static str, &'static str)> {
     LUA_OVERRIDES
         .iter()
-        .filter(|(path, _)| !path.starts_with(ENGINE_HOOK))
+        .filter(|(path, _)| !path.starts_with(ENGINE_HOOK) && API_MODULES.contains(path))
         .map(|(path, bytes)| (vm_of(path), *path, std::str::from_utf8(bytes).expect("engine Lua is UTF-8")))
 }
 
@@ -378,7 +386,16 @@ pub fn json(vm: &str) -> Vec<Value> {
                 .iter()
                 .map(|f| json!({ "name": f.name, "doc": f.doc, "type": f.ty, "value": f.value, "src": { "file": file, "line": f.line } }))
                 .collect();
-            json!({ "path": path, "name": module_stem(path), "doc": m.doc, "src": { "file": file }, "functions": functions, "fields": fields })
+            json!({
+                "path": path,
+                "name": module_stem(path),
+                "doc": m.doc,
+                "origin": "new",
+                "origin_note": ORIGIN_NOTE,
+                "src": { "file": file },
+                "functions": functions,
+                "fields": fields,
+            })
         })
         .collect();
     out.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
@@ -459,6 +476,28 @@ mod tests {
             undocumented.extend(docs.filter(|(_, d)| d.is_empty()).map(|(n, _)| format!("{path} {n}")));
         }
         assert!(undocumented.is_empty(), "no `---` doc, or a @param that doesn't match:\n{}", undocumented.join("\n"));
+    }
+
+    /// The modules are marked new: FAF (and so the base game, whose Lua FAF's
+    /// checkout holds) has no file at any of their paths. A module that
+    /// replaces one of FAF's files would be changed, not new.
+    #[test]
+    fn engine_modules_are_not_in_faf() {
+        let faf = std::path::Path::new("../fa");
+        if !crate::test_data::require("engine_modules_are_not_in_faf", &[faf.join("lua")]) {
+            return;
+        }
+        let in_faf: Vec<&str> = engine_modules().map(|(_, path, _)| path).filter(|path| faf.join(path.trim_start_matches('/')).exists()).collect();
+        assert!(in_faf.is_empty(), "FAF has these files, so they aren't new (mark them changed): {in_faf:?}");
+    }
+
+    /// Every [`API_MODULES`] path is one of the engine's own modules.
+    #[test]
+    fn api_modules_exist() {
+        let found: Vec<&str> = engine_modules().map(|(_, path, _)| path).collect();
+        for path in API_MODULES {
+            assert!(found.contains(path), "{path} is in API_MODULES but isn't an engine module (LUA_OVERRIDES, outside {ENGINE_HOOK})");
+        }
     }
 
     #[test]

@@ -304,9 +304,10 @@ function index(vm) {
     uses(e, [...h.params.map((p) => p.type), ...h.returns]);
   }
   for (const m of vm.modules || []) {
+    if (m.origin) differs.push({ label: m.path, href: at('modules', m.name), origin: m.origin, note: m.origin_note });
     for (const f of [...m.functions, ...m.fields]) {
       const label = `${m.name}.${f.name}`;
-      const e = { kind: f.params ? 'module function' : 'module value', label, name: f.name, href: at('modules', label), doc: f.doc };
+      const e = { kind: f.params ? 'module function' : 'module value', label, name: f.name, href: at('modules', label), doc: f.doc, origin: m.origin };
       entries.push(e);
       uses(e, f.params ? [...f.params.map((p) => p.type), ...f.returns] : [f.type]);
     }
@@ -641,6 +642,7 @@ function ModulesPage({ ix, member }) {
     </p>
     ${ix.vm.modules.map(
       (m) => html`<h2 id=${m.name}><code>${m.path}</code> <span class="n">${m.functions.length + m.fields.length}</span></h2>
+        ${m.origin && html`<p class=${`origin ${m.origin}`}><b title=${ORIGIN_TITLE[m.origin]}>${ORIGIN_LABEL[m.origin]}</b><${Doc} ix=${ix} text=${m.origin_note} inline /></p>`}
         <${Doc} ix=${ix} text=${m.doc} />
         ${m.functions.length > 0 && html`<h3>Functions <span class="n">${m.functions.length}</span></h3>`}
         ${m.functions.map((f) => {
