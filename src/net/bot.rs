@@ -82,6 +82,7 @@ impl Bot {
             callback: None,
             category: None,
             retarget: None,
+            spawn: None,
         }]
     }
 }

@@ -1370,6 +1370,10 @@ fn update_ui(s: &mut RenderState, dt: f32) {
     match vm.take_orders() {
         Ok(orders) => {
             for o in orders {
+                if let Some(spawn) = o.spawn {
+                    s.player.spawn_ui(spawn);
+                    continue;
+                }
                 if let Some(callback) = o.callback {
                     s.player.sim_callback_ui(o.units.unwrap_or_default(), callback);
                     continue;

@@ -894,7 +894,7 @@ impl PlayerControl {
         let mut sent = Vec::new();
         for (army, units) in by_army {
             sent.extend_from_slice(&units);
-            let _ = tx.send(PlayerCommand { army, kind: CommandKind::Script, units, target, queue, formation: None, facing: None, blueprint: None, count: 0, toggle: None, script: Some(script.clone()), callback: None, category: None, retarget: None });
+            let _ = tx.send(PlayerCommand { army, kind: CommandKind::Script, units, target, queue, formation: None, facing: None, blueprint: None, count: 0, toggle: None, script: Some(script.clone()), callback: None, category: None, retarget: None, spawn: None });
         }
         // The interface hears it too: FAF queues an enhancement for the
         // construction panel's progress there (`OnScriptIssued`).
@@ -915,7 +915,7 @@ impl PlayerControl {
             }
         }
         for (army, units) in by_army {
-            let _ = tx.send(PlayerCommand { army, kind: CommandKind::Stop, units, target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: None, count: 0, toggle: Some(toggle), script: None, callback: None, category: None, retarget: None });
+            let _ = tx.send(PlayerCommand { army, kind: CommandKind::Stop, units, target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: None, count: 0, toggle: Some(toggle), script: None, callback: None, category: None, retarget: None, spawn: None });
         }
     }
 
@@ -925,7 +925,18 @@ impl PlayerControl {
     pub fn sim_callback_ui(&mut self, units: Vec<u32>, callback: crate::engine::sim::input::SimCallback) {
         let Some(tx) = &self.orders else { return };
         let army = self.player.unwrap_or(0);
-        let _ = tx.send(PlayerCommand { army, kind: CommandKind::Stop, units, target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: None, count: 0, toggle: None, script: None, callback: Some(callback), category: None, retarget: None });
+        let _ = tx.send(PlayerCommand { army, kind: CommandKind::Stop, units, target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: None, count: 0, toggle: None, script: None, callback: Some(callback), category: None, retarget: None, spawn: None });
+    }
+
+    /// The `CreateUnit` console command's unit (the spawn menu), sent as the
+    /// player's army (an observer's as none); the sim makes it only with
+    /// cheats on.
+    pub fn spawn_ui(&mut self, spawn: rts_core_engine::ui::UiSpawn) {
+        let Some(tx) = &self.orders else { return };
+        let army = self.player.unwrap_or(0);
+        let [x, y, z] = spawn.position.map(f64::from);
+        let target = CommandTarget::Ground(rts_core_engine::engine::sim::math::FxVec3::from_f64(x, y, z));
+        let _ = tx.send(PlayerCommand { army, kind: CommandKind::Stop, units: Vec::new(), target, queue: true, formation: None, facing: None, blueprint: Some(spawn.blueprint), count: 0, toggle: None, script: None, callback: None, category: None, retarget: None, spawn: Some(spawn.army) });
     }
 
     /// An order the interface armed (FAF's command mode) given by a click on
@@ -991,7 +1002,7 @@ impl PlayerControl {
     pub fn retarget(&mut self, scene: &World, owner: u32, command: u32, target: CommandTarget) {
         let Some(tx) = &self.orders else { return };
         let Some(army) = Self::view(scene, owner).filter(|e| self.commandable(e)).map(|e| e.army) else { return };
-        let _ = tx.send(PlayerCommand { army, kind: CommandKind::Stop, units: Vec::new(), target, queue: true, formation: None, facing: None, blueprint: None, count: 0, toggle: None, script: None, callback: None, category: None, retarget: Some(command) });
+        let _ = tx.send(PlayerCommand { army, kind: CommandKind::Stop, units: Vec::new(), target, queue: true, formation: None, facing: None, blueprint: None, count: 0, toggle: None, script: None, callback: None, category: None, retarget: Some(command), spawn: None });
     }
 
     /// Sends one command per army among `ids` (an observer may hold several).
@@ -1007,7 +1018,7 @@ impl PlayerControl {
         }
         for (army, units) in by_army {
             sent.extend_from_slice(&units);
-            let _ = tx.send(PlayerCommand { army, kind, units, target, queue, formation: formation.clone(), facing, blueprint: blueprint.map(String::from), count, toggle: None, script: None, callback: None, category: None, retarget: None });
+            let _ = tx.send(PlayerCommand { army, kind, units, target, queue, formation: formation.clone(), facing, blueprint: blueprint.map(String::from), count, toggle: None, script: None, callback: None, category: None, retarget: None, spawn: None });
         }
         // A build with no units still reaches the interface (moho issues it
         // with an empty unit list): FAF's cheat menu spawns the structure

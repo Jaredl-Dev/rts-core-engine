@@ -76,7 +76,7 @@ fn ground(x: f64, z: f64) -> CommandTarget {
 fn move_to(army: u32, units: &[u32], x: f64, z: f64) -> PlayerCommand {
     // What the renderer sends for a right-click: a plain move, no
     // formation (FAF's UI only ever sends RULEUCC_Move).
-    PlayerCommand { army, kind: CommandKind::Move, units: units.to_vec(), target: ground(x, z), queue: false, formation: None, facing: None, blueprint: None, count: 0, toggle: None, script: None, callback: None, category: None, retarget: None }
+    PlayerCommand { army, kind: CommandKind::Move, units: units.to_vec(), target: ground(x, z), queue: false, formation: None, facing: None, blueprint: None, count: 0, toggle: None, script: None, callback: None, category: None, retarget: None, spawn: None }
 }
 
 /// A hand-issued multi-unit move goes out as a plain `Move` to every unit
@@ -354,8 +354,8 @@ fn build_orders_from_the_command_stream() {
         .unwrap();
     let (eng, fac): (u32, u32) = (ids.raw_get(1).unwrap(), ids.raw_get(2).unwrap());
     let t = tick_now(&engine) + 1;
-    let build = PlayerCommand { kind: CommandKind::BuildMobile, units: vec![eng], target: ground(426.5, 620.5), queue: false, formation: None, facing: None, blueprint: Some("ueb1101".into()), count: 1, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None };
-    let factory = PlayerCommand { kind: CommandKind::BuildFactory, units: vec![fac], target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: Some("uel0105".into()), count: 2, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None };
+    let build = PlayerCommand { kind: CommandKind::BuildMobile, units: vec![eng], target: ground(426.5, 620.5), queue: false, formation: None, facing: None, blueprint: Some("ueb1101".into()), count: 1, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None, spawn: None };
+    let factory = PlayerCommand { kind: CommandKind::BuildFactory, units: vec![fac], target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: Some("uel0105".into()), count: 2, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None, spawn: None };
     send(&engine, t, 0, build);
     send(&engine, t, 1, factory);
     let count = |e: &engine::Engine, bp: &str| -> usize { e.sim_lua().app_data_ref::<EntityWorld>().unwrap().iter().filter(|x| !x.destroyed && x.cold.blueprint_id == bp && x.fraction_complete >= rts_core_engine::engine::sim::math::Fx::ONE).count() };
@@ -420,11 +420,11 @@ fn repeat_queue_from_the_command_stream() {
         .eval()
         .unwrap();
     let t = tick_now(&engine) + 1;
-    let toggle = PlayerCommand { kind: CommandKind::Stop, units: vec![fac], target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: None, count: 0, army: 1, toggle: Some(Toggle::RepeatQueue(true)), script: None, callback: None, category: None, retarget: None };
+    let toggle = PlayerCommand { kind: CommandKind::Stop, units: vec![fac], target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: None, count: 0, army: 1, toggle: Some(Toggle::RepeatQueue(true)), script: None, callback: None, category: None, retarget: None, spawn: None };
     let line = encode(&Scheduled { tick: t, client: 0, seq: 0, command: toggle.clone() });
     assert_eq!(decode(&line).unwrap().command, toggle, "the toggle round-trips through the replay format");
     send(&engine, t, 0, toggle);
-    let build = PlayerCommand { kind: CommandKind::BuildFactory, units: vec![fac], target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: Some("uel0105".into()), count: 1, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None };
+    let build = PlayerCommand { kind: CommandKind::BuildFactory, units: vec![fac], target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: Some("uel0105".into()), count: 1, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None, spawn: None };
     send(&engine, t, 1, build);
     let count = |e: &engine::Engine| -> usize { e.sim_lua().app_data_ref::<EntityWorld>().unwrap().iter().filter(|x| !x.destroyed && x.cold.blueprint_id == "uel0105" && x.fraction_complete >= rts_core_engine::engine::sim::math::Fx::ONE).count() };
     for _ in 0..2400 {
@@ -465,7 +465,7 @@ fn enhancement_from_the_command_stream() {
     }
     let text = LuaData::string;
     let script = Some(LuaData::Table(vec![(text("Enhancement"), text("AdvancedEngineering")), (text("TaskName"), text("EnhanceTask"))]));
-    let cmd = PlayerCommand { kind: CommandKind::Script, units: vec![acu], target: CommandTarget::None, queue: false, formation: None, facing: None, blueprint: None, count: 0, army: 1, toggle: None, script, callback: None, category: None, retarget: None };
+    let cmd = PlayerCommand { kind: CommandKind::Script, units: vec![acu], target: CommandTarget::None, queue: false, formation: None, facing: None, blueprint: None, count: 0, army: 1, toggle: None, script, callback: None, category: None, retarget: None, spawn: None };
     send(&engine, tick_now(&engine) + 1, 0, cmd);
     let done = |e: &engine::Engine| e.sim_lua().load("return TestAcu:HasEnhancement('AdvancedEngineering')").eval::<bool>().unwrap();
     for _ in 0..1600 {
@@ -499,7 +499,7 @@ fn move_order_to_a_factory_sets_its_rally_point() {
         .eval()
         .unwrap();
     let t = tick_now(&engine) + 1;
-    let build = PlayerCommand { kind: CommandKind::BuildFactory, units: vec![fac], target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: Some("uel0201".into()), count: 1, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None };
+    let build = PlayerCommand { kind: CommandKind::BuildFactory, units: vec![fac], target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: Some("uel0201".into()), count: 1, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None, spawn: None };
     send(&engine, t, 0, build);
     send(&engine, t + 1, 0, PlayerCommand { formation: None, facing: None, ..move_to(1, &[fac], 410.0, 660.0) });
     engine.tick().unwrap();
@@ -554,7 +554,7 @@ fn factory_rally_orders_queue_and_pass_to_what_it_builds() {
     send(&engine, t, 0, move_to(1, &[fac], 410.0, 640.0));
     send(&engine, t, 1, patrol(430.0, 640.0));
     send(&engine, t, 2, patrol(430.0, 670.0));
-    let build = PlayerCommand { kind: CommandKind::BuildFactory, units: vec![fac], target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: Some("uel0201".into()), count: 1, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None };
+    let build = PlayerCommand { kind: CommandKind::BuildFactory, units: vec![fac], target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: Some("uel0201".into()), count: 1, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None, spawn: None };
     send(&engine, t, 3, build);
     engine.tick().unwrap();
     engine.tick().unwrap();
@@ -741,7 +741,7 @@ fn build_counts_change_from_the_command_stream() {
         )
         .eval()
         .unwrap();
-    let order = |toggle: Option<Toggle>, count| PlayerCommand { kind: if toggle.is_some() { CommandKind::Stop } else { CommandKind::BuildFactory }, units: vec![fac], target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: toggle.is_none().then(|| "uel0105".into()), count, army: 1, toggle, script: None, callback: None, category: None, retarget: None };
+    let order = |toggle: Option<Toggle>, count| PlayerCommand { kind: if toggle.is_some() { CommandKind::Stop } else { CommandKind::BuildFactory }, units: vec![fac], target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: toggle.is_none().then(|| "uel0105".into()), count, army: 1, toggle, script: None, callback: None, category: None, retarget: None, spawn: None };
     send(&engine, tick_now(&engine) + 1, 0, order(None, 5));
     let queued = |e: &engine::Engine| -> u32 { e.sim_lua().app_data_ref::<Commands>().unwrap().queue(fac).map(|c| c.count).sum() };
     let building = |e: &engine::Engine| -> usize { e.sim_lua().app_data_ref::<EntityWorld>().unwrap().iter().filter(|x| !x.destroyed && x.cold.blueprint_id == "uel0105" && x.fraction_complete < rts_core_engine::engine::sim::math::Fx::ONE).count() };
@@ -801,7 +801,7 @@ fn a_guard_given_to_the_guarded_unit_leaves_its_orders() {
         }
     }
     let structure = focus(&engine, builder).expect("the engineer started its power generator");
-    let guard = PlayerCommand { kind: CommandKind::Guard, units: ids.clone(), target: CommandTarget::Entity(builder), queue: false, formation: None, facing: None, blueprint: None, count: 0, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None };
+    let guard = PlayerCommand { kind: CommandKind::Guard, units: ids.clone(), target: CommandTarget::Entity(builder), queue: false, formation: None, facing: None, blueprint: None, count: 0, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None, spawn: None };
     send(&engine, tick_now(&engine) + 1, 0, guard);
     for _ in 0..200 {
         engine.tick().unwrap();
@@ -969,7 +969,7 @@ fn a_guard_of_a_guard_or_of_itself_is_refused() {
     }
     let (mut engine, tanks, _) = setup(None);
     let (a, b) = (tanks[0], tanks[1]);
-    let guard = |units: Vec<u32>, target: u32| PlayerCommand { kind: CommandKind::Guard, units, target: CommandTarget::Entity(target), queue: false, formation: None, facing: None, blueprint: None, count: 0, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None };
+    let guard = |units: Vec<u32>, target: u32| PlayerCommand { kind: CommandKind::Guard, units, target: CommandTarget::Entity(target), queue: false, formation: None, facing: None, blueprint: None, count: 0, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None, spawn: None };
     // b moves off; a guards b.
     send(&engine, tick_now(&engine) + 1, 0, move_to(1, &[b], 420.0, 640.0));
     send(&engine, tick_now(&engine) + 1, 1, guard(vec![a], b));
@@ -1016,7 +1016,7 @@ fn engineers_assisting_the_acu_help_what_it_assists() {
         .unwrap();
     let ids: Vec<u32> = ids.sequence_values::<u32>().map(Result::unwrap).collect();
     let (mex, acu, engineers) = (ids[0], ids[1], &ids[2..]);
-    let guard = |units: Vec<u32>, target: u32| PlayerCommand { kind: CommandKind::Guard, units, target: CommandTarget::Entity(target), queue: false, formation: None, facing: None, blueprint: None, count: 0, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None };
+    let guard = |units: Vec<u32>, target: u32| PlayerCommand { kind: CommandKind::Guard, units, target: CommandTarget::Entity(target), queue: false, formation: None, facing: None, blueprint: None, count: 0, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None, spawn: None };
     // The engineers assist the ACU first, then the ACU assists the upgrade.
     send(&engine, tick_now(&engine) + 1, 0, guard(engineers.to_vec(), acu));
     for _ in 0..5 {
@@ -1061,7 +1061,7 @@ fn queued_upgrades_carry_on_to_the_next_tier() {
         )
         .eval()
         .unwrap();
-    let upgrade = |bp: &str| PlayerCommand { kind: CommandKind::Upgrade, units: vec![mex], target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: Some(bp.into()), count: 1, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None };
+    let upgrade = |bp: &str| PlayerCommand { kind: CommandKind::Upgrade, units: vec![mex], target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: Some(bp.into()), count: 1, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None, spawn: None };
     send(&engine, tick_now(&engine) + 1, 0, upgrade("ueb1202"));
     for _ in 0..20 {
         engine.tick().unwrap();
@@ -1103,7 +1103,7 @@ fn units_queued_behind_a_factory_upgrade_are_built_by_the_new_factory() {
         )
         .eval()
         .unwrap();
-    let order = |kind, bp: &str| PlayerCommand { kind, units: vec![fac], target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: Some(bp.into()), count: 1, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None };
+    let order = |kind, bp: &str| PlayerCommand { kind, units: vec![fac], target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: Some(bp.into()), count: 1, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None, spawn: None };
     send(&engine, tick_now(&engine) + 1, 0, order(CommandKind::Upgrade, "ueb0201"));
     send(&engine, tick_now(&engine) + 1, 1, order(CommandKind::BuildFactory, "uel0202"));
     let finished = |e: &engine::Engine, bp: &str| -> usize { e.sim_lua().app_data_ref::<EntityWorld>().unwrap().iter().filter(|x| !x.destroyed && x.cold.blueprint_id == bp && x.fraction_complete >= rts_core_engine::engine::sim::math::Fx::ONE).count() };
@@ -1140,7 +1140,7 @@ fn upgraded_factory_keeps_its_rally_orders() {
         .eval()
         .unwrap();
     let t = tick_now(&engine) + 1;
-    let order = |kind, bp: &str| PlayerCommand { kind, units: vec![fac], target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: Some(bp.into()), count: 1, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None };
+    let order = |kind, bp: &str| PlayerCommand { kind, units: vec![fac], target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: Some(bp.into()), count: 1, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None, spawn: None };
     let patrol = |x: f64, z: f64| PlayerCommand { kind: CommandKind::Patrol, queue: true, ..move_to(1, &[fac], x, z) };
     send(&engine, t, 0, move_to(1, &[fac], 410.0, 640.0));
     send(&engine, t, 1, patrol(430.0, 640.0));
@@ -1236,7 +1236,7 @@ fn shared_build_leaves_no_progress_behind() {
         .eval()
         .unwrap();
     let engineers: Vec<u32> = ids.sequence_values::<u32>().map(Result::unwrap).collect();
-    let build = PlayerCommand { kind: CommandKind::BuildMobile, units: engineers.clone(), target: ground(426.5, 620.5), queue: false, formation: None, facing: None, blueprint: Some("ueb1101".into()), count: 1, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None };
+    let build = PlayerCommand { kind: CommandKind::BuildMobile, units: engineers.clone(), target: ground(426.5, 620.5), queue: false, formation: None, facing: None, blueprint: Some("ueb1101".into()), count: 1, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None, spawn: None };
     send(&engine, tick_now(&engine) + 1, 0, build);
     let finished = |e: &engine::Engine| e.sim_lua().app_data_ref::<EntityWorld>().unwrap().iter().any(|x| !x.destroyed && x.cold.blueprint_id == "ueb1101" && x.fraction_complete >= rts_core_engine::engine::sim::math::Fx::ONE);
     let progress = |e: &engine::Engine, id: u32| e.sim_lua().app_data_ref::<EntityWorld>().unwrap().get(id).and_then(|x| x.unit.as_deref().map(|u| u.work_progress.to_num::<f64>())).unwrap();
@@ -1284,7 +1284,7 @@ fn assisting_engineer_shows_the_targets_progress() {
         .eval()
         .unwrap();
     let (builder, helper): (u32, u32) = (ids.raw_get(1).unwrap(), ids.raw_get(2).unwrap());
-    let build = PlayerCommand { kind: CommandKind::BuildMobile, units: vec![builder], target: ground(426.5, 620.5), queue: false, formation: None, facing: None, blueprint: Some("ueb1101".into()), count: 1, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None };
+    let build = PlayerCommand { kind: CommandKind::BuildMobile, units: vec![builder], target: ground(426.5, 620.5), queue: false, formation: None, facing: None, blueprint: Some("ueb1101".into()), count: 1, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None, spawn: None };
     send(&engine, tick_now(&engine) + 1, 0, build);
     let structure = |e: &engine::Engine| e.sim_lua().app_data_ref::<EntityWorld>().unwrap().iter().find(|x| !x.destroyed && x.cold.blueprint_id == "ueb1101").map(|x| (x.id, x.fraction_complete.to_num::<f64>()));
     let progress = |e: &engine::Engine, id: u32| e.sim_lua().app_data_ref::<EntityWorld>().unwrap().get(id).and_then(|x| x.unit.as_deref().map(|u| u.work_progress.to_num::<f64>())).unwrap();
@@ -1297,7 +1297,7 @@ fn assisting_engineer_shows_the_targets_progress() {
         }
     }
     let target = target.expect("construction started");
-    let repair = PlayerCommand { kind: CommandKind::Repair, units: vec![helper], target: CommandTarget::Entity(target), queue: false, formation: None, facing: None, blueprint: None, count: 0, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None };
+    let repair = PlayerCommand { kind: CommandKind::Repair, units: vec![helper], target: CommandTarget::Entity(target), queue: false, formation: None, facing: None, blueprint: None, count: 0, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None, spawn: None };
     send(&engine, tick_now(&engine) + 1, 1, repair);
     let mut tracked = 0;
     for _ in 0..1200 {
@@ -1667,8 +1667,8 @@ fn paused_upgrade_assisted_by_engineer_advances_progress_and_completes() {
         .unwrap();
     let (mex, eng): (u32, u32) = (ids.raw_get(1).unwrap(), ids.raw_get(2).unwrap());
     engine.tick().unwrap();
-    let pause = PlayerCommand { kind: CommandKind::Pause, units: vec![mex], target: CommandTarget::None, queue: false, formation: None, facing: None, blueprint: None, count: 0, army: 1, category: None, toggle: Some(rts_core_engine::engine::sim::input::Toggle::Paused(true)), script: None, callback: None, retarget: None };
-    let guard = PlayerCommand { kind: CommandKind::Guard, units: vec![eng], target: CommandTarget::Entity(mex), queue: false, formation: None, facing: None, blueprint: None, count: 0, army: 1, category: None, toggle: None, script: None, callback: None, retarget: None };
+    let pause = PlayerCommand { kind: CommandKind::Pause, units: vec![mex], target: CommandTarget::None, queue: false, formation: None, facing: None, blueprint: None, count: 0, army: 1, category: None, toggle: Some(rts_core_engine::engine::sim::input::Toggle::Paused(true)), script: None, callback: None, retarget: None, spawn: None };
+    let guard = PlayerCommand { kind: CommandKind::Guard, units: vec![eng], target: CommandTarget::Entity(mex), queue: false, formation: None, facing: None, blueprint: None, count: 0, army: 1, category: None, toggle: None, script: None, callback: None, retarget: None, spawn: None };
     send(&engine, tick_now(&engine) + 1, 0, pause);
     send(&engine, tick_now(&engine) + 1, 1, guard);
     let progress = |e: &engine::Engine, id: u32| e.sim_lua().app_data_ref::<EntityWorld>().unwrap().get(id).and_then(|x| x.unit.as_deref().map(|u| u.work_progress.to_num::<f64>()));
@@ -1698,12 +1698,12 @@ fn paused_upgrade_assisted_by_engineer_advances_progress_and_completes() {
 /// A player's factory build order (`BuildFactory`, added to the queue as
 /// the construction panel does).
 fn factory_build(factory: u32, bp: &str, count: u32) -> PlayerCommand {
-    PlayerCommand { kind: CommandKind::BuildFactory, units: vec![factory], target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: Some(bp.into()), count, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None }
+    PlayerCommand { kind: CommandKind::BuildFactory, units: vec![factory], target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: Some(bp.into()), count, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None, spawn: None }
 }
 
 /// A right-click assist (`Guard`; `IssueFactoryAssist` issues the same).
 fn guard_order(units: Vec<u32>, target: u32, queue: bool) -> PlayerCommand {
-    PlayerCommand { kind: CommandKind::Guard, units, target: CommandTarget::Entity(target), queue, formation: None, facing: None, blueprint: None, count: 0, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None }
+    PlayerCommand { kind: CommandKind::Guard, units, target: CommandTarget::Entity(target), queue, formation: None, facing: None, blueprint: None, count: 0, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None, spawn: None }
 }
 
 /// Finished, live units of blueprint `bp`.
@@ -1913,7 +1913,7 @@ fn factory_assist_on_a_repeating_factory_keeps_the_loop() {
     let ids = spawn_factories(&engine, &[("ueb0101", 430.0, 620.0), ("ueb0101", 450.0, 620.0)]);
     let (main, sub) = (ids[0], ids[1]);
     let t = tick_now(&engine) + 1;
-    send(&engine, t, 0, PlayerCommand { kind: CommandKind::Stop, units: vec![main], target: CommandTarget::None, queue: false, formation: None, facing: None, blueprint: None, count: 0, army: 1, toggle: Some(Toggle::RepeatQueue(true)), script: None, callback: None, category: None, retarget: None });
+    send(&engine, t, 0, PlayerCommand { kind: CommandKind::Stop, units: vec![main], target: CommandTarget::None, queue: false, formation: None, facing: None, blueprint: None, count: 0, army: 1, toggle: Some(Toggle::RepeatQueue(true)), script: None, callback: None, category: None, retarget: None, spawn: None });
     send(&engine, t + 1, 0, factory_build(main, "uel0105", 1));
     send(&engine, t + 1, 1, factory_build(main, "uel0105", 1));
     send(&engine, t + 2, 0, guard_order(vec![sub], main, false));
@@ -2069,7 +2069,7 @@ fn targeted_script_order_carries_its_table() {
         (text("UserValidated"), LuaData::Bool(true)),
     ]));
     let target = CommandTarget::Ground(FxVec3::from_f64(300.0, 20.0, 500.0));
-    let cmd = PlayerCommand { kind: CommandKind::Script, units: vec![eye], target, queue: false, formation: None, facing: None, blueprint: None, count: 0, army: 1, toggle: None, script, callback: None, category: None, retarget: None };
+    let cmd = PlayerCommand { kind: CommandKind::Script, units: vec![eye], target, queue: false, formation: None, facing: None, blueprint: None, count: 0, army: 1, toggle: None, script, callback: None, category: None, retarget: None, spawn: None };
     send(&engine, tick_now(&engine) + 1, 0, cmd);
     for _ in 0..20 {
         engine.tick().unwrap();
@@ -2113,4 +2113,50 @@ fn attack_move_button_reads_its_spot_from_the_script_order() {
     let CommandTarget::Ground(p) = orders[0].1 else { panic!("{orders:?}") };
     let (x, _, z) = p.to_f64();
     assert!((x - 430.0).abs() < 0.01 && (z - 600.0).abs() < 0.01, "where the click was: {x} {z}");
+}
+
+/// The `CreateUnit` console command (the spawn menu): with cheats on, a
+/// unit of the blueprint for the army asked for, on the footprint grid; with
+/// them off, nothing, and the sender is noted as a cheater (moho's
+/// `Sim::CreateUnit` command, MohoEngine.dll 0x10317b90).
+#[test]
+fn spawn_command_makes_a_unit_only_with_cheats_on() {
+    use rts_core_engine::engine::api::command_source::Cheats;
+    if !have_data() {
+        return;
+    }
+    let (mut engine, _, _) = setup(None);
+    let spawn = |army: u32| PlayerCommand { kind: CommandKind::Stop, units: Vec::new(), target: ground(400.3, 600.8), blueprint: Some("uel0201".into()), spawn: Some(army), ..move_to(1, &[], 0.0, 0.0) };
+    let tanks = |engine: &engine::Engine| -> Vec<(u32, f64, f64)> {
+        let w = engine.sim_lua().app_data_ref::<EntityWorld>().unwrap();
+        let out = w.iter().filter(|e| !e.destroyed && e.cold.blueprint_id == "uel0201" && e.army == Some(2)).map(|e| {
+            let (x, _, z) = e.position().to_f64();
+            (e.id, x, z)
+        });
+        out.collect()
+    };
+    let before = tanks(&engine).len();
+
+    engine.sim_lua().app_data_mut::<Cheats>().unwrap().enabled = false;
+    send(&engine, tick_now(&engine) + 1, 0, spawn(2));
+    engine.tick().unwrap();
+    engine.tick().unwrap();
+    assert_eq!(tanks(&engine).len(), before, "no cheats: nothing made");
+    assert_eq!(engine.sim_lua().app_data_ref::<Cheats>().unwrap().cheaters, vec![0], "the sender is noted");
+
+    engine.sim_lua().app_data_mut::<Cheats>().unwrap().enabled = true;
+    send(&engine, tick_now(&engine) + 1, 1, spawn(2));
+    engine.tick().unwrap();
+    engine.tick().unwrap();
+    let made = tanks(&engine);
+    assert_eq!(made.len(), before + 1, "cheats on: one tank for army 2");
+    // A 1 x 1 footprint stands on a cell's centre.
+    let (_, x, z) = *made.last().unwrap();
+    assert!((x - 400.5).abs() < 1e-3 && (z - 600.5).abs() < 1e-3, "snapped to the grid: {x}, {z}");
+
+    // An army that isn't there: nothing.
+    send(&engine, tick_now(&engine) + 1, 2, spawn(99));
+    engine.tick().unwrap();
+    engine.tick().unwrap();
+    assert_eq!(tanks(&engine).len(), before + 1);
 }

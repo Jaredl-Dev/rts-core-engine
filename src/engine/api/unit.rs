@@ -1668,7 +1668,7 @@ fn note_unit_made(lua: &Lua, army: u32, cost: Fx) {
 /// (0x102ac820, 0x102acbaf, 0x102acf03) ask `Sim::CreateUnit` to notify, so
 /// the brain hears `OnUnitCapLimitReached`, and raise `CreateUnit(%s)
 /// failed` on its null.
-fn script_spawn_cap(lua: &Lua, bp: &str, army: u32) -> LuaResult<()> {
+pub(crate) fn script_spawn_cap(lua: &Lua, bp: &str, army: u32) -> LuaResult<()> {
     let cost = match blueprint_table(lua, BlueprintKind::Unit, &bp.to_lowercase())?.get::<Option<LuaTable>>("General")? {
         Some(g) => crate::engine::sim::math::from_lua(g.get::<Option<f64>>("CapCost")?.unwrap_or(1.0)),
         None => Fx::ONE,

@@ -59,6 +59,11 @@ pub struct PlayerCommand {
     /// a waypoint or build site dragged in the command graph); nothing else
     /// is read.
     pub retarget: Option<CommandId>,
+    /// The `CreateUnit` console command (the spawn menu): a unit of
+    /// `blueprint` for this army (1-based) at the `target` ground point,
+    /// instead of an order; nothing else is read. The sim makes it only with
+    /// cheats on (moho's `Sim::CreateUnit` command).
+    pub spawn: Option<u32>,
 }
 
 /// `SimCallback{Func = ..., Args = ...}`: runs `DoCallback(Func, Args,
@@ -204,7 +209,7 @@ pub fn channel() -> (Sender<PlayerCommand>, InputLink) {
 pub struct Recorder(pub std::io::BufWriter<std::fs::File>);
 
 /// One replay line: `tick client seq army kind queue formation facing target
-/// units blueprint count toggle script callback category retarget` (`-` for none;
+/// units blueprint count toggle script callback category retarget spawn` (`-` for none;
 /// positions as raw fixed-point bits, so they replay exactly; a callback as
 /// hex bytes; a category expression percent-encoded, as it may hold spaces).
 /// Lines without the trailing fields (older recordings) still read.
@@ -217,7 +222,7 @@ pub fn encode(s: &Scheduled) -> String {
     };
     let units: Vec<String> = c.units.iter().map(|u| u.to_string()).collect();
     format!(
-        "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+        "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
         s.tick,
         s.client,
         s.seq,
@@ -250,6 +255,7 @@ pub fn encode(s: &Scheduled) -> String {
         c.callback.as_ref().map_or("-".to_string(), SimCallback::encode),
         encode_text(c.category.as_deref()),
         c.retarget.map_or("-".to_string(), |id| id.to_string()),
+        c.spawn.map_or("-".to_string(), |army| army.to_string()),
     )
 }
 
@@ -312,10 +318,10 @@ pub fn decode(line: &str) -> Result<Scheduled, String> {
     let f: Vec<&str> = line.split_whitespace().collect();
     let (fields, extra) = match f.len() {
         10 => (&f[..10], None),
-        12..=17 => (&f[..10], Some((f[10], f[11]))),
-        n => return Err(format!("expected 10 or 12 to 17 fields, got {n}: `{line}`")),
+        12..=18 => (&f[..10], Some((f[10], f[11]))),
+        n => return Err(format!("expected 10 or 12 to 18 fields, got {n}: `{line}`")),
     };
-    let [toggle, script, callback, category, retarget] = std::array::from_fn(|i| f.get(12 + i).copied());
+    let [toggle, script, callback, category, retarget, spawn] = std::array::from_fn(|i| f.get(12 + i).copied());
     let callback = match callback {
         None | Some("-") => None,
         Some(hex) => Some(SimCallback::decode(hex)?),
@@ -397,6 +403,10 @@ pub fn decode(line: &str) -> Result<Scheduled, String> {
                 None | Some("-") => None,
                 Some(id) => Some(num(id)? as CommandId),
             },
+            spawn: match spawn {
+                None | Some("-") => None,
+                Some(army) => Some(num(army)? as u32),
+            },
         },
     })
 }
@@ -426,6 +436,7 @@ mod tests {
             callback: None,
             category: None,
             retarget: None,
+            spawn: None,
         }
     }
 
@@ -473,10 +484,11 @@ mod tests {
             },
             PlayerCommand { kind: CommandKind::FormMove, formation: Some("Attack Formation".into()), blueprint: Some("".into()), ..cmd(1) },
             PlayerCommand { kind: CommandKind::FormMove, formation: Some("-".into()), blueprint: Some("%".into()), ..cmd(1) },
+            PlayerCommand { kind: CommandKind::Stop, units: vec![], blueprint: Some("uel0201".into()), spawn: Some(3), ..cmd(1) },
         ] {
             let s = Scheduled { tick: 12, client: 1, seq: 3, command: c };
             let line = encode(&s);
-            assert_eq!(line.split_whitespace().count(), 17, "{line}");
+            assert_eq!(line.split_whitespace().count(), 18, "{line}");
             assert_eq!(decode(&line).unwrap(), s);
         }
         assert!(decode("1 2 3").is_err());
@@ -488,7 +500,7 @@ mod tests {
         let cat = PlayerCommand { kind: CommandKind::TransportUnloadSpecificUnits, category: Some("TECH1 * LAND 100%".into()), ..cmd(1) };
         let s = Scheduled { tick: 12, client: 1, seq: 3, command: cat };
         let line = encode(&s);
-        assert_eq!(line.split_whitespace().count(), 17, "{line}");
+        assert_eq!(line.split_whitespace().count(), 18, "{line}");
         assert_eq!(decode(&line).unwrap(), s);
         assert!(decode("12 1 3 1 25 0 - - e5 4,9 - 0 - - - TECH1%20*%20LAND").unwrap().command.category == Some("TECH1 * LAND".into()));
         assert!(decode("12 1 3 1 2 1 - - e5 4,9").unwrap().command.category.is_none(), "older lines have no category");
@@ -499,6 +511,7 @@ mod tests {
         );
         assert!(decode("12 1 3 1 2 1 - - e5 4,9 - 0 - - - %zz").is_err(), "a bad escape fails");
         assert!(decode("12 1 3 1 2 1 - - e5 4,9 - 0 - - - -").unwrap().command.retarget.is_none(), "older lines move no command");
+        assert!(decode("12 1 3 1 2 1 - - e5 4,9 - 0 - - - - -").unwrap().command.spawn.is_none(), "older lines spawn nothing");
     }
 
     #[test]

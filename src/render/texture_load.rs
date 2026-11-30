@@ -226,15 +226,23 @@ impl Cache {
 
     /// [`load`] through the cache. Submitted before it's shared, so a view
     /// handed out is never one whose copy hasn't been submitted yet.
+    ///
+    /// The load runs outside the cell, never in `get_or_init`: loaders run
+    /// on the render pool, and a load can itself wait on the pool (mip
+    /// generation, `mips::complete`). Another worker waiting on the cell
+    /// meanwhile is one the load's own work may need, and rayon's stealing
+    /// tied the two into a deadlock (the window stopped drawing for good,
+    /// LOUD's textures without mips). Two loaders of one texture at once
+    /// may both load it; the first stored is kept.
     pub fn load(&self, device: &wgpu::Device, queue: &wgpu::Queue, vfs: &Vfs, path: &str, srgb: bool, bc: bool, label: &str) -> Option<wgpu::TextureView> {
         let cell = self.0.lock().ok()?.entry((path.to_owned(), srgb)).or_default().clone();
-        cell.get_or_init(|| {
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(&format!("upload: {label} {path}")) });
-            let view = load_into(device, queue, &mut encoder, vfs, path, srgb, bc, label);
-            queue.submit([encoder.finish()]);
-            view
-        })
-        .clone()
+        if let Some(view) = cell.get() {
+            return view.clone();
+        }
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(&format!("upload: {label} {path}")) });
+        let view = load_into(device, queue, &mut encoder, vfs, path, srgb, bc, label);
+        queue.submit([encoder.finish()]);
+        cell.get_or_init(|| view).clone()
     }
 }
 

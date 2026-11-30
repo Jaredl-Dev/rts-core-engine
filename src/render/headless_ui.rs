@@ -265,6 +265,11 @@ impl Driver {
             }
         };
         for o in orders {
+            if let Some(spawn) = o.spawn {
+                tracing::info!(sim_tick = w.sim_tick, blueprint = %spawn.blueprint, army = spawn.army, "interface CreateUnit");
+                self.player.spawn_ui(spawn);
+                continue;
+            }
             if let Some(callback) = o.callback {
                 tracing::info!(sim_tick = w.sim_tick, func = %callback.func, "interface SimCallback");
                 self.player.sim_callback_ui(o.units.unwrap_or_default(), callback);
