@@ -48,7 +48,7 @@ runs whose checksum line matches: those played the same battle.
 
 Add --bench-graph bench.html for a page of graphs (open it in a browser):
 the time each tick took, split by which part of the sim took it, and the
-number of units, over the whole run.
+number of units, projectiles and props, over the whole run.
 
 
 Changing them

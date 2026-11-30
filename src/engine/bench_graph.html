@@ -68,6 +68,7 @@ svg text { fill: var(--text-secondary); font-size: 11px; font-variant-numeric: t
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15); display: none; z-index: 1;
 }
 .tip .h { color: var(--text-secondary); margin-bottom: 3px; }
+.tip .row + .h { margin-top: 6px; }
 .tip .row { display: flex; align-items: center; gap: 6px; }
 .tip b { font-variant-numeric: tabular-nums; }
 .tip .n { color: var(--text-secondary); }
@@ -96,6 +97,10 @@ const STAGE_GROUPS = [
   ["LuaThreads", "var(--s1)"], ["Movement", "var(--s2)"], ["Projectiles", "var(--s3)"], ["Weapons", "var(--s4)"],
   ["Intel", "var(--s5)"], ["Construction", "var(--s6)"], ["LuaGc", "var(--s7)"],
 ];
+// Entity kinds (the report's `entity_kinds`), stacked bottom up. Destroyed
+// entities wait in the array for compaction, hence the sawtooth.
+const KIND_COLORS = { Units: "var(--s1)", Projectiles: "var(--s2)", Props: "var(--s3)", Other: "var(--s4)", Destroyed: "var(--other)" };
+const KIND_LABELS = { Other: "Other (shields, script entities)", Destroyed: "Destroyed, awaiting compaction" };
 
 const el = (tag, attrs = {}, text) => {
   const e = tag.startsWith("svg:") ? document.createElementNS(SVGNS, tag.slice(4)) : document.createElement(tag);
@@ -127,7 +132,7 @@ const GC_EVERY = 100;
 // ticks still draw as a line. Past half a GC period a bucket is whole GC
 // periods, so each holds the same number of collections (otherwise the
 // slowest-tick band flickers between buckets with one and without).
-function bucket(ms, ents, groups) {
+function bucket(ms, ents, groups, kinds) {
   const n = ms.length, out = [];
   const per = n / MAX_BUCKETS;
   const size = per <= 1 ? 1 : per >= GC_EVERY / 2 ? Math.ceil(per / GC_EVERY) * GC_EVERY : Math.ceil(per);
@@ -140,8 +145,9 @@ function bucket(ms, ents, groups) {
       if (ents[i] > eMax) eMax = ents[i];
     }
     // Ticks are numbered from 1.
-    const stages = groups.map(g => { let t = 0; for (let i = lo; i < hi; i++) t += g.ms[i] || 0; return t / (hi - lo); });
-    out.push({ first: lo + 1, last: hi, mean: sum / (hi - lo), min, max, maxTick: maxAt + 1, ents: ents.length ? eMax : null, stages });
+    const mean = series => { let t = 0; for (let i = lo; i < hi; i++) t += series[i] || 0; return t / (hi - lo); };
+    out.push({ first: lo + 1, last: hi, mean: sum / (hi - lo), min, max, maxTick: maxAt + 1, ents: ents.length ? eMax : null,
+      stages: groups.map(g => mean(g.ms)), kinds: kinds.map(k => mean(k.ms)) });
   }
   return out;
 }
@@ -197,7 +203,8 @@ function renderCase(r) {
   }
   if (otherNames.length) groups.push({ name: "Other", color: "var(--other)", ms: otherMs, of: otherNames });
   const shown = groups.filter(g => g.ms);
-  const bs = bucket(ms, ents, shown);
+  const kinds = (r.entity_kinds || []).map(([name, series]) => ({ name, label: KIND_LABELS[name] || name, color: KIND_COLORS[name] || "var(--other)", ms: series }));
+  const bs = bucket(ms, ents, shown, kinds);
   const perBucket = bs[0].last - bs[0].first + 1;
 
   // ms per tick: each bucket's mean, and its fastest to slowest tick as a band.
@@ -234,40 +241,44 @@ function renderCase(r) {
   c1.svg.append(el("svg:path", { d: path(bs.map(b => [bx(b), c1.y(b.mean)])), fill: "none", stroke: "var(--series-1)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
   const p1 = el("div", { class: "plot" }); p1.append(c1.svg); sec.append(p1);
 
-  // Each stage's ms per tick, stacked.
-  let c3 = null;
-  if (shown.length) {
-    const t = el("div", { class: "chart-title" }, "ms per tick by stage");
+  // A stacked area chart of `groups`, each bucket's values from `values(b)`.
+  const stacked = (title, groups, values, height, yLabel) => {
+    const t = el("div", { class: "chart-title" }, title);
     const lg = el("div", { class: "legend" });
-    for (const g of shown) {
+    for (const g of groups) {
       const sp = el("span"), k = el("svg:svg", { width: 12, height: 10, viewBox: "0 0 12 10" });
       k.append(el("svg:rect", { x: 0, y: 0, width: 12, height: 10, rx: 2, fill: g.color }));
-      sp.append(k, document.createTextNode(g.of ? `Other (${g.of.join(", ")})` : g.name));
-      if (g.of) sp.style.whiteSpace = "normal";
+      sp.append(k, document.createTextNode(g.label));
       lg.append(sp);
     }
     lg.style.flexWrap = "wrap";
     t.style.flexDirection = "column"; t.style.alignItems = "flex-start"; t.style.gap = "4px";
     t.append(lg); sec.append(t);
-    const sMax = Math.max(...bs.map(b => b.stages.reduce((a, v) => a + v, 0)));
-    const sTicks = niceTicks(sMax, 5);
-    c3 = chart(260, n, sTicks[sTicks.length - 1], sTicks, v => `${+v.toFixed(2)}`);
-    if (warmup > 0) c3.svg.append(el("svg:rect", { x: x(1), y: PAD.t, width: Math.max(0, x(warmup + 0.5) - x(1)), height: c3.ih, fill: "var(--warmup)" }));
+    const yTicks = niceTicks(Math.max(...bs.map(b => values(b).reduce((a, v) => a + v, 0))), 5);
+    const c = chart(height, n, yTicks[yTicks.length - 1], yTicks, yLabel);
+    if (warmup > 0) c.svg.append(el("svg:rect", { x: x(1), y: PAD.t, width: Math.max(0, x(warmup + 0.5) - x(1)), height: c.ih, fill: "var(--warmup)" }));
     const base = bs.map(() => 0);
-    shown.forEach((g, gi) => {
-      const lower = bs.map((b, i) => [bx(b), c3.y(base[i])]);
-      bs.forEach((b, i) => { base[i] += b.stages[gi]; });
-      const upper = bs.map((b, i) => [bx(b), c3.y(base[i])]);
-      c3.svg.append(el("svg:path", { d: path(upper) + path(lower.reverse()).replace(/^M/, "L") + "Z", fill: g.color }));
+    groups.forEach((g, gi) => {
+      const lower = bs.map((b, i) => [bx(b), c.y(base[i])]);
+      bs.forEach((b, i) => { base[i] += values(b)[gi]; });
+      const upper = bs.map((b, i) => [bx(b), c.y(base[i])]);
+      c.svg.append(el("svg:path", { d: path(upper) + path(lower.reverse()).replace(/^M/, "L") + "Z", fill: g.color }));
       // A hairline of surface between layers.
-      c3.svg.append(el("svg:path", { d: path(upper), fill: "none", stroke: "var(--surface-1)", "stroke-width": 1.5, "stroke-linejoin": "round" }));
+      c.svg.append(el("svg:path", { d: path(upper), fill: "none", stroke: "var(--surface-1)", "stroke-width": 1.5, "stroke-linejoin": "round" }));
     });
-    const p3 = el("div", { class: "plot" }); p3.append(c3.svg); sec.append(p3);
-  }
+    const p = el("div", { class: "plot" }); p.append(c.svg); sec.append(p);
+    return c;
+  };
 
-  // The entity count.
+  // Each stage's ms per tick.
+  for (const g of shown) g.label = g.of ? `Other (${g.of.join(", ")})` : g.name;
+  const c3 = shown.length ? stacked("ms per tick by stage", shown, b => b.stages, 260, v => `${+v.toFixed(2)}`) : null;
+
+  // The entities, by kind (`c2`: a reading of an older report without
+  // kinds, the total as a line).
+  const c4 = kinds.length ? stacked("Entities by kind", kinds, b => b.kinds, 220, v => int(v)) : null;
   let c2 = null;
-  if (ents.length) {
+  if (!c4 && ents.length) {
     sec.append(el("div", { class: "chart-title" }, "Entities"));
     const eTicks = niceTicks(Math.max(...bs.map(b => b.ents)), 4);
     c2 = chart(170, n, eTicks[eTicks.length - 1], eTicks, v => int(v));
@@ -279,7 +290,7 @@ function renderCase(r) {
   sec.append(caption);
 
   // The crosshair: one hairline through both charts, one readout.
-  const charts = [c1, c3, c2].filter(Boolean);
+  const charts = [c1, c3, c4, c2].filter(Boolean);
   const plots = [...sec.querySelectorAll(".plot")];
   const lines = charts.map(c => { const l = el("svg:line", { class: "cross", y1: PAD.t, y2: PAD.t + c.ih, visibility: "hidden" }); c.svg.append(l); return l; });
   const dots = [c1, c2].filter(Boolean).map(c => { const d = el("svg:circle", { r: 4, fill: "var(--series-1)", stroke: "var(--surface-1)", "stroke-width": 2, visibility: "hidden" }); c.svg.append(d); return d; });
@@ -299,15 +310,20 @@ function renderCase(r) {
     const b = bs[i], cx = bx(b);
     lines.forEach(l => { l.setAttribute("x1", cx); l.setAttribute("x2", cx); l.setAttribute("visibility", "visible"); });
     dots[0].setAttribute("cx", cx); dots[0].setAttribute("cy", c1.y(b.mean)); dots[0].setAttribute("visibility", "visible");
-    if (c2) { dots[dots.length - 1].setAttribute("cx", cx); dots[1].setAttribute("cy", c2.y(b.ents)); dots[1].setAttribute("visibility", "visible"); }
+    if (c2) { dots[1].setAttribute("cx", cx); dots[1].setAttribute("cy", c2.y(b.ents)); dots[1].setAttribute("visibility", "visible"); }
     tip.replaceChildren();
     const phase = b.last <= warmup ? " · warmup" : "";
     tip.append(el("div", { class: "h" }, (b.first === b.last ? `tick ${int(b.first)}` : `ticks ${int(b.first)}–${int(b.last)}`) + ` · ${gameTime(b.first)}${phase}`));
     tip.append(row(`${fmt(b.mean)} ms`, b.first === b.last ? "this tick" : "mean", false));
     if (b.first !== b.last) tip.append(row(`${fmt(b.min)}–${fmt(b.max)} ms`, `fastest–slowest (tick ${int(b.maxTick)})`, false));
-    // Stages top down, as stacked.
+    // Stages and kinds top down, as stacked.
     for (let gi = shown.length - 1; gi >= 0; gi--) {
       if (b.stages[gi] >= 0.0005) tip.append(row(`${fmt(b.stages[gi])} ms`, shown[gi].name, true, shown[gi].color));
+    }
+    const each = b.first === b.last ? "" : " (mean)";
+    if (c4) {
+      tip.append(el("div", { class: "h" }, `entities${each}: ${int(b.kinds.reduce((a, v) => a + v, 0))}`));
+      for (let ki = kinds.length - 1; ki >= 0; ki--) tip.append(row(int(b.kinds[ki]), kinds[ki].name, true, kinds[ki].color));
     }
     if (c2) tip.append(row(int(b.ents), b.first === b.last ? "entities" : "entities (most)", true));
     tip.style.display = "block";

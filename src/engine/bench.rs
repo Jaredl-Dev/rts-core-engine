@@ -22,8 +22,29 @@ use std::time::{Duration, Instant};
 use mlua::Lua;
 use serde::Serialize;
 
-use super::sim::entity::EntityWorld;
+use super::sim::entity::{EntityKind, EntityWorld};
 use super::watchdog::{Phase, StageTimes};
+
+/// The entity kinds `--bench` counts every tick. Destroyed entities stay in
+/// the array until compaction (`EntityWorld::compact`), so they're counted
+/// apart from the live ones.
+const ENTITY_KINDS: [&str; 5] = ["Units", "Projectiles", "Props", "Other", "Destroyed"];
+
+/// `ENTITY_KINDS` counts of `world`.
+fn count_kinds(world: &EntityWorld) -> [u32; ENTITY_KINDS.len()] {
+    let mut n = [0u32; ENTITY_KINDS.len()];
+    for e in world.iter() {
+        let i = match e.kind {
+            _ if e.destroyed => 4,
+            EntityKind::Unit => 0,
+            EntityKind::Projectile => 1,
+            EntityKind::Prop => 2,
+            EntityKind::Shield | EntityKind::Script => 3,
+        };
+        n[i] += 1;
+    }
+    n
+}
 
 /// What `--bench` measures, set before the session starts.
 pub struct Recorder {
@@ -43,6 +64,8 @@ pub struct Recorder {
     entities_peak: usize,
     /// The entity count after every tick, warmup first.
     entities: Vec<u32>,
+    /// The same, by `ENTITY_KINDS` (counted after the tick's time is taken).
+    entity_kinds: [Vec<u32>; ENTITY_KINDS.len()],
     /// Stage totals before the running tick, and each stage's ms in every
     /// tick (indexed by `Phase`), warmup first.
     tick_base: Option<[Duration; Phase::COUNT]>,
@@ -77,6 +100,8 @@ pub struct Report {
     pub tick_ms: Vec<f32>,
     /// The entity count after every tick, warmup first (as `tick_ms`).
     pub entities: Vec<u32>,
+    /// The same by kind (`ENTITY_KINDS`, which add up to `entities`).
+    pub entity_kinds: Vec<(String, Vec<u32>)>,
     /// Each stage's ms in every tick, warmup first (as `tick_ms`; to the
     /// microsecond), for the stages that took any time, in `Phase` order.
     pub stage_ms: Vec<(String, Vec<f32>)>,
@@ -121,6 +146,7 @@ impl Recorder {
             stage_base: None,
             entities_peak: 0,
             entities: Vec::with_capacity((warmup + ticks) as usize),
+            entity_kinds: std::array::from_fn(|_| Vec::with_capacity((warmup + ticks) as usize)),
             tick_base: None,
             stage_ms: (0..Phase::COUNT).map(|_| Vec::with_capacity((warmup + ticks) as usize)).collect(),
             out,
@@ -147,7 +173,10 @@ impl Recorder {
         } else {
             self.samples.push(took);
         }
-        let entities = lua.app_data_ref::<EntityWorld>().map_or(0, |w| w.len());
+        let (entities, kinds) = lua.app_data_ref::<EntityWorld>().map_or((0, [0; ENTITY_KINDS.len()]), |w| (w.len(), count_kinds(&w)));
+        for (series, n) in self.entity_kinds.iter_mut().zip(kinds) {
+            series.push(n);
+        }
         self.entities_peak = self.entities_peak.max(entities);
         self.entities.push(u32::try_from(entities).unwrap_or(u32::MAX));
         if let (Some(base), Some(end)) = (self.tick_base, lua.app_data_ref::<StageTimes>().map(|t| t.run_totals())) {
@@ -205,6 +234,7 @@ impl Recorder {
             machine: Machine::this(),
             tick_ms: self.warmup_samples.iter().chain(&self.samples).map(|d| to_us(ms(*d))).collect(),
             entities: self.entities,
+            entity_kinds: ENTITY_KINDS.iter().zip(self.entity_kinds).map(|(k, s)| (k.to_string(), s)).collect(),
             stage_ms: self.stage_ms.into_iter().enumerate()
                 .filter(|(_, s)| s.iter().any(|v| *v > 0.0))
                 .map(|(i, s)| (format!("{:?}", Phase::at(i)), s))
@@ -284,6 +314,20 @@ fn to_us(ms: f64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entity_kinds_cover_every_entity() {
+        use crate::engine::api::blueprints::BlueprintKind;
+        use crate::engine::sim::math::{FxQuat, FxVec3};
+        let mut w = EntityWorld::default();
+        let ids: Vec<_> = [EntityKind::Unit, EntityKind::Unit, EntityKind::Projectile, EntityKind::Prop, EntityKind::Script]
+            .map(|kind| w.spawn(kind, BlueprintKind::Unit, String::new(), None, FxVec3::default(), FxQuat::IDENTITY))
+            .into();
+        assert_eq!(count_kinds(&w), [2, 1, 1, 1, 0]);
+        // A destroyed unit counts as destroyed until compaction removes it.
+        w.destroy(ids[0]);
+        assert_eq!(count_kinds(&w), [1, 1, 1, 1, 1]);
+    }
 
     #[test]
     fn the_graph_carries_the_data_inside_its_script() {
