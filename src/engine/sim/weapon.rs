@@ -1102,8 +1102,8 @@ impl Weapons {
 }
 
 /// Advances every weapon one tick and appends its events to `out` in
-/// (unit, weapon) order. Lost-target comes before got-target for a weapon
-/// that switched; fire comes last.
+/// (unit, weapon) order. A weapon that switched targets reports neither a
+/// lost nor a got target; fire comes last.
 /// `intel`: when present, weapons only acquire and keep targets their army
 /// detects (seen, or on its radar / sonar / omni; `sim::vision`).
 pub fn step(weapons: &mut Weapons, world: &EntityWorld, armies: Option<&Armies>, intel: Option<&IntelGrids>, out: &mut Vec<WeaponEvent>) {
@@ -1198,7 +1198,22 @@ pub fn step_with(weapons: &mut Weapons, world: &EntityWorld, armies: Option<&Arm
     drop(_followers);
     settle_claims(list, scratch, projectiles, &mut held);
     for (w, ev) in list.iter().zip(scratch.iter()) {
+        // A weapon that went from one target straight to another tells its
+        // script nothing: moho's target task ends in a single
+        // `UnitWeapon::SetTarget` (MohoEngine.dll 0x102b1d90), which runs
+        // `OnLostTarget` only when the weapon had a target and the new one is
+        // empty (0x102b1dc0..0x102b1dd4) and `OnGotTarget` only when it had
+        // none and the new one isn't (0x102b1fab..0x102b1fc1). Real game
+        // (`probe_retarget`): a point defence whose target is killed,
+        // destroyed or warped away with another in range holds the other two
+        // ticks later with neither callback; alone, it hears `OnLostTarget`.
+        // (Before, a script that turned its weapon off in `OnLostTarget`
+        // heard `OnGotTarget` in the same tick: LOUD's packing state.)
+        let switched = w.target.is_some() && ev.contains(&Some(WeaponEventKind::LostTarget));
         for kind in ev.iter().flatten() {
+            if switched && matches!(kind, WeaponEventKind::LostTarget | WeaponEventKind::GotTarget) {
+                continue;
+            }
             out.push(WeaponEvent { unit: w.unit, index: w.index, kind: *kind });
         }
     }
@@ -2977,13 +2992,14 @@ mod tests {
         assert_eq!(ws.get(me, 1).unwrap().target, Some(WeaponTarget::Entity(ordered)));
         assert!(!out.iter().any(|e| e.kind == WeaponEventKind::LostTarget), "{out:?}");
         // An order onto another target, out of range: the forced one is
-        // dropped and the weapon looks for itself again.
+        // dropped and the weapon looks for itself again. It finds the near
+        // one in the same update, so its script hears nothing.
         let far = unit(&mut w, 2, 500.0, 0.0);
         ws.ordered.insert(me, OrderedTarget { target: WeaponTarget::Entity(far), silo: None, overcharge: None, in_range: false });
         out.clear();
         step(&mut ws, &w, None, None, &mut out);
-        assert!(out.iter().any(|e| e.kind == WeaponEventKind::LostTarget), "{out:?}");
-        assert_ne!(ws.get(me, 1).unwrap().target, Some(WeaponTarget::Entity(ordered)));
+        assert!(!out.iter().any(|e| matches!(e.kind, WeaponEventKind::LostTarget | WeaponEventKind::GotTarget)), "{out:?}");
+        assert_eq!(ws.get(me, 1).unwrap().target, Some(WeaponTarget::Entity(_near)));
         assert_eq!(ws.get(me, 1).unwrap().order_seen, None);
     }
 
@@ -3022,6 +3038,11 @@ mod tests {
         assert!(at(&ws, &w, WeaponTarget::Entity(outside)));
     }
 
+    /// Real game `probe_retarget`: a weapon whose target dies with another
+    /// in range takes the other and its script hears neither `OnLostTarget`
+    /// nor `OnGotTarget` (a script that turned the weapon off in
+    /// `OnLostTarget` would hear `OnGotTarget` for a weapon that's off);
+    /// with nothing else in range it hears `OnLostTarget`.
     #[test]
     fn drops_dead_target_and_switches() {
         let mut w = EntityWorld::default();
@@ -3033,12 +3054,18 @@ mod tests {
         let mut out = Vec::new();
         step(&mut ws, &w, None, None, &mut out);
         assert_eq!(ws.get(me, 1).unwrap().target, Some(WeaponTarget::Entity(a)));
+        assert_eq!(out.iter().filter(|e| e.kind == WeaponEventKind::GotTarget).count(), 1, "{out:?}");
         w.destroy(a);
         out.clear();
         step(&mut ws, &w, None, None, &mut out);
-        let kinds: Vec<_> = out.iter().map(|e| e.kind).collect();
-        assert_eq!(kinds[..2], [WeaponEventKind::LostTarget, WeaponEventKind::GotTarget]);
+        assert!(!out.iter().any(|e| matches!(e.kind, WeaponEventKind::LostTarget | WeaponEventKind::GotTarget)), "a switch is silent: {out:?}");
         assert_eq!(ws.get(me, 1).unwrap().target, Some(WeaponTarget::Entity(b)));
+        w.destroy(b);
+        out.clear();
+        step(&mut ws, &w, None, None, &mut out);
+        let kinds: Vec<_> = out.iter().map(|e| e.kind).filter(|k| matches!(k, WeaponEventKind::LostTarget | WeaponEventKind::GotTarget)).collect();
+        assert_eq!(kinds, [WeaponEventKind::LostTarget]);
+        assert_eq!(ws.get(me, 1).unwrap().target, None);
     }
 
     /// A second gun on `unit` (index 2), like `gun`'s.
@@ -3124,7 +3151,7 @@ mod tests {
             let kinds: Vec<_> = out.iter().map(|e| e.kind).filter(|&k| k != WeaponEventKind::Fire).collect();
             if recheck {
                 assert_eq!(ws.get(me, 1).unwrap().target, Some(WeaponTarget::Entity(high)), "rechecks on its interval");
-                assert_eq!(kinds, [WeaponEventKind::LostTarget, WeaponEventKind::GotTarget]);
+                assert!(!kinds.iter().any(|k| matches!(k, WeaponEventKind::LostTarget | WeaponEventKind::GotTarget)), "a switch is silent: {kinds:?}");
             } else {
                 assert_eq!(ws.get(me, 1).unwrap().target, Some(WeaponTarget::Entity(low)), "keeps a valid target");
                 assert!(kinds.is_empty(), "{kinds:?}");

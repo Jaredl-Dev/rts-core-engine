@@ -6,7 +6,7 @@
 5|dalk003|2|uaa0101|pass|1|1200
 6|dea0202|1|uea0101|pass|1|75
 7|dea0202|2|uea0101|pass|1|75
-8|dea0202|3|ueb1101|pass|2|26
+8|dea0202|3|ueb1101|pass|20|286
 9|dea0202|4|-|non-attack|0|0
 10|del0204|1|ueb1101|pass|7|30
 10@180|del0204|1|ueb1101|pass|6|15
