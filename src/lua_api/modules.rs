@@ -11,13 +11,23 @@
 //!   plain line after a tag continues that tag's doc;
 //! - the `--` comment at the top of the file is the module's doc.
 //!
+//! The source is parsed with `full_moon` after `lua_translation`, as the game
+//! runs it, so only real top-level statements count, whatever their layout.
+//! `tests` checks that every `@param` names a parameter and that a function
+//! documents all of its parameters or none.
+//!
 //! The engine's hooks of FAF's files (`engine_hook/`) aren't modules of
 //! their own and are left out. The VM is the path's: `/lua/sim/` is the
 //! sim's, `/lua/ui/` the interface's.
 
+use full_moon::LuaVersion;
+use full_moon::ast::{Expression, Parameter, Stmt};
+use full_moon::node::Node;
+use full_moon::tokenizer::{Token, TokenType};
 use serde_json::{Value, json};
 
 use super::hooks::module_stem;
+use crate::engine::lua_translation::translate;
 use crate::engine::{ENGINE_HOOK, LUA_OVERRIDES};
 
 /// Where the override files live in the repository.
@@ -42,6 +52,8 @@ pub struct Function {
     pub doc: String,
     pub params: Vec<Param>,
     pub returns: Vec<Param>,
+    /// `---@param` names that aren't parameters of the function.
+    pub unknown_params: Vec<String>,
     pub line: usize,
 }
 
@@ -207,107 +219,127 @@ fn header(source: &str) -> String {
     out.join("\n").trim().to_string()
 }
 
-/// A long bracket opened and not closed on this line (`[[`, `--[==[`): the
-/// text that closes it.
-fn opens_long(line: &str) -> Option<String> {
-    let start = line.find('[')?;
-    let rest = &line[start + 1..];
-    let eq = rest.chars().take_while(|&c| c == '=').count();
-    if !rest[eq..].starts_with('[') {
-        return None;
+/// The `---` lines right above a statement, from its first token's leading
+/// trivia: back to a blank line or any other comment.
+fn doc_block(leading: &[&Token]) -> DocBlock {
+    let mut lines = Vec::new();
+    let mut newlines = 0;
+    for t in leading.iter().rev() {
+        match t.token_type() {
+            TokenType::Whitespace { characters } => {
+                newlines += characters.matches('\n').count();
+                if newlines > 1 {
+                    break;
+                }
+            }
+            TokenType::SingleLineComment { comment } if comment.starts_with('-') => {
+                lines.push(comment[1..].to_string());
+                newlines = 0;
+            }
+            _ => break,
+        }
     }
-    let close = format!("]{}]", "=".repeat(eq));
-    (!rest[eq + 1..].contains(&close)).then_some(close)
+    let mut block = DocBlock::default();
+    for line in lines.iter().rev() {
+        block.line(line);
+    }
+    block.finish();
+    block
 }
 
-fn is_ident(s: &str) -> bool {
-    let mut chars = s.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-/// A value's type from its initial text, when no `---@type` gives it.
-fn infer_type(rhs: &str) -> &'static str {
-    let rhs = rhs.trim();
-    match rhs.chars().next() {
-        Some('{') => "table",
-        Some('"' | '\'') => "string",
-        Some(c) if c.is_ascii_digit() || c == '-' => "number",
-        _ if rhs == "true" || rhs == "false" => "boolean",
-        _ if rhs.starts_with("function") => "function",
-        _ if rhs.starts_with("Class") || rhs.starts_with("ClassUI") || rhs.starts_with("ClassSimple") => "class",
+/// A value's type from its expression, when no `---@type` gives it.
+fn infer_type(e: &Expression) -> &'static str {
+    match e {
+        Expression::TableConstructor(_) => "table",
+        Expression::String(_) | Expression::InterpolatedString(_) => "string",
+        Expression::Number(_) => "number",
+        Expression::UnaryOperator { expression, .. } if matches!(**expression, Expression::Number(_)) => "number",
+        Expression::Symbol(t) if matches!(t.token().to_string().as_str(), "true" | "false") => "boolean",
+        Expression::Function(_) => "function",
+        Expression::FunctionCall(c) if bare(c).starts_with("Class") => "class",
         _ => "any",
     }
 }
 
-/// Reads a module's source (see the module doc).
-pub fn parse(source: &str) -> Module {
-    let lines: Vec<&str> = source.lines().collect();
+/// `a.b.c`: a name a module's value can be reached by (not `t[k]`, `f().x`).
+fn is_path(s: &str) -> bool {
+    !s.is_empty() && s.split('.').all(|part| {
+        let mut chars = part.chars();
+        chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+/// A node's text without its comments and spacing (`M.Field`).
+fn bare(node: &impl Node) -> String {
+    node.tokens().map(|t| t.token().to_string()).collect()
+}
+
+fn line_of(node: &impl Node) -> usize {
+    node.start_position().map_or(0, |p| p.line())
+}
+
+/// Reads a module's source (see the module doc). It is parsed as the game
+/// runs it, after `lua_translation` (which keeps every line where it was),
+/// so SupCom's syntax parses; a value's text is the original's.
+pub fn parse(source: &str) -> Result<Module, String> {
+    let translated = translate(source);
+    if translated.lines().count() != source.lines().count() {
+        return Err("lua_translation moved lines".into());
+    }
+    let result = full_moon::parse_fallible(&translated, LuaVersion::lua53().with_luau());
+    if let Some(e) = result.errors().first() {
+        return Err(e.to_string());
+    }
+    let original: Vec<&str> = source.lines().collect();
     let mut module = Module { doc: header(source), ..Module::default() };
-    let mut doc: Option<DocBlock> = None;
-    let mut long: Option<String> = None;
-    let mut i = 0;
-    while i < lines.len() {
-        let line = lines[i];
-        let at = i + 1;
-        i += 1;
-        if let Some(close) = &long {
-            if line.contains(close.as_str()) {
-                long = None;
+    for stmt in result.ast().nodes().stmts() {
+        match stmt {
+            Stmt::FunctionDeclaration(f) => {
+                let mut block = doc_block(&stmt.surrounding_trivia().0);
+                let name = f.name();
+                let mut full = name.names().iter().map(|t| t.token().to_string()).collect::<Vec<_>>().join(".");
+                if let Some(method) = name.method_name() {
+                    full = format!("{full}:{}", method.token());
+                }
+                let params = f
+                    .body()
+                    .parameters()
+                    .iter()
+                    .map(|p| {
+                        let a = match p {
+                            Parameter::Name(t) => t.token().to_string(),
+                            _ => "...".to_string(),
+                        };
+                        let named = block.params.iter().position(|p| p.name == a).map(|i| block.params.remove(i));
+                        named.unwrap_or(Param { name: a, ty: "any".into(), doc: String::new() })
+                    })
+                    .collect();
+                // What's left names no parameter.
+                let unknown = block.params.iter().map(|p| p.name.clone()).collect();
+                module.functions.push(Function { name: full, doc: block.doc(), params, returns: block.returns, unknown_params: unknown, line: line_of(stmt) });
             }
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("---") {
-            doc.get_or_insert_with(DocBlock::default).line(rest);
-            continue;
-        }
-        let mut block = doc.take().unwrap_or_default();
-        block.finish();
-        long = opens_long(line);
-        // Only statements at the top level: indented lines are inside one.
-        if line.starts_with(char::is_whitespace) || line.starts_with("--") || line.starts_with("local ") {
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("function ") {
-            let Some((name, rest)) = rest.split_once('(') else { continue };
-            let name = name.trim();
-            let args = rest.split_once(')').map_or(rest, |(a, _)| a);
-            let params = args
-                .split(',')
-                .map(str::trim)
-                .filter(|a| !a.is_empty())
-                .map(|a| {
-                    let named = block.params.iter().find(|p| p.name == a);
-                    Param {
-                        name: a.into(),
-                        ty: named.map_or_else(|| "any".into(), |p| p.ty.clone()),
-                        doc: named.map(|p| p.doc.clone()).unwrap_or_default(),
+            Stmt::Assignment(a) => {
+                let block = doc_block(&stmt.surrounding_trivia().0);
+                let vars: Vec<String> = a.variables().iter().map(bare).collect();
+                let exprs: Vec<&Expression> = a.expressions().iter().collect();
+                let (start, end) = (line_of(stmt), stmt.end_position().map_or(0, |p| p.line()));
+                for (i, name) in vars.iter().enumerate() {
+                    if !is_path(name) {
+                        continue;
                     }
-                })
-                .collect();
-            module.functions.push(Function { name: name.into(), doc: block.doc(), params, returns: block.returns, line: at });
-        } else if let Some((name, rhs)) = line.split_once('=') {
-            let name = name.trim();
-            if !is_ident(name) || rhs.starts_with('=') {
-                continue;
+                    // Its text as written, when it's the statement's only value and short.
+                    let value = (vars.len() == 1 && start >= 1 && end >= start && end - start < MAX_VALUE_LINES)
+                        .then(|| original[start - 1..end].join("\n").trim().to_string());
+                    let ty = block.ty.clone().unwrap_or_else(|| exprs.get(i).map_or("any", |e| infer_type(e)).into());
+                    module.fields.push(Field { name: name.clone(), doc: block.doc(), ty, value, line: start });
+                }
             }
-            let rhs = rhs.trim();
-            // A table written over several lines: up to its `}` at the top level.
-            let value = if rhs.ends_with('{') {
-                let end = lines[at..].iter().position(|l| l.starts_with('}'));
-                end.filter(|n| n + 2 <= MAX_VALUE_LINES).map(|n| {
-                    let mut text = vec![line.to_string()];
-                    text.extend(lines[at..=at + n].iter().map(|l| l.to_string()));
-                    text.join("\n")
-                })
-            } else {
-                Some(line.to_string())
-            };
-            let ty = block.ty.clone().unwrap_or_else(|| infer_type(rhs).into());
-            module.fields.push(Field { name: name.into(), doc: block.doc(), ty, value, line: at });
+            _ => {}
         }
     }
-    module
+    Ok(module)
 }
+
 
 fn param_json(p: &Param) -> Value {
     let mut v = json!({ "name": p.name, "type": p.ty });
@@ -325,7 +357,7 @@ pub fn json(vm: &str) -> Vec<Value> {
         .filter(|(v, ..)| *v == Some(vm))
         .map(|(_, path, source)| {
             let file = format!("{SOURCE_DIR}{path}");
-            let m = parse(source);
+            let m = parse(source).unwrap_or_else(|e| panic!("{path}: {e}"));
             let functions: Vec<Value> = m
                 .functions
                 .iter()
@@ -365,7 +397,8 @@ mod tests {
              Plain = 'x'\n\n--- Opens one.\n---@param params table   # what to show\n---  zoom?  distance\n---@param n? number\n---@return Window? popup # the popup\n\
              function Show(params, n)\n    local inner = 1\n    Inner = 2\nend\n\nlocal function private() end\n\
              --[[\nNotThis = 1\n]]\nfunction Thing:Method() end\n",
-        );
+        )
+        .unwrap();
         assert_eq!(m.doc, "The module.\n\n    import('/x.lua')");
         let names: Vec<&str> = m.fields.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["Kinds", "Plain"]);
@@ -380,6 +413,27 @@ mod tests {
         assert_eq!(show.params[0], Param { name: "params".into(), ty: "table".into(), doc: "what to show\nzoom?  distance".into() });
         assert_eq!(show.params[1], Param { name: "n".into(), ty: "number?".into(), doc: String::new() });
         assert_eq!(show.returns, [Param { name: "popup".into(), ty: "Window?".into(), doc: "the popup".into() }]);
+        assert!(show.unknown_params.is_empty());
+    }
+
+    /// What a line reader got wrong: a signature over several lines, `[[`
+    /// in a string, a body at column 0, `M.x = ...`, a `@param` naming no
+    /// parameter, a blank line between the doc and the function, SupCom's
+    /// own syntax (`!=`, `#` comments).
+    #[test]
+    fn reads_what_lines_would_not() {
+        let m = parse(
+            "-- M.\n\nM = {}\nX = '[['\n--- Doc.\n---@param a number\n---@param typo string\nfunction Wrapped(a,\n    b)\nif a != b then\nInside = 1\nend\nend\n\
+             M.Field = 2 # a SupCom comment\n--- Not Late's.\n\nfunction Late() end\n",
+        )
+        .unwrap();
+        let fields: Vec<(&str, usize)> = m.fields.iter().map(|f| (f.name.as_str(), f.line)).collect();
+        assert_eq!(fields, [("M", 3), ("X", 4), ("M.Field", 14)]);
+        let w = &m.functions[0];
+        assert_eq!((w.name.as_str(), w.line), ("Wrapped", 8));
+        assert_eq!(w.params.iter().map(|p| (p.name.as_str(), p.ty.as_str())).collect::<Vec<_>>(), [("a", "number"), ("b", "any")]);
+        assert_eq!(w.unknown_params, ["typo"]);
+        assert_eq!((m.functions[1].name.as_str(), m.functions[1].doc.as_str()), ("Late", ""));
     }
 
     /// Every engine module belongs to a VM, no two of a VM share a name (the
@@ -391,12 +445,20 @@ mod tests {
         for (vm, path, source) in engine_modules() {
             let vm = vm.unwrap_or_else(|| panic!("{path}: neither /lua/sim/ nor /lua/ui/"));
             assert!(names.insert((vm, module_stem(path))), "two {vm} modules named {}", module_stem(path));
-            let m = parse(source);
+            let m = parse(source).unwrap_or_else(|e| panic!("{path}: {e}"));
             assert!(!m.doc.is_empty(), "{path}: no header comment");
+            for f in &m.functions {
+                let named = f.params.iter().filter(|p| p.ty != "any" || !p.doc.is_empty()).count();
+                if !f.unknown_params.is_empty() {
+                    undocumented.push(format!("{path} {}: @param {} names no parameter", f.name, f.unknown_params.join(", ")));
+                } else if named > 0 && named < f.params.len() {
+                    undocumented.push(format!("{path} {}: some parameters have a @param, not all", f.name));
+                }
+            }
             let docs = m.functions.iter().map(|f| (&f.name, &f.doc)).chain(m.fields.iter().map(|f| (&f.name, &f.doc)));
             undocumented.extend(docs.filter(|(_, d)| d.is_empty()).map(|(n, _)| format!("{path} {n}")));
         }
-        assert!(undocumented.is_empty(), "no `---` doc:\n{}", undocumented.join("\n"));
+        assert!(undocumented.is_empty(), "no `---` doc, or a @param that doesn't match:\n{}", undocumented.join("\n"));
     }
 
     #[test]
