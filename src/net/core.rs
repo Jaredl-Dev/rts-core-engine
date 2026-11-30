@@ -1216,7 +1216,11 @@ mod tests {
         b.set_local_mods(vec![("rich".into(), 9), ("chess".into(), 2)]);
         wait_until("a to join", || host.peers().len() == 1);
         b.join(&addr);
-        wait_until("everyone's mods", || host.mod_problems(&[]).is_empty() && host.peers().len() == 2);
+        // Until a player's mod list arrives, asking about any mod names them
+        // ("hasn't said which mods they have yet"); with none asked about there's
+        // nothing to compare, so wait on a mod everyone was given.
+        let heard_from_all = || host.peers().len() == 2 && !host.mod_problems(&["rich".into()]).iter().any(|p| p.contains("hasn't said"));
+        wait_until("everyone's mods", heard_from_all);
         assert_eq!(host.mod_problems(&["rich".into(), "chess".into()]), ["Ann doesn't have the mod chess.", "Bob has a different version of the mod rich."]);
         assert_eq!(host.mod_problems(&["chess".into()]), ["Ann doesn't have the mod chess."]);
         assert!(host.mod_problems(&[]).is_empty(), "no mods: nothing to compare");
