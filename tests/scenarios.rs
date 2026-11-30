@@ -1406,6 +1406,11 @@ fn build_restriction_check() {
 /// A structure destroyed while being built stops its builders with
 /// `OnStopBuild`, which takes their build beams down.
 #[test]
+fn weapon_retarget_silent() {
+    scenario("weapon_retarget_silent", 200);
+}
+
+#[test]
 fn build_target_destroyed() {
     scenario("build_target_destroyed", 600);
 }
