@@ -390,6 +390,11 @@ pub struct Cli {
     #[arg(long, value_name = "FILE", requires = "bench")]
     pub bench_out: Option<PathBuf>,
 
+    /// With --bench: also draw each tick's ms and the entity count as a
+    /// self-contained HTML page (`all`: every case on one page).
+    #[arg(long, value_name = "FILE", requires = "bench")]
+    pub bench_graph: Option<PathBuf>,
+
     /// Reload game files edited on disk while the game runs (the game's
     /// `/EnableDiskWatch`): scripts (the next `import` runs them again),
     /// blueprints (FAF's `ReloadBlueprint`), models and textures. The

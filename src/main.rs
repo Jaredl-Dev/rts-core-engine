@@ -147,7 +147,7 @@ fn main() -> std::process::ExitCode {
     }
     // `--bench`: a stress test's fixed session (`all`: one process per case).
     let bench = match cli.bench {
-        Some(bench::BenchCase::All) => return bench::run_all(cli.bench_out.as_deref()),
+        Some(bench::BenchCase::All) => return bench::run_all(cli.bench_out.as_deref(), cli.bench_graph.as_deref()),
         Some(case) => match bench::apply(&mut cli, case) {
             Ok((warmup, ticks)) => Some((case, warmup, ticks)),
             Err(e) => {
@@ -321,6 +321,7 @@ fn main() -> std::process::ExitCode {
     let vault = if cli.audit_test.is_some() { Some(std::path::PathBuf::from(audit::VAULT)) } else { cli.vault.clone() };
     let (record, replay) = (cli.record.clone(), cli.replay.clone());
     let bench_out = cli.bench_out.clone();
+    let bench_graph = cli.bench_graph.clone();
     let (keyframes_out, keyframe_every) = (cli.keyframes_out.clone(), cli.keyframe_every);
     if cli.background {
         lower_priority();
@@ -367,7 +368,7 @@ fn main() -> std::process::ExitCode {
             };
             engine.profile_stages();
             if let Some((case, warmup, ticks)) = bench {
-                engine.set_bench(engine::bench::Recorder::new(bench::name(case), warmup, ticks, process_start, bench_out.clone()));
+                engine.set_bench(engine::bench::Recorder::new(bench::name(case), warmup, ticks, process_start, bench_out.clone(), bench_graph.clone()));
             }
             if let Some(config) = watchdog
                 && let Err(e) = engine.start_watchdog(config) {

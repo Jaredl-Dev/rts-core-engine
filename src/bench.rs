@@ -141,8 +141,9 @@ pub fn name(case: BenchCase) -> &'static str {
 
 /// `--bench all`: every case in a process of its own (a fresh engine and
 /// heap each), with the rest of the command line; then one table, and
-/// `--bench-out` gets every case's summary as one JSON array.
-pub fn run_all(out: Option<&Path>) -> std::process::ExitCode {
+/// `--bench-out` gets every case's summary as one JSON array and
+/// `--bench-graph` every case's graphs on one page.
+pub fn run_all(out: Option<&Path>, graph: Option<&Path>) -> std::process::ExitCode {
     let Ok(exe) = std::env::current_exe() else {
         eprintln!("--bench all: can't find this program to run the cases");
         return std::process::ExitCode::FAILURE;
@@ -194,24 +195,29 @@ pub fn run_all(out: Option<&Path>) -> std::process::ExitCode {
             failed = true;
         }
     }
+    if let Some(path) = graph
+        && let Err(e) = rts_core_engine::engine::bench::write_graph(path, &reports) {
+        eprintln!("--bench-graph {}: {e}", path.display());
+        failed = true;
+    }
     if failed { std::process::ExitCode::FAILURE } else { std::process::ExitCode::SUCCESS }
 }
 
-/// The command line without `--bench`, `--bench-out` and `--log` and their
-/// values (each case is given its own), and the `--log` given.
+/// The command line without `--bench`, `--bench-out`, `--bench-graph` and
+/// `--log` and their values (each case is given its own), and the `--log` given.
 fn passed_on(args: impl Iterator<Item = std::ffi::OsString>) -> (Vec<std::ffi::OsString>, Option<std::ffi::OsString>) {
     let mut out = Vec::new();
     let mut log = None;
     let mut it = args.peekable();
     while let Some(a) = it.next() {
         let s = a.to_string_lossy();
-        if s == "--bench" || s == "--bench-out" {
+        if s == "--bench" || s == "--bench-out" || s == "--bench-graph" {
             it.next();
         } else if s == "--log" {
             log = it.next();
         } else if let Some(v) = s.strip_prefix("--log=") {
             log = Some(v.into());
-        } else if !(s.starts_with("--bench=") || s.starts_with("--bench-out=")) {
+        } else if !(s.starts_with("--bench=") || s.starts_with("--bench-out=") || s.starts_with("--bench-graph=")) {
             out.push(a);
         }
     }
@@ -224,7 +230,7 @@ mod tests {
 
     #[test]
     fn all_passes_on_everything_but_its_own_flags() {
-        let args = ["--bench", "all", "--ticks", "50", "--bench-out=x.json", "--log", "b.log", "--fa", "init.lua"].map(std::ffi::OsString::from);
+        let args = ["--bench", "all", "--ticks", "50", "--bench-out=x.json", "--bench-graph", "g.html", "--log", "b.log", "--fa", "init.lua"].map(std::ffi::OsString::from);
         let (rest, log) = passed_on(args.into_iter());
         let rest: Vec<String> = rest.iter().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(rest, ["--ticks", "50", "--fa", "init.lua"]);
