@@ -189,6 +189,10 @@ The workflow is `.github/workflows/release.yml`.
   The zip also holds the API browser (`index.html`, `api.json`), and a build of `main` publishes
   it to GitHub Pages (the `api-docs` job). Pages must be turned on with "GitHub Actions" as its
   source, and the `github-pages` environment must allow `main` to deploy.
+- **A pull request into `main`** must raise the version (`.github/workflows/version-bump.yml`): the
+  `Cargo.toml` version on the branch has to be higher than `main`'s, with `Cargo.lock` agreeing
+  (`cargo update -p rts-core-engine` after editing it). Make the `version bump` check required for
+  `main` in the repository's branch protection to block merges without one.
 - **A `v*` tag** builds the same and then creates a GitHub release for that tag holding the Linux
   and Windows archives and the Lua API zip (add the macOS zip by hand, above), with notes generated from the merged PRs. To cut one, from an up-to-date `main`:
   `git tag v0.1.0 && git push origin v0.1.0`.

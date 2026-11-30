@@ -1,0 +1,50 @@
+# A pull request into `main` must raise the version: the `Cargo.toml` version
+# on the branch has to be higher than `main`'s, and `Cargo.lock` has to agree.
+# Make it a required check for `main` (branch protection) to block merges
+# without a bump. See docs/guides/packaging.md "Builds in CI and releases".
+name: Version bump
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  version-bump:
+    name: version bump
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: The version is higher than main's
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          # The package's own version: the first `version =` line of Cargo.toml.
+          version_of() { sed -n 's/^version = "\(.*\)"/\1/p' | head -1; }
+          head=$(version_of < Cargo.toml)
+          base=$(git show "origin/$BASE_REF:Cargo.toml" | version_of)
+          echo "main: $base, this branch: $head"
+          if [ -z "$head" ] || [ -z "$base" ]; then
+            echo "::error file=Cargo.toml::couldn't read the version (main: '$base', branch: '$head')"
+            exit 1
+          fi
+          # Higher by version order (1.10.0 > 1.9.0), not merely different.
+          highest=$(printf '%s\n%s\n' "$base" "$head" | sort -V | tail -1)
+          if [ "$head" = "$base" ] || [ "$highest" != "$head" ]; then
+            echo "::error file=Cargo.toml::bump the version above main's $base before merging into main (this branch has $head)"
+            exit 1
+          fi
+          # Cargo.lock's entry for the package must match (a bump made by hand
+          # without `cargo update -p rts-core-engine` leaves it behind).
+          locked=$(awk '/^name = "rts-core-engine"$/ { getline; sub(/^version = "/, ""); sub(/"$/, ""); print; exit }' Cargo.lock)
+          if [ "$locked" != "$head" ]; then
+            echo "::error file=Cargo.lock::Cargo.lock has rts-core-engine $locked, Cargo.toml $head: run \`cargo update -p rts-core-engine\`"
+            exit 1
+          fi
+          echo "ok: $base -> $head"
