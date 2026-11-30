@@ -25,7 +25,6 @@ pub const SIM: &[&str] = &[
     "CreateUnit2",
     "EntityCategoryCountAroundPosition",
     "GenerateRandomOrientation",
-    "GetEntitiesInRect",
     "LUnitMove",
     "LUnitMoveNear",
     "PlayLoop",

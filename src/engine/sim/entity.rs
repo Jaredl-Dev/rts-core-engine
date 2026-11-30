@@ -112,13 +112,25 @@ fn cell_bounds(min_x: Fx, min_z: Fx, max_x: Fx, max_z: Fx) -> (Fx, Fx, Fx, Fx) {
 /// over z 332..340, a wall at 880 in 876..884 (dev/probes probe_re2_build
 /// RECT).
 fn touches_cells(e: &Entity, min_x: Fx, min_z: Fx, max_x: Fx, max_z: Fx) -> bool {
+    touches_cells_with(e, min_x, min_z, max_x, max_z, false)
+}
+
+/// [`touches_cells`] with a prop's box: its top edges (max x, max z) are
+/// open, so a 3-wide rock at x 18.5 (17..20) isn't in the cell past x 20,
+/// while one at 18.6 is (dev/probes probe_entsinrect `edge`).
+fn prop_touches_cells(e: &Entity, min_x: Fx, min_z: Fx, max_x: Fx, max_z: Fx) -> bool {
+    touches_cells_with(e, min_x, min_z, max_x, max_z, true)
+}
+
+fn touches_cells_with(e: &Entity, min_x: Fx, min_z: Fx, max_x: Fx, max_z: Fx, open_top: bool) -> bool {
     let p = e.position;
     let (cx, cz, hx, hz) = match e.collision_shape() {
         CollisionShape::Box { center, half } => (p.x + center.x, p.z + center.z, half.x, half.z),
         CollisionShape::Sphere { center, radius } => (p.x + center.x, p.z + center.z, radius, radius),
         CollisionShape::None => (p.x, p.z, Fx::ZERO, Fx::ZERO),
     };
-    let overlaps = |lo: Fx, hi: Fx, qlo: Fx, qhi: Fx| query_cell(lo) <= query_cell(qhi) && query_cell(qlo) <= query_cell(hi);
+    let top = |hi: Fx, lo: Fx| if open_top && hi > lo { query_cell(hi - Fx::from_bits(1)) } else { query_cell(hi) };
+    let overlaps = |lo: Fx, hi: Fx, qlo: Fx, qhi: Fx| query_cell(lo) <= query_cell(qhi) && query_cell(qlo) <= top(hi, lo);
     overlaps(cx - hx, cx + hx, min_x, max_x) && overlaps(cz - hz, cz + hz, min_z, max_z)
 }
 
@@ -992,15 +1004,30 @@ impl EntityWorld {
         ids
     }
 
-    /// Live props listed by moho's rect query ([`EntityWorld::units_in_cells`]).
+    /// Live props listed by moho's rect query ([`EntityWorld::units_in_cells`],
+    /// a prop's top edges open: [`prop_touches_cells`]).
     pub fn props_in_cells(&self, min_x: Fx, min_z: Fx, max_x: Fx, max_z: Fx) -> Vec<EntityId> {
         let mut ids = Vec::new();
         let (x0, z0, x1, z1) = cell_bounds(min_x, min_z, max_x, max_z);
         self.prop_grid.candidates(x0 - CELL_QUERY_MARGIN, z0 - CELL_QUERY_MARGIN, x1 + CELL_QUERY_MARGIN, z1 + CELL_QUERY_MARGIN, &mut ids);
-        ids.retain(|&id| self.get(id).is_some_and(|e| !e.destroyed && touches_cells(e, min_x, min_z, max_x, max_z)));
+        ids.retain(|&id| self.get(id).is_some_and(|e| !e.destroyed && prop_touches_cells(e, min_x, min_z, max_x, max_z)));
         ids.sort_unstable();
         ids.dedup();
         ids
+    }
+
+    /// What moho's rect query lists with all its kinds (`GetEntitiesInRect`,
+    /// mask 0xf00; [`EntityWorld::units_in_cells`] is 0x100): the units, then
+    /// the props, each newest first; projectiles never (the real game,
+    /// dev/probes probe_entsinrect: `t3 t2 t1 r3 r2 r1`, no shells or
+    /// debris).
+    pub fn entities_in_cells(&self, min_x: Fx, min_z: Fx, max_x: Fx, max_z: Fx) -> Vec<EntityId> {
+        let mut units = self.units_in_cells(min_x, min_z, max_x, max_z);
+        units.reverse();
+        let mut props = self.props_in_cells(min_x, min_z, max_x, max_z);
+        props.reverse();
+        units.extend(props);
+        units
     }
 
     /// Live units inside the XZ rectangle (inclusive), in id order.
@@ -1518,6 +1545,40 @@ mod tests {
         assert!(!hits(331.5) && hits(332.0) && hits(339.5) && !hits(340.0));
         let hx = |x: f64| !w.units_in_cells(Fx::from_num(x), Fx::from_num(336), Fx::from_num(x + 0.1), Fx::from_num(337)).is_empty();
         assert!(!hx(799.5) && hx(800.0) && hx(803.5) && !hx(804.0));
+    }
+
+    /// `GetEntitiesInRect` (dev/probes probe_entsinrect): units then props,
+    /// each newest first; no projectiles; not the far, not the destroyed.
+    #[test]
+    fn entity_rect_query_lists_units_then_props_newest_first() {
+        let mut w = EntityWorld::default();
+        let at = |w: &mut EntityWorld, kind, x: f64| w.spawn(kind, BlueprintKind::Unit, String::new(), None, FxVec3::from_f64(x, 0.0, 10.5), FxQuat::IDENTITY);
+        let t1 = at(&mut w, EntityKind::Unit, 10.5);
+        let r1 = at(&mut w, EntityKind::Prop, 11.0);
+        let _shot = at(&mut w, EntityKind::Projectile, 9.5);
+        let t2 = at(&mut w, EntityKind::Unit, 10.0);
+        let r2 = at(&mut w, EntityKind::Prop, 9.2);
+        let _far = at(&mut w, EntityKind::Unit, 40.5);
+        let gone = at(&mut w, EntityKind::Unit, 10.2);
+        w.destroy(gone);
+        w.finish_destroys();
+        let q = w.entities_in_cells(Fx::from_num(9), Fx::from_num(10), Fx::from_num(11), Fx::from_num(11));
+        assert_eq!(q, vec![t2, t1, r2, r1]);
+    }
+
+    /// A prop's top edges are open; its bottom edges and a unit's aren't
+    /// (dev/probes probe_entsinrect `edge`).
+    #[test]
+    fn a_prop_edge_on_a_cell_line_stays_out_of_the_next_cell() {
+        let mut w = EntityWorld::default();
+        let rock = |w: &mut EntityWorld, x: f64| {
+            let id = w.spawn(EntityKind::Prop, BlueprintKind::Prop, String::new(), None, FxVec3::from_f64(x, 0.0, 10.0), FxQuat::IDENTITY);
+            w.get_mut(id).unwrap().cold.base_collision = CollisionShape::Box { center: FxVec3::default(), half: FxVec3::from_f64(1.5, 0.25, 0.5) };
+            id
+        };
+        let (short, on, past) = (rock(&mut w, 18.4), rock(&mut w, 18.5), rock(&mut w, 18.6));
+        let next = w.props_in_cells(Fx::from_num(20.2), Fx::from_num(9.9), Fx::from_num(20.3), Fx::from_num(10.1));
+        assert!(!next.contains(&short) && !next.contains(&on) && next.contains(&past), "{next:?}");
     }
 
     #[test]

@@ -565,6 +565,29 @@ pub fn spawn_prop(lua: &Lua, bp_path: &str, position: FxVec3, orientation: FxQua
     Ok(Obj::new(obj))
 }
 
+/// The XZ rectangle of a rect query (`GetUnitsInRect` and friends): a
+/// `Rectangle` (`x0 y0 x1 y1`, y being Z) or four numbers, as (min x, min z,
+/// max x, max z).
+fn rect_args(args: &LuaMultiValue, name: &str) -> LuaResult<(Fx, Fx, Fx, Fx)> {
+    let num = |v: Option<&LuaValue>| -> LuaResult<Fx> {
+        match v {
+            Some(LuaValue::Integer(i)) => Ok(Fx::saturating_from_num(*i)),
+            Some(LuaValue::Number(n)) => Ok(crate::engine::sim::math::from_lua(*n)),
+            _ => Err(LuaError::runtime(format!("{name}: expected a Rectangle or four numbers"))),
+        }
+    };
+    let (x0, z0, x1, z1) = match args.front() {
+        Some(LuaValue::Table(r)) => (
+            num(Some(&r.get::<LuaValue>("x0")?))?,
+            num(Some(&r.get::<LuaValue>("y0")?))?,
+            num(Some(&r.get::<LuaValue>("x1")?))?,
+            num(Some(&r.get::<LuaValue>("y1")?))?,
+        ),
+        _ => (num(args.front())?, num(args.get(1))?, num(args.get(2))?, num(args.get(3))?),
+    };
+    Ok((x0.min(x1), z0.min(z1), x0.max(x1), z0.max(z1)))
+}
+
 pub fn register(lua: &Lua) -> LuaResult<()> {
     lua.set_app_data(EntityWorld::default());
     let positions = lua.create_table()?;
@@ -580,28 +603,29 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         /// coarse, as the real game's), in entity id order; nil when there
         /// are none.
         GetUnitsInRect = |lua, args: LuaMultiValue| {
-            let num = |v: Option<&LuaValue>| -> LuaResult<Fx> {
-                match v {
-                    Some(LuaValue::Integer(i)) => Ok(Fx::saturating_from_num(*i)),
-                    Some(LuaValue::Number(n)) => Ok(crate::engine::sim::math::from_lua(*n)),
-                    _ => Err(LuaError::runtime("GetUnitsInRect: expected a Rectangle or four numbers")),
-                }
-            };
-            let (x0, z0, x1, z1) = match args.front() {
-                Some(LuaValue::Table(r)) => (
-                    num(Some(&r.get::<LuaValue>("x0")?))?,
-                    num(Some(&r.get::<LuaValue>("y0")?))?,
-                    num(Some(&r.get::<LuaValue>("x1")?))?,
-                    num(Some(&r.get::<LuaValue>("y1")?))?,
-                ),
-                _ => (num(args.front())?, num(args.get(1))?, num(args.get(2))?, num(args.get(3))?),
-            };
-            let (minx, maxx, minz, maxz) = (x0.min(x1), x0.max(x1), z0.min(z1), z0.max(z1));
+            let (minx, minz, maxx, maxz) = rect_args(&args, "GetUnitsInRect")?;
             let ids = world(lua).units_in_cells(minx, minz, maxx, maxz);
             if ids.is_empty() {
                 return Ok(None);
             }
             Ok(Some(objects_table::<moho::Unit>(lua, &ids)?))
+        })?;
+    lua_fn!(lua, global,
+        /// `GetEntitiesInRect(rect)` or `(x0, z0, x1, z1)`: the units, then the
+        /// props, each newest first, in the 4x4 cells the XZ rectangle
+        /// overlaps, coarse as `GetUnitsInRect` (MohoEngine.dll 0x10327f50:
+        /// the same query with mask 0xf00 where `GetUnitsInRect` has 0x100);
+        /// nil when there are none. Never projectiles (dev/probes
+        /// probe_entsinrect). Shields and script entities aren't listed:
+        /// unconfirmed (the real game crashed on the probe's shield). LOUD's
+        /// tracking projectiles retarget with it.
+        GetEntitiesInRect = |lua, args: LuaMultiValue| {
+            let (minx, minz, maxx, maxz) = rect_args(&args, "GetEntitiesInRect")?;
+            let ids = world(lua).entities_in_cells(minx, minz, maxx, maxz);
+            if ids.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(objects_table::<moho::Entity>(lua, &ids)?))
         })?;
     // Type predicates on script objects: false for non-entities and for
     // entities whose engine record is gone.
@@ -642,23 +666,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         /// AI leans on it: a point rect at an extractor site finds the rocks
         /// in the way (`aiutilities.lua` `EngineerTryReclaimCaptureArea`).
         GetReclaimablesInRect = |lua, args: LuaMultiValue| {
-            let num = |v: Option<&LuaValue>| -> LuaResult<Fx> {
-                match v {
-                    Some(LuaValue::Integer(i)) => Ok(Fx::saturating_from_num(*i)),
-                    Some(LuaValue::Number(n)) => Ok(crate::engine::sim::math::from_lua(*n)),
-                    _ => Err(LuaError::runtime("GetReclaimablesInRect: expected a Rectangle or four numbers")),
-                }
-            };
-            let (x0, z0, x1, z1) = match args.front() {
-                Some(LuaValue::Table(r)) => (
-                    num(Some(&r.get::<LuaValue>("x0")?))?,
-                    num(Some(&r.get::<LuaValue>("y0")?))?,
-                    num(Some(&r.get::<LuaValue>("x1")?))?,
-                    num(Some(&r.get::<LuaValue>("y1")?))?,
-                ),
-                _ => (num(args.front())?, num(args.get(1))?, num(args.get(2))?, num(args.get(3))?),
-            };
-            let (minx, maxx, minz, maxz) = (x0.min(x1), x0.max(x1), z0.min(z1), z0.max(z1));
+            let (minx, minz, maxx, maxz) = rect_args(&args, "GetReclaimablesInRect")?;
             let mut ids = {
                 let w = world(lua);
                 let mut ids = w.props_in_cells(minx, minz, maxx, maxz);
