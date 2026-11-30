@@ -43,6 +43,13 @@ pub(crate) fn live_members(lua: &Lua, this: &LuaTable, squad: impl Fn(&str) -> b
     Ok(members.into_iter().filter(|u| world.get(*u).is_some_and(|e| !e.destroyed)).collect())
 }
 
+/// Whether platoon `this`'s squad `squad` has ever held a unit (an emptied
+/// one answers `{}` / the origin rather than nil: dev/probes probe_squadempty).
+fn squad_used(lua: &Lua, this: &LuaTable, squad: &str) -> LuaResult<bool> {
+    let id = live_id(lua, this)?;
+    Ok(platoons(lua).get(id).is_some_and(|p| p.used_squads.contains(&squad.to_ascii_lowercase())))
+}
+
 /// Like [`live_members`], without units that are dead but not yet
 /// destroyed (a bomber killed mid-air, still falling): the real game's
 /// `CalculatePlatoonThreat`, `PlatoonCategoryCount` and `CanAttackTarget`
@@ -296,14 +303,16 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             Ok(())
         })?;
     lua_method!(lua, moho::Platoon,
-        /// The live members of the named squad (case-insensitive), in insertion order; nil for an
-        /// empty squad, as in the real game (dev/probes probe_ai_platoon), which FAF's
-        /// `if squadUnits then` guards rely on.
+        /// The live members of the named squad (case-insensitive), in insertion order. Empty:
+        /// nil for a squad that never held a unit (dev/probes probe_ai_platoon; FAF's
+        /// `if squadUnits then` guards rely on it), an empty table for one that did and was
+        /// emptied by moves or deaths (probe_squadempty; LOUD's air AI counts it with
+        /// `table.getn` while every plane is out chasing a target).
         GetSquadUnits = |lua, (this, squad): (Obj<moho::Platoon>, String)| {
             let squad = squad_name(&squad)?;
             let ids = live_members(lua, &this, |s| s.eq_ignore_ascii_case(squad))?;
             if ids.is_empty() {
-                return Ok(None);
+                return if squad_used(lua, &this, squad)? { lua.create_table().map(|t| Some(crate::lua_api::shapes::List::new(t))) } else { Ok(None) };
             }
             crate::engine::api::entity::objects_table::<moho::Unit>(lua, &ids).map(Some)
         })?;
@@ -394,7 +403,9 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             let squad = squad_name(&squad)?;
             let members = live_members(lua, &this, |s| s.eq_ignore_ascii_case(squad))?;
             if members.is_empty() {
-                return Ok(None);
+                // A squad emptied after holding units: the origin
+                // (probe_squadempty); one never used: nil.
+                return if squad_used(lua, &this, squad)? { crate::engine::api::entity::vector(lua, FxVec3::default()).map(Some) } else { Ok(None) };
             }
             let sum = {
                 let w = crate::engine::api::entity::world(lua);
