@@ -8,6 +8,9 @@
 //! one number. The final checksum says whether two runs played the same
 //! game: timings only compare between runs with the same checksum.
 //!
+//! `--bench-graph` draws the per-tick values (ms and the entity count) as
+//! a self-contained HTML page (`write_graph`, `bench_graph.html`).
+//!
 //! Wall time only, for the report: nothing here reaches sim state. Only a
 //! `--bench` run has a recorder, so other runs pay nothing.
 
@@ -37,7 +40,10 @@ pub struct Recorder {
     /// Stage totals when the warmup ended.
     stage_base: Option<[Duration; Phase::COUNT]>,
     entities_peak: usize,
+    /// The entity count after every tick, warmup first.
+    entities: Vec<u32>,
     out: Option<PathBuf>,
+    graph: Option<PathBuf>,
     progress: bool,
 }
 
@@ -64,6 +70,8 @@ pub struct Report {
     pub machine: Machine,
     /// Every tick's ms, warmup first (JSON only: for plotting a run).
     pub tick_ms: Vec<f32>,
+    /// The entity count after every tick, warmup first (as `tick_ms`).
+    pub entities: Vec<u32>,
 }
 
 #[derive(Serialize)]
@@ -91,8 +99,8 @@ impl Machine {
 
 impl Recorder {
     /// `case` names the run in the report; `warmup` ticks then `ticks`
-    /// measured ones; `out` is `--bench-out`'s file.
-    pub fn new(case: &str, warmup: u64, ticks: u64, process_start: Instant, out: Option<PathBuf>) -> Self {
+    /// measured ones; `out` is `--bench-out`'s file, `graph` `--bench-graph`'s.
+    pub fn new(case: &str, warmup: u64, ticks: u64, process_start: Instant, out: Option<PathBuf>, graph: Option<PathBuf>) -> Self {
         Self {
             case: case.to_string(),
             warmup,
@@ -104,7 +112,9 @@ impl Recorder {
             first_measured_tick: warmup + 1,
             stage_base: None,
             entities_peak: 0,
+            entities: Vec::with_capacity((warmup + ticks) as usize),
             out,
+            graph,
             progress: std::io::stderr().is_terminal(),
         }
     }
@@ -128,6 +138,7 @@ impl Recorder {
         }
         let entities = lua.app_data_ref::<EntityWorld>().map_or(0, |w| w.len());
         self.entities_peak = self.entities_peak.max(entities);
+        self.entities.push(u32::try_from(entities).unwrap_or(u32::MAX));
         if self.progress && tick % 20 == 0 {
             let (phase, done, of) = if tick <= self.warmup { ("warmup", tick, self.warmup) } else { ("measuring", tick - self.warmup, self.ticks) };
             eprint!("\r  {} {phase} {done}/{of}  {:.1} ms/tick  {entities} entities   ", self.case, ms(took));
@@ -177,6 +188,7 @@ impl Recorder {
             entities_peak: self.entities_peak,
             machine: Machine::this(),
             tick_ms: self.warmup_samples.iter().chain(&self.samples).map(|d| ms(*d) as f32).collect(),
+            entities: self.entities,
         };
         println!("{}", report.text());
         if let Some(path) = &self.out {
@@ -188,8 +200,27 @@ impl Recorder {
                 Err(e) => tracing::error!("--bench-out: {e}"),
             }
         }
+        if let Some(path) = &self.graph {
+            match serde_json::to_value(&report).map_err(std::io::Error::from).and_then(|v| write_graph(path, &[v])) {
+                Ok(()) => tracing::info!(path = %path.display(), "bench: wrote the graph"),
+                Err(e) => tracing::error!("--bench-graph {}: {e}", path.display()),
+            }
+        }
         report
     }
+}
+
+/// Writes `reports` (`Report`s as JSON: one case, or `--bench all`'s every
+/// case) as one HTML page graphing each case's ms per tick and entity
+/// count. The page is self-contained: the data is inside it.
+pub fn write_graph(path: &std::path::Path, reports: &[serde_json::Value]) -> std::io::Result<()> {
+    std::fs::write(path, graph_html(reports)?)
+}
+
+fn graph_html(reports: &[serde_json::Value]) -> std::io::Result<String> {
+    // Inside a <script> element: `</` must not end it.
+    let data = serde_json::to_string(reports)?.replace("</", "<\\/");
+    Ok(include_str!("bench_graph.html").replace("/*DATA*/[]", &data))
 }
 
 impl Report {
@@ -217,4 +248,20 @@ impl Report {
 
 fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_graph_carries_the_data_inside_its_script() {
+        let report = serde_json::json!({ "case": "air</script>", "tick_ms": [1.5, 2.0], "entities": [10, 12] });
+        let html = graph_html(&[report]).unwrap();
+        assert!(!html.contains("/*DATA*/"));
+        assert!(html.contains(r#""tick_ms":[1.5,2.0]"#));
+        assert!(html.contains(r#""entities":[10,12]"#));
+        // Only the page's own closing tag.
+        assert_eq!(html.matches("</script>").count(), include_str!("bench_graph.html").matches("</script>").count());
+    }
 }

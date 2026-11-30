@@ -39,6 +39,7 @@ cargo run --release -- --bench land                 # one case
 cargo run --release -- --bench all                  # air, land, air-duel, ai in turn, then a table
 cargo run --release -- --bench air --ticks 200      # fewer measured ticks
 cargo run --release -- --bench land --bench-out a.json   # the summary as JSON too
+cargo run --release -- --bench all --bench-graph b.html  # graphs of every case on one page
 ```
 
 | Case | What |
@@ -62,7 +63,8 @@ bench ai: 36000 ticks after 0 warmup, 17348 entities at most
 - **Worst ticks** are usually the sim's full Lua collection, every 100 ticks (`sim::gc::EVERY`).
 - **Stages**: each tick stage's mean ms over the measured ticks (`watchdog::StageTimes`), slowest first.
 - The console shows only errors and a progress line; the log file (`--log`) has everything, including the usual `stage ms` lines.
-- `--bench-out` adds every tick's ms (`tick_ms`) for plotting; `--bench all --bench-out` writes an array of every case's summary.
+- `--bench-out` adds every tick's ms (`tick_ms`) and entity count (`entities`), warmup first; `--bench all --bench-out` writes an array of every case's summary.
+- `--bench-graph FILE.html` draws them: a self-contained page per run (`--bench all`: every case on one page) with the summary, ms per tick (warmup shaded, the p95 line) and the entity count on the same tick axis, a hover readout, and each stage's share. Long runs are drawn in buckets of whole GC periods (100 ticks for the AI game): each bucket's mean as the line, its fastest to slowest tick as the band. The page is `src/engine/bench_graph.html`.
 - The stress tests are found in a download's `stress-tests/` folder or the repo's `dev/scenes/stress` (with `dev/vault`), in the working folder or beside the program. The cases' lengths are in `src/bench.rs`; the engine side is `src/engine/bench.rs`.
 
 Compare builds as with criterion: the same case on the same quiet machine, before and after, ideally alternating.

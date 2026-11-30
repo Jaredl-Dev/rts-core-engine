@@ -46,6 +46,9 @@ The tests are air, land, air-duel and ai (an hour-long 4v4 of the built-in
 AI, a few minutes to run); --bench all runs each in turn and prints a table. --ticks 100 makes a run shorter. Compare numbers only between
 runs whose checksum line matches: those played the same battle.
 
+Add --bench-graph bench.html for a page of graphs (open it in a browser):
+the time each tick took and the number of units, over the whole run.
+
 
 Changing them
 -------------

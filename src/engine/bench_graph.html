@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Benchmark</title>
+<!-- `--bench-graph`'s page (src/engine/bench.rs, write_graph): each case's
+     ms per tick and entity count. The reports are the JSON in #data. -->
+<style>
+.viz-root {
+  color-scheme: light;
+  --surface-0: #f6f6f4;
+  --surface-1: #ffffff;
+  --text-primary: #191919;
+  --text-secondary: #666666;
+  --grid: #e6e6e6;
+  --axis: #b5b5b5;
+  --series-1: #257de0;
+  --band: rgba(37, 125, 224, 0.18);
+  --ref: #191919;
+  --warmup: rgba(0, 0, 0, 0.045);
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --surface-0: #111111;
+    --surface-1: #191919;
+    --text-primary: #efefef;
+    --text-secondary: #9c9c9c;
+    --grid: #2c2c2c;
+    --axis: #4a4a4a;
+    --series-1: #338ced;
+    --band: rgba(51, 140, 237, 0.26);
+    --ref: #efefef;
+    --warmup: rgba(255, 255, 255, 0.05);
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.viz-root {
+  min-height: 100vh; padding: 24px; background: var(--surface-0); color: var(--text-primary);
+  font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+h1 { font-size: 20px; margin: 0 0 16px; }
+section { background: var(--surface-1); border-radius: 8px; padding: 16px 20px 12px; margin: 0 0 20px; max-width: 1100px; }
+h2 { font-size: 16px; margin: 0; }
+.meta { color: var(--text-secondary); font-size: 12px; margin: 2px 0 12px; }
+.stats { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 0 0 12px; }
+.stat .v { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.stat .k { color: var(--text-secondary); font-size: 12px; }
+.chart-title { display: flex; gap: 18px; align-items: center; font-size: 13px; font-weight: 600; margin: 8px 0 2px; }
+.legend { display: flex; gap: 14px; font-weight: 400; color: var(--text-secondary); font-size: 12px; }
+.legend span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.plot { position: relative; }
+.plot > svg { display: block; width: 100%; height: auto; overflow: visible; }
+.legend svg, .tip svg { flex: none; }
+svg text { fill: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+.grid { stroke: var(--grid); stroke-width: 1; }
+.axis { stroke: var(--axis); stroke-width: 1; }
+.cross { stroke: var(--text-secondary); stroke-width: 1; pointer-events: none; }
+.tip {
+  position: absolute; pointer-events: none; background: var(--surface-1); color: var(--text-primary);
+  border: 1px solid var(--axis); border-radius: 6px; padding: 6px 9px; font-size: 12px; white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15); display: none; z-index: 1;
+}
+.tip .h { color: var(--text-secondary); margin-bottom: 3px; }
+.tip .row { display: flex; align-items: center; gap: 6px; }
+.tip b { font-variant-numeric: tabular-nums; }
+.tip .n { color: var(--text-secondary); }
+details { margin-top: 8px; font-size: 12px; color: var(--text-secondary); }
+table { border-collapse: collapse; margin-top: 6px; font-variant-numeric: tabular-nums; }
+td, th { padding: 2px 14px 2px 0; text-align: left; }
+th { font-weight: 600; color: var(--text-primary); }
+</style>
+</head>
+<body>
+<div class="viz-root">
+<h1>Benchmark</h1>
+<div id="cases"></div>
+</div>
+<script type="application/json" id="data">/*DATA*/[]</script>
+<script>
+(() => {
+"use strict";
+const reports = JSON.parse(document.getElementById("data").textContent);
+const SVGNS = "http://www.w3.org/2000/svg";
+const W = 1060, PAD = { l: 52, r: 12, t: 8, b: 26 };
+const MAX_BUCKETS = 530;
+
+const el = (tag, attrs = {}, text) => {
+  const e = tag.startsWith("svg:") ? document.createElementNS(SVGNS, tag.slice(4)) : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+const fmt = (v, d = 2) => (v == null || !isFinite(v) ? "–" : v.toFixed(d));
+const int = v => (v == null ? "–" : Math.round(v).toLocaleString("en-US"));
+// Sim ticks are 10 a second.
+const gameTime = tick => { const s = Math.floor(tick / 10); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+
+// "Nice" axis steps: 1, 2, 5 times a power of ten.
+function niceTicks(max, count) {
+  if (!(max > 0)) return [0, 1];
+  const raw = max / count, p = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 5, 10].map(m => m * p).find(s => s >= raw);
+  const out = [];
+  for (let v = 0; v <= max + step * 1e-9; v += step) out.push(v);
+  if (out[out.length - 1] < max) out.push(out[out.length - 1] + step);
+  return out;
+}
+
+// The sim's full Lua collection, the usual slowest tick, runs every this
+// many ticks (sim::gc::EVERY).
+const GC_EVERY = 100;
+
+// Buckets of consecutive ticks: at most MAX_BUCKETS, so an hour's 36,000
+// ticks still draw as a line. Past half a GC period a bucket is whole GC
+// periods, so each holds the same number of collections (otherwise the
+// slowest-tick band flickers between buckets with one and without).
+function bucket(ms, ents) {
+  const n = ms.length, out = [];
+  const per = n / MAX_BUCKETS;
+  const size = per <= 1 ? 1 : per >= GC_EVERY / 2 ? Math.ceil(per / GC_EVERY) * GC_EVERY : Math.ceil(per);
+  for (let lo = 0; lo < n; lo += size) {
+    const hi = Math.min(n, lo + size);
+    let sum = 0, min = Infinity, max = -Infinity, maxAt = lo, eMax = 0;
+    for (let i = lo; i < hi; i++) {
+      const v = ms[i];
+      sum += v; if (v < min) min = v; if (v > max) { max = v; maxAt = i; }
+      if (ents[i] > eMax) eMax = ents[i];
+    }
+    // Ticks are numbered from 1.
+    out.push({ first: lo + 1, last: hi, mean: sum / (hi - lo), min, max, maxTick: maxAt + 1, ents: ents.length ? eMax : null });
+  }
+  return out;
+}
+
+function chart(height, n, yMax, yTicks, yLabel) {
+  const svg = el("svg:svg", { viewBox: `0 0 ${W} ${height}`, role: "img" });
+  const iw = W - PAD.l - PAD.r, ih = height - PAD.t - PAD.b;
+  const x = t => PAD.l + (n <= 1 ? 0 : (t - 1) / (n - 1)) * iw;
+  const y = v => PAD.t + ih - (v / yMax) * ih;
+  for (const v of yTicks) {
+    svg.append(el("svg:line", { class: "grid", x1: PAD.l, x2: W - PAD.r, y1: y(v), y2: y(v) }));
+    svg.append(el("svg:text", { x: PAD.l - 6, y: y(v) + 3.5, "text-anchor": "end" }, yLabel(v)));
+  }
+  svg.append(el("svg:line", { class: "axis", x1: PAD.l, x2: W - PAD.r, y1: y(0), y2: y(0) }));
+  for (const t of niceTicks(n, 8).filter(t => t <= n)) {
+    const tx = x(Math.max(t, 1));
+    svg.append(el("svg:line", { class: "axis", x1: tx, x2: tx, y1: y(0), y2: y(0) + 4 }));
+    svg.append(el("svg:text", { x: tx, y: y(0) + 16, "text-anchor": "middle" }, t === 0 ? "0" : `${int(t)}`));
+  }
+  return { svg, x, y, ih, height };
+}
+
+const path = (pts) => pts.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join("");
+
+function renderCase(r) {
+  const ms = r.tick_ms || [], ents = r.entities || [], n = ms.length, warmup = r.warmup_ticks || 0;
+  const sec = el("section");
+  sec.append(el("h2", {}, `${r.case}`));
+  const m = r.machine || {};
+  const short = r.ticks < r.ticks_asked ? ` (the game ended after ${r.ticks} of ${r.ticks_asked})` : "";
+  sec.append(el("p", { class: "meta" },
+    `${int(r.ticks)} measured ticks after ${int(warmup)} warmup${short} · checksum ${r.checksum} · ${m.cpu}, ${m.threads} threads, ${m.os} ${m.arch} · build ${m.build}`));
+
+  const stats = el("div", { class: "stats" });
+  const stat = (v, k) => { const s = el("div", { class: "stat" }); s.append(el("div", { class: "v" }, v), el("div", { class: "k" }, k)); stats.append(s); };
+  stat(`${fmt(r.mean_ms)} ms`, "mean / tick");
+  stat(`${fmt(r.p50_ms)} ms`, "p50");
+  stat(`${fmt(r.p95_ms)} ms`, "p95");
+  stat(`${fmt(r.p99_ms)} ms`, "p99");
+  stat(`${fmt(r.worst_ms)} ms`, `worst (tick ${int(r.worst_tick)})`);
+  stat(int(r.entities_peak), "entities at most");
+  stat(`${fmt(r.wall_s, 1)} s`, `whole run (startup ${fmt(r.startup_s, 1)} s)`);
+  sec.append(stats);
+
+  if (n === 0) { sec.append(el("p", { class: "meta" }, "No ticks recorded.")); return sec; }
+  const bs = bucket(ms, ents);
+  const perBucket = bs[0].last - bs[0].first + 1;
+
+  // ms per tick: each bucket's mean, and its fastest to slowest tick as a band.
+  const msTitle = el("div", { class: "chart-title" }, "ms per tick");
+  const legend = el("div", { class: "legend" });
+  const key = (svgInner, label) => {
+    const s = el("span"); const k = el("svg:svg", { width: 18, height: 10, viewBox: "0 0 18 10" });
+    for (const c of svgInner) k.append(c);
+    s.append(k, document.createTextNode(label)); legend.append(s);
+  };
+  key([el("svg:line", { x1: 1, x2: 17, y1: 5, y2: 5, stroke: "var(--series-1)", "stroke-width": 2, "stroke-linecap": "round" })], perBucket > 1 ? `mean of each ${int(perBucket)} ticks` : "each tick");
+  if (perBucket > 1) key([el("svg:rect", { x: 1, y: 1, width: 16, height: 8, rx: 2, fill: "var(--band)" })], "fastest to slowest tick");
+  key([el("svg:line", { x1: 1, x2: 17, y1: 5, y2: 5, stroke: "var(--ref)", "stroke-width": 1, "stroke-dasharray": "3 3" })], "p95");
+  if (warmup > 0) key([el("svg:rect", { x: 1, y: 1, width: 16, height: 8, fill: "var(--warmup)", stroke: "var(--axis)", "stroke-width": 0.5 })], "warmup (not measured)");
+  msTitle.append(legend);
+  sec.append(msTitle);
+
+  const msMax = Math.max(...bs.map(b => b.max));
+  const msTicks = niceTicks(msMax, 5);
+  const c1 = chart(300, n, msTicks[msTicks.length - 1], msTicks, v => `${+v.toFixed(2)}`);
+  const x = c1.x;
+  // A bucket's x: its middle tick.
+  const bx = b => x((b.first + b.last) / 2);
+  if (warmup > 0) c1.svg.append(el("svg:rect", { x: x(1), y: PAD.t, width: Math.max(0, x(warmup + 0.5) - x(1)), height: c1.ih, fill: "var(--warmup)" }));
+  if (perBucket > 1) {
+    const top = bs.map(b => [bx(b), c1.y(b.max)]), bottom = bs.map(b => [bx(b), c1.y(b.min)]).reverse();
+    c1.svg.append(el("svg:path", { d: path(top) + path(bottom).replace(/^M/, "L") + "Z", fill: "var(--band)" }));
+  }
+  if (r.p95_ms > 0) {
+    const py = c1.y(r.p95_ms);
+    c1.svg.append(el("svg:line", { x1: PAD.l, x2: W - PAD.r, y1: py, y2: py, stroke: "var(--ref)", "stroke-width": 1, "stroke-dasharray": "3 3", opacity: 0.7 }));
+    c1.svg.append(el("svg:text", { x: W - PAD.r - 2, y: py - 4, "text-anchor": "end" }, `p95 ${fmt(r.p95_ms)}`));
+  }
+  c1.svg.append(el("svg:path", { d: path(bs.map(b => [bx(b), c1.y(b.mean)])), fill: "none", stroke: "var(--series-1)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+  const p1 = el("div", { class: "plot" }); p1.append(c1.svg); sec.append(p1);
+
+  // The entity count.
+  let c2 = null;
+  if (ents.length) {
+    sec.append(el("div", { class: "chart-title" }, "Entities"));
+    const eTicks = niceTicks(Math.max(...bs.map(b => b.ents)), 4);
+    c2 = chart(170, n, eTicks[eTicks.length - 1], eTicks, v => int(v));
+    if (warmup > 0) c2.svg.append(el("svg:rect", { x: x(1), y: PAD.t, width: Math.max(0, x(warmup + 0.5) - x(1)), height: c2.ih, fill: "var(--warmup)" }));
+    c2.svg.append(el("svg:path", { d: path(bs.map(b => [bx(b), c2.y(b.ents)])), fill: "none", stroke: "var(--series-1)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+    const p2 = el("div", { class: "plot" }); p2.append(c2.svg); sec.append(p2);
+  }
+  const caption = el("p", { class: "meta" }, `x axis: sim tick (10 a second; ${gameTime(n)} of game time).`);
+  sec.append(caption);
+
+  // The crosshair: one hairline through both charts, one readout.
+  const charts = [c1, c2].filter(Boolean);
+  const plots = [...sec.querySelectorAll(".plot")];
+  const lines = charts.map(c => { const l = el("svg:line", { class: "cross", y1: PAD.t, y2: PAD.t + c.ih, visibility: "hidden" }); c.svg.append(l); return l; });
+  const dots = charts.map(c => { const d = el("svg:circle", { r: 4, fill: "var(--series-1)", stroke: "var(--surface-1)", "stroke-width": 2, visibility: "hidden" }); c.svg.append(d); return d; });
+  const tip = el("div", { class: "tip" }); p1.append(tip);
+  const row = (value, name, keyed) => {
+    const d = el("div", { class: "row" });
+    if (keyed) { const k = el("svg:svg", { width: 12, height: 4 }); k.append(el("svg:line", { x1: 0, x2: 12, y1: 2, y2: 2, stroke: "var(--series-1)", "stroke-width": 2 })); d.append(k); }
+    d.append(el("b", {}, value), el("span", { class: "n" }, name)); return d;
+  };
+  const hide = () => { tip.style.display = "none"; for (const l of [...lines, ...dots]) l.setAttribute("visibility", "hidden"); };
+  const show = (clientX, plot) => {
+    const rect = plot.querySelector("svg").getBoundingClientRect();
+    const vx = (clientX - rect.left) * W / rect.width;
+    const tick = 1 + (vx - PAD.l) / (W - PAD.l - PAD.r) * (n - 1);
+    if (tick < 0.5 || tick > n + 0.5) { hide(); return; }
+    const i = Math.min(bs.length - 1, Math.max(0, Math.floor((tick - 1) / perBucket)));
+    const b = bs[i], cx = bx(b);
+    lines.forEach(l => { l.setAttribute("x1", cx); l.setAttribute("x2", cx); l.setAttribute("visibility", "visible"); });
+    dots[0].setAttribute("cx", cx); dots[0].setAttribute("cy", c1.y(b.mean)); dots[0].setAttribute("visibility", "visible");
+    if (c2) { dots[1].setAttribute("cx", cx); dots[1].setAttribute("cy", c2.y(b.ents)); dots[1].setAttribute("visibility", "visible"); }
+    tip.replaceChildren();
+    const phase = b.last <= warmup ? " · warmup" : "";
+    tip.append(el("div", { class: "h" }, (b.first === b.last ? `tick ${int(b.first)}` : `ticks ${int(b.first)}–${int(b.last)}`) + ` · ${gameTime(b.first)}${phase}`));
+    tip.append(row(`${fmt(b.mean)} ms`, b.first === b.last ? "this tick" : "mean", true));
+    if (b.first !== b.last) tip.append(row(`${fmt(b.min)}–${fmt(b.max)} ms`, `fastest–slowest (tick ${int(b.maxTick)})`, false));
+    if (c2) tip.append(row(int(b.ents), b.first === b.last ? "entities" : "entities (most)", true));
+    tip.style.display = "block";
+    const pr = p1.getBoundingClientRect(), left = cx * rect.width / W;
+    tip.style.left = `${left + 14 + tip.offsetWidth > pr.width ? left - 14 - tip.offsetWidth : left + 14}px`;
+    tip.style.top = "8px";
+  };
+  for (const p of plots) {
+    p.addEventListener("pointermove", e => show(e.clientX, p));
+    p.addEventListener("pointerleave", hide);
+  }
+
+  // The table view: the summary and each stage's share.
+  const det = el("details"); det.append(el("summary", {}, "Stages (mean ms per measured tick)"));
+  const table = el("table"), head = el("tr");
+  head.append(el("th", {}, "stage"), el("th", {}, "ms / tick"), el("th", {}, "share"));
+  table.append(head);
+  for (const [stage, v] of r.stages || []) {
+    const tr = el("tr");
+    tr.append(el("td", {}, stage), el("td", {}, fmt(v, 3)), el("td", {}, r.mean_ms > 0 ? `${fmt(100 * v / r.mean_ms, 1)}%` : "–"));
+    table.append(tr);
+  }
+  det.append(table); sec.append(det);
+  return sec;
+}
+
+const root = document.getElementById("cases");
+for (const r of reports) root.append(renderCase(r));
+if (reports.length === 1) document.title = `Benchmark: ${reports[0].case}`;
+})();
+</script>
+</body>
+</html>

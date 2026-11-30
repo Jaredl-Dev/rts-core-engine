@@ -21,7 +21,8 @@ use mlua::prelude::*;
 
 /// Ticks between collections (10 s of game time). A full collection of a
 /// 4v4's 150-200 MB heap takes 40-60 ms; Luau's byte trigger had been
-/// collecting about every 25 s.
+/// collecting about every 25 s. `--bench-graph`'s page (`GC_EVERY` in
+/// `engine/bench_graph.html`) buckets ticks by this.
 pub const EVERY: u64 = 100;
 
 /// Heap size from which a collection marks on rayon's threads
