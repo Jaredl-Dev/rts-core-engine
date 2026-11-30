@@ -26,6 +26,10 @@ pub struct Platoon {
     pub formation: Option<String>,
     /// The tick it was made on (`MakePlatoon`).
     pub created: u64,
+    /// The squads (lowercase) that have held a unit: emptied, they answer
+    /// an empty table rather than nil (dev/probes probe_squadempty).
+    #[serde(default)]
+    pub used_squads: BTreeSet<String>,
 }
 
 /// All platoons, id-ordered.
@@ -55,7 +59,7 @@ impl Platoons {
     pub fn create(&mut self, army: u32, label: String, plan: String) -> PlatoonId {
         let id = self.next_id;
         self.next_id += 1;
-        self.map.insert(id, Platoon { id, army, label, plan, unique_name: None, units: Vec::new(), target_priorities: Vec::new(), formation: None, created: 0 });
+        self.map.insert(id, Platoon { id, army, label, plan, unique_name: None, units: Vec::new(), target_priorities: Vec::new(), formation: None, created: 0, used_squads: BTreeSet::new() });
         self.fresh.push(id);
         id
     }
@@ -161,6 +165,7 @@ impl Platoons {
         }
         if let Some(p) = self.map.get_mut(&id) {
             p.units.push((unit, squad.to_owned()));
+            p.used_squads.insert(squad.to_ascii_lowercase());
             self.home.insert(unit, id);
             // Given units again before it ended: it lives on.
             self.doomed.retain(|&d| d != id);
