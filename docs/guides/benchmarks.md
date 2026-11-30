@@ -30,6 +30,43 @@ Criterion then reports each bench's change and whether it's significant. Numbers
 
 Add or extend a bench whenever you add or change per-tick, per-unit or startup code (see [CONTRIBUTING.md](../../CONTRIBUTING.md)), and add its function to `criterion_group!` at the end of `benches/engine.rs`. Don't bench one-off setters. `cargo check --benches` (part of the pre-merge checks) makes sure the benches still compile.
 
+## Whole-game benchmark (`--bench`)
+
+`--bench <case>` runs one of the stress tests headless as a benchmark: a fixed map, script, seed and length, then a summary on stdout:
+
+```sh
+cargo run --release -- --bench land                 # one case
+cargo run --release -- --bench all                  # air, land, air-duel, ai in turn, then a table
+cargo run --release -- --bench air --ticks 200      # fewer measured ticks
+cargo run --release -- --bench land --bench-out a.json   # the summary as JSON too
+```
+
+| Case | What |
+|---|---|
+| `air` | `air.lua` on `stress_63`: 63 armies of 1000 fighters, one dogfight |
+| `land` | `land.lua` on `stress_63`: 63 armies of 1000 tanks and 10 experimentals |
+| `air-duel` | `air_duel.lua` on Seton's Clutch: two armies of 10,000 fighters |
+| `ai` | a 60-minute 4v4 of the base AI (FAF's default) on Seton's Clutch: a whole game's economy, building and fighting. No warmup; ~5 minutes on an M5 Pro |
+
+```
+bench ai: 36000 ticks after 0 warmup, 17348 entities at most
+  ms/tick   mean 8.88  p50 9.09  p95 14.68  p99 20.22  worst 57.63 (tick 24199)
+  stages    LuaThreads=4.15 Movement=2.31 Construction=0.91 Weapons=0.46 Intel=0.41 Projectiles=0.21 LuaGc=0.16 Threat=0.07
+  time      startup 1.5 s, whole run 321.2 s
+  checksum  5cd0ba4cf3c76ad5  (runs only compare when this matches)
+  machine   Apple M5 Pro, 18 threads, macOS 27.0.1 aarch64, build 0.3.1+311fb22b
+```
+
+- **Warmup** (the stress scripts): the first ticks (armies spawning, one a tick) are timed apart from the measured ones, so the two phases don't average into one number. `--ticks` sets only the measured ticks.
+- **Checksum**: the sim state at the end. Two runs only compare when it matches: a different checksum means a different battle (a sim change, not just a speed change), and "faster" may only mean the units died sooner.
+- **Worst ticks** are usually the sim's full Lua collection, every 100 ticks (`sim::gc::EVERY`).
+- **Stages**: each tick stage's mean ms over the measured ticks (`watchdog::StageTimes`), slowest first.
+- The console shows only errors and a progress line; the log file (`--log`) has everything, including the usual `stage ms` lines.
+- `--bench-out` adds every tick's ms (`tick_ms`) for plotting; `--bench all --bench-out` writes an array of every case's summary.
+- The stress tests are found in a download's `stress-tests/` folder or the repo's `dev/scenes/stress` (with `dev/vault`), in the working folder or beside the program. The cases' lengths are in `src/bench.rs`; the engine side is `src/engine/bench.rs`.
+
+Compare builds as with criterion: the same case on the same quiet machine, before and after, ideally alternating.
+
 ## Whole-game runs
 
 Criterion times one function at a time. For the cost of a whole game, run a headless game in release. Its log has a `stage ms` line every 1000 ticks with each sim stage's ms/tick, the worst tick and its stages, and the path searches:
