@@ -798,9 +798,11 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         with_projectile(lua, &this, |p| p.angular_velocity = FxVec3::from_f64(x, y, z))?;
         Ok(this)
     })?;
-    // Moho sets the projectile's own damage amount / radius (nil leaves
-    // one unchanged); FAF's projectiles deal damage from Lua (`DoDamage`)
-    // and its scripts never call this.
+    // Moho keeps a damage amount / radius on the projectile that nothing
+    // deals: a shell given `SetDamage(25)` or `(25, 5)` and no weapon's
+    // damage table hurts no one in the real game (dev/probes
+    // probe_projsetdamage). Projectiles deal damage from Lua (`DoDamage`);
+    // LOUD's split tactical missiles still call this.
     lua_method!(lua, moho::Projectile,
         #[lua(stub)]
         SetDamage = |_, (_this, _v): (Obj<moho::Projectile>, LuaValue)| Ok(()))?;
