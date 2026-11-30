@@ -31,6 +31,7 @@ Reasons = {
     acu_death = { title = "<LOC pip_0000>ACU destroyed", zoom = 15, duration = 8, priority = 20 },
     experimental_started = { title = "<LOC pip_0001>Experimental started", zoom = 70, duration = 10, priority = 10 },
 }
+--- The settings of a reason with no entry in `Reasons`.
 Default = { zoom = 50, duration = 8, priority = 0 }
 
 --- Where the popups open until a player moves them (each slot then keeps

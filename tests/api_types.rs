@@ -129,6 +129,12 @@ fn api_json_points_at_real_source_lines() {
                 check(format!("{name} {}.{}", table["name"], f["name"]), f);
             }
         }
+        for module in vm["modules"].as_array().expect("modules") {
+            for f in module["functions"].as_array().into_iter().chain(module["fields"].as_array()).flatten() {
+                functions += 1;
+                check(format!("{name} {}.{}", module["name"], f["name"]), f);
+            }
+        }
         for f in vm["globals"].as_array().into_iter().chain(vm["types"].as_array()).flatten() {
             functions += 1;
             check(format!("{name} {}", f["name"]), f);

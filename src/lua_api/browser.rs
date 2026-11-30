@@ -2,6 +2,7 @@
 //! VM's [`ApiRegistry`] as JSON, with what the definition files flatten into
 //! comments kept as data (status, overloads, where each thing is declared,
 //! what the engine calls by name: [`hooks`],
+//! the engine's own Lua modules a mod can import: [`modules`],
 //! what is new or changed against the base game: [`origin`]),
 //! and a page that reads it. The page is one file with the data inlined, so
 //! it opens from disk; `api.json` is the same data for other tools.
@@ -13,6 +14,7 @@ use serde_json::{Value, json};
 
 use super::emit::{self, Sig};
 use super::hooks;
+use super::modules;
 use super::origin;
 use super::registry::{ApiRegistry, CallbackInfo, EntryBlock, FnEntry, Src, Status};
 use super::ty::LuaTy;
@@ -168,6 +170,7 @@ fn vm(name: &str, reg: &ApiRegistry) -> Value {
         "globals": globals.into_iter().map(|f| function(name, f)).collect::<Vec<_>>(),
         "types": types,
         "entry": entry_points(name),
+        "modules": modules::json(name),
     })
 }
 
