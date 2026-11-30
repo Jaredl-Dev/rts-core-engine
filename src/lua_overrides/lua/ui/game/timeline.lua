@@ -34,6 +34,7 @@ Kinds = {
     experimental_built = { title = "<LOC timeline_0001>Experimental built", color = 'ffffc040' },
     nuke_launch = { title = "<LOC timeline_0002>Nuke launched", color = 'ffff8020' },
 }
+--- The settings of an event kind with no entry in `Kinds`.
 Default = { color = 'ffc0c0c0' }
 
 --- Sizes (the interface's pixels): the bar's height, its gap from the

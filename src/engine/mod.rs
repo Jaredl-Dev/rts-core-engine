@@ -966,7 +966,7 @@ fn init_vault(lua: &Lua) -> PathBuf {
 /// mounted ahead of everything else.
 /// Files under [`ENGINE_HOOK`] are the engine's own hooks, applied after
 /// the init file's.
-const LUA_OVERRIDES: &[(&str, &[u8])] = &[
+pub(crate) const LUA_OVERRIDES: &[(&str, &[u8])] = &[
     ("/engine_hook/lua/gamecolors.lua", include_bytes!("../lua_overrides/engine_hook/lua/gamecolors.lua")),
     ("/engine_hook/lua/ui/lobby/lobby.lua", include_bytes!("../lua_overrides/engine_hook/lua/ui/lobby/lobby.lua")),
     ("/engine_hook/lua/ui/lobby/lobbycomm.lua", include_bytes!("../lua_overrides/engine_hook/lua/ui/lobby/lobbycomm.lua")),
@@ -989,7 +989,7 @@ const LUA_OVERRIDES: &[(&str, &[u8])] = &[
 /// The engine's hook folder, after the init file's `hook` folders: its
 /// files are appended to FAF's scripts of the same path, so FAF's files
 /// stay untouched and FAF's own hooks still apply.
-const ENGINE_HOOK: &str = "/engine_hook";
+pub(crate) const ENGINE_HOOK: &str = "/engine_hook";
 
 /// FAF's development init file mounts the repository at
 /// `local locationOfRepository = '<path>'`, a path each developer edits

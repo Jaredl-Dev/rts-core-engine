@@ -162,6 +162,12 @@ h3 .n { color: var(--muted); font: 0.8rem var(--mono); }
 .copy { color: var(--muted); font-size: 0.8rem; }
 .copy:hover { color: var(--accent); }
 .empty { color: var(--muted); padding: 1rem 0; }
+/* A module function's parameters with docs, and a module value's initial text. */
+.pdocs { margin: 0.45rem 0 0; max-width: 46rem; font-size: 0.88rem; }
+.pdocs td { padding: 0.2rem 0.8rem 0.2rem 0; }
+.pdocs td.name { font-size: 0.84rem; }
+.pdocs td.pdoc { white-space: pre-wrap; color: var(--muted); font: 0.8rem/1.5 var(--mono); }
+pre.value { background: var(--raise); padding: 0.5rem 0.75rem; border-radius: 4px; overflow-x: auto; margin: 0.45rem 0 0; font-size: 0.84rem; max-width: 46rem; }
 
 details.inherited { margin-top: 0.4rem; border-bottom: 1px solid var(--line); }
 details.inherited > summary { cursor: pointer; padding: 0.55rem 0; font: 500 0.95rem var(--cond); color: var(--muted); }
@@ -297,6 +303,15 @@ function index(vm) {
     entries.push(e);
     uses(e, [...h.params.map((p) => p.type), ...h.returns]);
   }
+  for (const m of vm.modules || []) {
+    if (m.origin) differs.push({ label: m.path, href: at('modules', m.name), origin: m.origin, note: m.origin_note });
+    for (const f of [...m.functions, ...m.fields]) {
+      const label = `${m.name}.${f.name}`;
+      const e = { kind: f.params ? 'module function' : 'module value', label, name: f.name, href: at('modules', label), doc: f.doc, origin: m.origin };
+      entries.push(e);
+      uses(e, f.params ? [...f.params.map((p) => p.type), ...f.returns] : [f.type]);
+    }
+  }
   for (const t of vm.types) {
     names.set(t.name, at('types', t.name));
     const e = { kind: 'type', label: t.name, name: t.name, href: at('types', t.name), doc: [t.doc, ...(t.fields || []).map((f) => f.doc)].filter(Boolean).join(' ') };
@@ -408,6 +423,7 @@ function Member({ ix, id, recv, href, item, status, target }) {
       (o) => html`${'\n'}<span class="or">or </span><${Signature} ix=${ix} recv=${recv} name=${item.name} href=${href} sig=${o} />`,
     )}</pre>
     <${Doc} ix=${ix} text=${item.doc} />
+    <${ParamDocs} ix=${ix} item=${item} />
     ${item.origin && html`<p class=${`origin ${item.origin}`}><b title=${ORIGIN_TITLE[item.origin]}>${ORIGIN_LABEL[item.origin]}</b><${Doc} ix=${ix} text=${item.origin_note} inline /></p>`}
     <div class="meta">
       ${status && status !== 'implemented' && html`<span class=${`tag ${status}`}>${STATUS_LABEL[status]}${item.note ? `: ${item.note}` : ''}</span>`}
@@ -418,11 +434,34 @@ function Member({ ix, id, recv, href, item, status, target }) {
     </div>
   </div>`;
 }
+/// A module function's parameters and results that say something.
+function ParamDocs({ ix, item }) {
+  const rows = [...item.params.filter((p) => p.doc).map((p) => ({ ...p, what: p.name })), ...(item.returns_doc || []).filter((r) => r.doc).map((r) => ({ ...r, what: `returns${r.name ? ' ' + r.name : ''}` }))];
+  if (!rows.length) return null;
+  return html`<table class="pdocs"><tbody>${rows.map(
+    (r) => html`<tr><td class="name">${r.what}</td><td class="name"><${Type} ix=${ix} t=${r.type} /></td><td class="pdoc">${r.doc}</td></tr>`,
+  )}</tbody></table>`;
+}
+
+/// A module's value: its type, doc and initial text.
+function Value({ ix, recv, href, item, target }) {
+  const url = sourceUrl(item.src);
+  return html`<div class=${`member ${target ? 'target' : ''}`} id=${labelOf(href)}>
+    <pre class="sig"><span class="recv">${recv}</span><a class="name" href=${href}>${item.name}</a><span class="p">: </span><${Type} ix=${ix} t=${item.type} /></pre>
+    <${Doc} ix=${ix} text=${item.doc} />
+    ${item.value && html`<pre class="value">${item.value}</pre>`}
+    <div class="meta">
+      ${url && html`<a href=${url} target="_blank" rel="noopener">${item.src.file}:${item.src.line}</a>`}
+      <${CopyLink} href=${href} />
+    </div>
+  </div>`;
+}
+
 // `#sim/Unit/Name` -> `Unit:Name`, as `index` labels entries.
 function labelOf(href) {
   const [, scope, member] = href.slice(1).split('/');
   if (!member) return scope;
-  if (scope === 'globals' || scope === 'types' || scope === 'entry') return member;
+  if (scope === 'globals' || scope === 'types' || scope === 'entry' || scope === 'modules') return member;
   return `${scope}${/^[a-z]/.test(scope) ? '.' : ':'}${member.replace(/^on\./, '')}`;
 }
 
@@ -482,7 +521,7 @@ function Overview({ ix }) {
   return html`
     <h1>Engine Lua API</h1>
     <p class="lede">
-      What the engine gives the ${vm.name === 'sim' ? 'simulation' : 'interface'} scripts: ${total.total} functions in ${vm.classes.length} classes${callbacks ? `, and ${callbacks} callbacks it calls back` : ''}${vm.entry.length ? `, plus ${vm.entry.length} entry points it calls by name` : ''}. ${done}% of them work today. Built from engine ${DATA.engine} at ${DATA.commit}.
+      What the engine gives the ${vm.name === 'sim' ? 'simulation' : 'interface'} scripts: ${total.total} functions in ${vm.classes.length} classes${callbacks ? `, and ${callbacks} callbacks it calls back` : ''}${vm.entry.length ? `, plus ${vm.entry.length} entry points it calls by name` : ''}. ${done}% of them work today.${vm.modules?.length ? ` It also adds ${vm.modules.length} Lua module${vm.modules.length > 1 ? 's' : ''} of its own (see Modules).` : ''} Built from engine ${DATA.engine} at ${DATA.commit}.
     </p>
     <p class="lede">
       For your editor: <a href=${`${vm.name}.d.luau`}>${vm.name}.d.luau</a> (luau-lsp) or <a href=${`${vm.name}.lua`}>${vm.name}.lua</a> (lua-language-server). The same data for tools: <a href="api.json">api.json</a>.
@@ -593,6 +632,31 @@ function EntryPage({ ix, member }) {
     )}`;
 }
 
+/// The engine's own Lua modules a script can `import`: their functions and
+/// the values a mod changes to reshape them.
+function ModulesPage({ ix, member }) {
+  return html`
+    <h1>Modules</h1>
+    <p class="lede">
+      Lua modules the engine adds, which the base game doesn’t have: <code>import</code> one and call its functions, or change its values to restyle it. They’re read from the engine’s own Lua files, so these are the files’ docs.
+    </p>
+    ${ix.vm.modules.map(
+      (m) => html`<h2 id=${m.name}><code>${m.path}</code> <span class="n">${m.functions.length + m.fields.length}</span></h2>
+        ${m.origin && html`<p class=${`origin ${m.origin}`}><b title=${ORIGIN_TITLE[m.origin]}>${ORIGIN_LABEL[m.origin]}</b><${Doc} ix=${ix} text=${m.origin_note} inline /></p>`}
+        <${Doc} ix=${ix} text=${m.doc} />
+        ${m.functions.length > 0 && html`<h3>Functions <span class="n">${m.functions.length}</span></h3>`}
+        ${m.functions.map((f) => {
+          const label = `${m.name}.${f.name}`;
+          return html`<${Member} key=${label} ix=${ix} id=${label} recv=${m.name + '.'} href=${ix.at('modules', label)} item=${f} target=${member === label} />`;
+        })}
+        ${m.fields.length > 0 && html`<h3>Values <span class="n">${m.fields.length}</span></h3>`}
+        ${m.fields.map((f) => {
+          const label = `${m.name}.${f.name}`;
+          return html`<${Value} key=${label} ix=${ix} recv=${m.name + '.'} href=${ix.at('modules', label)} item=${f} target=${member === label} />`;
+        })}`,
+    )}`;
+}
+
 function TypeBody({ ix, t }) {
   if (t.kind === 'enum') return html`<p class="variants">One of ${t.variants.map((v) => html`<code>"${v}"</code>`)}</p>`;
   if (t.kind === 'opaque') return html`<p class="lede">An engine handle: scripts only pass it back to the engine.</p>`;
@@ -630,6 +694,7 @@ function Page({ ix, scope, member }) {
   if (scope === 'globals')
     return html`<${FnPage} ix=${ix} title="Globals" lede="Functions any script can call by name." fns=${vm.globals} scope="globals" recv="" member=${member} view=${view} />`;
   if (scope === 'entry' && vm.entry.length) return html`<${EntryPage} ix=${ix} member=${member} />`;
+  if (scope === 'modules' && vm.modules?.length) return html`<${ModulesPage} ix=${ix} member=${member} />`;
   if (scope === 'types') {
     const t = vm.types.find((t) => t.name === member);
     return t ? html`<${TypePage} ix=${ix} t=${t} />` : html`<${TypesPage} ix=${ix} />`;
@@ -665,6 +730,7 @@ function Nav({ ix, scope }) {
     <a class="plain" href=${ix.at('globals')} aria-current=${cur('globals')}>Globals <span class="n">${vm.globals.length}</span></a>
     <a class="plain" href=${ix.at('types')} aria-current=${cur('types')}>Types <span class="n">${vm.types.length}</span></a>
     ${vm.entry.length > 0 && html`<a class="plain" href=${ix.at('entry')} aria-current=${cur('entry')}>Entry points <span class="n">${vm.entry.length}</span></a>`}
+    ${vm.modules?.length > 0 && html`<a class="plain" href=${ix.at('modules')} aria-current=${cur('modules')}>Modules <span class="n">${vm.modules.length}</span></a>`}
     <div class="nav-group">Classes</div>
     ${rows.map(({ c, depth }) => html`<a href=${ix.at(c.name)} aria-current=${cur(c.name)} style=${{ paddingLeft: `${1 + depth * 0.9}rem` }}>${c.name}<span class="n">${c.methods.length || ''}</span></a>`)}
     ${vm.tables.length > 0 && html`<div class="nav-group">Tables</div>`}
@@ -672,7 +738,7 @@ function Nav({ ix, scope }) {
   </nav>`;
 }
 
-const KIND_LABEL = { class: 'class', type: 'type', callback: 'callback', entry: 'entry point', method: '', global: '', function: '' };
+const KIND_LABEL = { 'module function': 'module', 'module value': 'module value', class: 'class', type: 'type', callback: 'callback', entry: 'entry point', method: '', global: '', function: '' };
 
 /// The part of `doc` around the first word the search matched, with the
 /// matched words marked.
@@ -740,6 +806,7 @@ function Palette({ ix, theme, setTheme, onClose }) {
       go('Globals', ix.at('globals'), 'page'),
       go('Types', ix.at('types'), 'page'),
       ...(ix.vm.entry.length ? [go('Entry points', ix.at('entry'), 'page')] : []),
+      ...(ix.vm.modules?.length ? [go('Modules', ix.at('modules'), 'page')] : []),
       ...VM_NAMES.filter((n) => n !== ix.vm.name).map((n) => go(`Switch to the ${n} VM`, `#${n}`, 'action')),
       { label: `Use the ${theme === 'dark' ? 'light' : 'dark'} theme`, hint: 'action', run: () => setTheme(theme === 'dark' ? 'light' : 'dark') },
     ];

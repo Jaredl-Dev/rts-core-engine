@@ -40,6 +40,8 @@ module runs unchanged in FAF.
 - Missing: `NoseCam` for the ACU's death shot.
 
 ## PiP API
+Also on the API browser's Modules page (`#user/modules/pip.Show`), from the files' `---` docs.
+
 Sim, `/lua/sim/pip.lua`:
 - `Request(unit, reason, opts)`: a popup on `unit` for the unit's side, its
   allies and observers. `reason` names it (`'acu_death'`,

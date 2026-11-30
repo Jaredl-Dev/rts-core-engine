@@ -324,10 +324,25 @@ build, and a zip on each `v*` release; see [packaging.md](packaging.md)). `cargo
   `#sim/globals/IssueMove`, `#sim/types/Vector`, `#sim/Unit/on.OnCreate`.
 - `api.json`: the same data for other tools (`src/lua_api/browser.rs`):
   per VM, the classes (bases, methods, callbacks), table functions, globals,
-  named types and `entry` (what the engine calls by name: `hooks::HOOKS`); each function with its parameters, returns, overloads,
+  named types, `entry` (what the engine calls by name: `hooks::HOOKS`) and
+  `modules` (below); each function with its parameters, returns, overloads,
   doc, status, `src` (file and line) and, when marked, `origin` (`new` /
   `changed`) with `origin_note`. Types are spelled as in the
   `.d.luau`.
+- The **Modules** page (`modules` in `api.json`): the engine's own Lua
+  modules made for mods to `import` (`src/lua_overrides/lua/...`, listed in
+  `modules::API_MODULES`; the engine's other Lua, such as the replay
+  timeline, isn't an API and isn't listed), read from their source by `src/lua_api/modules.rs`
+  (parsed with `full_moon` after `lua_translation`, as the game runs them).
+  Every top-level non-`local` function and value is listed, marked new (no
+  file of FAF's has its path, checked against `../fa`), with the `---`
+  lines above it as its doc and `---@param name type # doc`,
+  `---@return type [name] [# doc]`, `---@type type` as its types (the
+  annotations lua-language-server reads, so they aren't in the `.d.luau`). A
+  new module needs a `--` header comment and a `---` doc on everything it
+  exposes, each `@param` must name a parameter, and a function annotates
+  all its parameters or none (`cargo test --lib lua_api::modules`); `/lua/sim/` is the sim
+  VM's, `/lua/ui/` the user VM's.
 - `undocumented.md`: the functions and callbacks with no `///` doc, per
   VM and class, so filling them in can be tracked.
 - `faf-compare.md`, only with `--faf-compare [FAF_DIR]` (default `FAF_REPO`,

@@ -21,6 +21,7 @@ pub mod dump;
 pub mod emit;
 pub mod errors;
 pub mod hooks;
+pub mod modules;
 pub mod origin;
 pub mod registry;
 pub mod script;
