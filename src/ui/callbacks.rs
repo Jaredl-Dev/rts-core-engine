@@ -182,9 +182,11 @@ callbacks! {
     }
 
     module(user, "/lua/ui/dialogs/createunit.lua") CreateUnitDialog {
-        /// The console command `PopupCreateUnitMenu`.
+        /// The console command `PopupCreateUnitMenu`, with the mouse's
+        /// screen position (the base game's and LOUD's dialog opens there;
+        /// FAF's ignores it).
         #[lua(required)]
-        CreateDialog();
+        CreateDialog(x: f32, y: f32);
     }
 
     module(user, "/lua/ui/game/selection.lua") SelectionSets {

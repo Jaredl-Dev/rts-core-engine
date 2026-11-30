@@ -127,6 +127,36 @@ fn allowed(kind: CommandKind) -> bool {
     )
 }
 
+/// The `CreateUnit` console command (the spawn menu): a finished unit of
+/// `c.blueprint` for `army` at the `c.target` ground point. As moho's
+/// `Sim::CreateUnit` command (MohoEngine.dll 0x10317b90), in order: only
+/// with cheats on (`CheatsEnabled`, which notes the sender as a cheater
+/// otherwise), for an army that exists and is still in the game, of a
+/// blueprint that exists, then through the scripted spawn's path (the unit
+/// cap, `OnUnitCapLimitReached`), facing 0. The point is snapped to the
+/// footprint's grid (moho's interface does it, `COORDS_GridSnap`, before
+/// sending: the same result).
+fn spawn(lua: &Lua, army: u32, c: &PlayerCommand) {
+    use crate::engine::api::blueprints::BlueprintKind;
+    use crate::engine::sim::math::{Fx, FxQuat};
+    let (Some(bp), CommandTarget::Ground(site)) = (c.blueprint.as_deref(), c.target) else { return };
+    if !crate::engine::api::command_source::cheats_enabled(lua) {
+        return;
+    }
+    let in_game = lua.app_data_ref::<crate::engine::sim::army::Armies>().is_some_and(|a| a.get(army).is_some_and(|a| !a.out_of_game));
+    let bp = bp.to_lowercase();
+    if !in_game || entity::blueprint_table(lua, BlueprintKind::Unit, &bp).is_err() {
+        return;
+    }
+    let made = crate::engine::api::unit::script_spawn_cap(lua, &bp, army)
+        .and_then(|()| crate::engine::api::construction::snap_site(lua, &bp, site))
+        .and_then(|at| crate::engine::api::unit::spawn_unit(lua, &bp, army, at, FxQuat::from_hpr(Fx::ZERO, Fx::ZERO, Fx::ZERO)));
+    match made {
+        Ok(_) => tracing::debug!(target: "lua", army, bp, "CreateUnit: made"),
+        Err(e) => tracing::warn!(target: "lua", army, bp, "CreateUnit: {e}"),
+    }
+}
+
 /// The command's units that may take it: live units of its army, in id
 /// order.
 fn own_units(lua: &Lua, c: &PlayerCommand) -> Vec<EntityId> {
@@ -143,6 +173,10 @@ fn own_units(lua: &Lua, c: &PlayerCommand) -> Vec<EntityId> {
 }
 
 pub fn apply(lua: &Lua, c: &PlayerCommand) -> LuaResult<()> {
+    if let Some(army) = c.spawn {
+        spawn(lua, army, c);
+        return Ok(());
+    }
     if let Some(callback) = &c.callback {
         return sim_callback(lua, callback, &c.units);
     }
@@ -436,6 +470,7 @@ mod tests {
             callback: None,
             category: None,
             retarget: None,
+            spawn: None,
         }
     }
 

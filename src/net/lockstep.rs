@@ -950,6 +950,7 @@ fn speed_command(step: i32) -> crate::engine::sim::input::PlayerCommand {
         callback: None,
         category: None,
         retarget: None,
+        spawn: None,
     }
 }
 

@@ -219,6 +219,22 @@ pub fn register_view_methods(lua: &Lua) -> LuaResult<()> {
     Ok(())
 }
 
+/// The ground under interface point (x, y) through `camera`'s view (else
+/// the first view), or under the mouse through the view it's over, when
+/// `at` is `None`. `None` when there's no view yet or the ray misses.
+pub fn ground_at(lua: &Lua, camera: &str, at: Option<(f32, f32)>) -> LuaResult<Option<Vec3>> {
+    let views = lua.app_data_ref::<PickViews>();
+    let Some(views) = views.as_ref() else { return Ok(None) };
+    Ok(match at {
+        Some((x, y)) => views.of(Some(camera)).and_then(|v| v.ground(x, y)),
+        None => {
+            let g = lua.globals();
+            let (x, y) = (g.raw_get::<Option<f32>>("__engine_mouse_x")?.unwrap_or(0.0), g.raw_get::<Option<f32>>("__engine_mouse_y")?.unwrap_or(0.0));
+            views.at(x, y).and_then(|v| v.ground(x, y))
+        }
+    })
+}
+
 /// Replaces the `UnProject` / `GetMouseWorldPos` placeholders.
 pub fn register(lua: &Lua) -> LuaResult<()> {
     lua_fn!(lua, global,

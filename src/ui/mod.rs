@@ -144,6 +144,19 @@ pub struct UiOrder {
     pub script: Option<crate::engine::sim::lua_data::LuaData>,
     /// A `SimCallback` (and the selection it carries in `units`).
     pub callback: Option<crate::engine::sim::input::SimCallback>,
+    /// The `CreateUnit` console command: a unit to make.
+    pub spawn: Option<UiSpawn>,
+}
+
+/// A unit the `CreateUnit` console command asks the sim to make (with
+/// cheats on).
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiSpawn {
+    pub blueprint: String,
+    /// The army, 1-based.
+    pub army: u32,
+    /// The ground point.
+    pub position: [f32; 3],
 }
 
 /// The command kind of a `UNITCOMMAND_*` / `RULEUCC_*` / bare order name.
@@ -2164,6 +2177,46 @@ pub fn run_source(lua: &Lua, code: &str, name: &str) -> LuaResult<()> {
     lua.load(code).set_name(name).exec()
 }
 
+/// The `CreateUnit` console command (see [`console`]).
+fn create_unit(lua: &Lua, args: &str) -> LuaResult<()> {
+    let words: Vec<&str> = args.split_whitespace().collect();
+    let Some(&blueprint) = words.first() else {
+        tracing::warn!(target: "lua", "CreateUnit: no blueprint id");
+        return Ok(());
+    };
+    // Moho reads the numbers as whole ones (`atoi`): LOUD's dialog passes
+    // the mouse position as it got it.
+    let whole = |s: &str| s.parse::<f64>().ok().map(|v| v.trunc());
+    let army = match words.get(1).and_then(|s| whole(s)) {
+        Some(a) if a >= 0.0 => a as u32 + 1,
+        // An observer's dialog sends -2 (its focus army -1, less one).
+        Some(a) => {
+            tracing::warn!(target: "lua", "CreateUnit: invalid army index ({a})");
+            return Ok(());
+        }
+        None => match lua.named_registry_value::<i64>("user.focus_army") {
+            Ok(a) if a >= 1 => a as u32,
+            _ => return Ok(()),
+        },
+    };
+    let at = match (words.get(2).and_then(|s| whole(s)), words.get(3).and_then(|s| whole(s))) {
+        (Some(x), Some(y)) => Some((x as f32, y as f32)),
+        _ => None,
+    };
+    let ground = match world_pick::ground_at(lua, "WorldCamera", at)? {
+        None if at.is_some() => world_pick::ground_at(lua, "WorldCamera", None)?,
+        p => p,
+    };
+    let Some(p) = ground else { return Ok(()) };
+    let known = lua.globals().raw_get::<Option<LuaTable>>("__blueprints")?.and_then(|b| b.raw_get::<Option<LuaTable>>(blueprint.to_lowercase()).ok().flatten()).is_some();
+    if !known {
+        tracing::warn!(target: "lua", blueprint, "CreateUnit: no such unit");
+        return Ok(());
+    }
+    orders::push(lua, UiOrder { spawn: Some(UiSpawn { blueprint: blueprint.to_string(), army, position: [p.x, p.y, p.z] }), ..Default::default() });
+    Ok(())
+}
+
 /// Runs a console command line in the user layer (see [`UserVm::console`]);
 /// FAF's `ConExecute` comes here too.
 pub fn console(lua: &Lua, line: &str) -> LuaResult<()> {
@@ -2172,13 +2225,25 @@ pub fn console(lua: &Lua, line: &str) -> LuaResult<()> {
     let import = || -> LuaResult<LuaFunction> { lua.globals().get("import") };
     match cmd.to_ascii_lowercase().as_str() {
         "ui_lua" => run_source(lua, rest, "=[console]")?,
-        // Alt-F2 (`debug_create_unit`): FAF's spawn menu, opened or closed
-        // (MohoEngine.dll imports `/lua/ui/dialogs/createunit.lua`; the sim
-        // checks cheats when a spawn arrives).
+        // Alt-F2 (`debug_create_unit`): the spawn menu, opened or closed.
+        // MohoEngine.dll (0x1037e4d0) imports `/lua/ui/dialogs/createunit.lua`
+        // and calls `CreateDialog(x, y)` with the mouse's screen position:
+        // the base game's and LOUD's dialog opens there (and spawns there
+        // through `CreateUnit`), FAF's takes no arguments. The sim checks
+        // cheats when a spawn arrives.
         "popupcreateunitmenu" => {
             let dialog: LuaTable = import()?.call(callbacks::CreateUnitDialog::PATH)?;
-            callbacks::CreateUnitDialog::create_dialog(&dialog)?;
+            let g = lua.globals();
+            let (x, y) = (g.raw_get::<Option<f32>>("__engine_mouse_x")?.unwrap_or(0.0), g.raw_get::<Option<f32>>("__engine_mouse_y")?.unwrap_or(0.0));
+            callbacks::CreateUnitDialog::create_dialog(&dialog, x, y)?;
         }
+        // `CreateUnit <id> [army] [x y]` ("spawn a unit by id at the mouse
+        // cursor or specified location"; the base game's and LOUD's spawn
+        // menu): MohoEngine.dll 0x103fb040. The army is 0-based (else the
+        // focus army); x, y are whole screen pixels, put on the ground
+        // through `WorldCamera` (else, or when that misses, the ground under
+        // the mouse). An unknown blueprint sends nothing.
+        "createunit" => create_unit(lua, rest)?,
         // `StartCommandMode order RULEUCC_Attack` / `build ueb0101`.
         "startcommandmode" => {
             let mut words = rest.split_whitespace();
