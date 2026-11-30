@@ -78,6 +78,11 @@ impl Phase {
 
     pub const COUNT: usize = Phase::ALL.len();
 
+    /// The stage at index `i` of a per-stage array (`StageTimes::run_totals`).
+    pub fn at(i: usize) -> Phase {
+        Phase::ALL[i]
+    }
+
     fn from_u8(v: u8) -> Phase {
         Phase::ALL.get(v as usize).copied().unwrap_or(Phase::Idle)
     }
@@ -93,6 +98,9 @@ pub struct StageTimes {
     /// report (tick, stages): averages hide one-tick spikes.
     this_tick: [Duration; Phase::COUNT],
     worst: Option<(u64, [Duration; Phase::COUNT])>,
+    /// Every stage's time since the engine started, never reset (`--bench`
+    /// takes the difference over its measured ticks).
+    run_totals: [Duration; Phase::COUNT],
     /// Path searches and their work (`nav::Search::work`) since the last
     /// report.
     pub path_searches: u64,
@@ -108,6 +116,7 @@ impl StageTimes {
             && p != Phase::Idle {
             self.totals[p as usize] += now - since;
             self.this_tick[p as usize] += now - since;
+            self.run_totals[p as usize] += now - since;
         }
         if phase == Phase::Idle {
             let total: Duration = self.this_tick.iter().sum();
@@ -116,6 +125,11 @@ impl StageTimes {
             }
             self.this_tick = Default::default();
         }
+    }
+
+    /// Every stage's time since the engine started.
+    pub fn run_totals(&self) -> [Duration; Phase::COUNT] {
+        self.run_totals
     }
 
     /// "Stage=ms/tick" for every stage that took time over `ticks`, slowest

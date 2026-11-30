@@ -35,6 +35,18 @@ Air duel: two armies of 10,000 fighters on Seton's Clutch. You fly army 1.
     --no-audio --no-ai --armies 2 --player 1 --map /maps/SCMP_009/SCMP_009_scenario.lua --script stress-tests/air_duel.lua
 
 
+Benchmark
+---------
+To measure rather than watch, run a test headless and get a summary (ms per
+tick, the slowest ticks, which parts of the sim took the time):
+
+    --bench land
+
+The tests are air, land, air-duel and ai (an hour-long 4v4 of the built-in
+AI, a few minutes to run); --bench all runs each in turn and prints a table. --ticks 100 makes a run shorter. Compare numbers only between
+runs whose checksum line matches: those played the same battle.
+
+
 Changing them
 -------------
 The scripts are plain Lua: the numbers at the top of each (units per army and

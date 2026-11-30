@@ -372,6 +372,8 @@ tracy-capture -o stress_16.tracy -f &    # optional: saves a trace when the run 
     --map /maps/stress_16/stress_16_scenario.lua --script dev/scenes/stress/stress.lua --ticks 1200
 ```
 
+`air.lua`, `land.lua` and `air_duel.lua` also run as benchmarks with a summary: `--bench air|land|air-duel|all` ([benchmarks.md](benchmarks.md#whole-game-benchmark---bench)).
+
 The other scripts in `dev/scenes/stress/` (each one's header has its command line):
 
 | Script | What |

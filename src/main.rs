@@ -4,6 +4,7 @@
 #![recursion_limit = "256"]
 
 mod audit;
+mod bench;
 mod cli;
 mod render;
 
@@ -109,8 +110,10 @@ fn console_colour(stderr: bool) -> bool {
 }
 
 fn main() -> std::process::ExitCode {
+    // Startup in `--bench`'s summary is from here.
+    let process_start = std::time::Instant::now();
     // Parse first: `--help` and argument errors exit before any setup.
-    let cli = cli::Cli::parse_args();
+    let mut cli = cli::Cli::parse_args();
     if cli.license {
         print!("{}", cli::LICENSE);
         return std::process::ExitCode::SUCCESS;
@@ -142,6 +145,18 @@ fn main() -> std::process::ExitCode {
             }
         };
     }
+    // `--bench`: a stress test's fixed session (`all`: one process per case).
+    let bench = match cli.bench {
+        Some(bench::BenchCase::All) => return bench::run_all(cli.bench_out.as_deref()),
+        Some(case) => match bench::apply(&mut cli, case) {
+            Ok((warmup, ticks)) => Some((case, warmup, ticks)),
+            Err(e) => {
+                eprintln!("--bench: {e}");
+                return std::process::ExitCode::FAILURE;
+            }
+        },
+        None => None,
+    };
     // The in-game Logs window's events: INFO and up (the file log keeps
     // DEBUG), the last 20k. Unbounded at DEBUG it kept every doscript line
     // of the run, formatted on the sim thread as it logged.
@@ -150,7 +165,10 @@ fn main() -> std::process::ExitCode {
 
     // The audit-table run's table owns stdout: anything else the sim logs
     // goes to stderr (the file log keeps everything).
-    let audit_quiet_stdout = cli.audit_table || (cli.audit_test.is_some() && cli.headless);
+    // `--bench`'s summary likewise, and its console shows only errors (its
+    // progress line is on stderr; the log file keeps everything).
+    let audit_quiet_stdout = cli.audit_table || (cli.audit_test.is_some() && cli.headless) || bench.is_some();
+    let console_filter = if bench.is_some() { Targets::new().with_default(LevelFilter::ERROR) } else { ui_filter.clone() };
 
     // A given log that can't be created (a launcher's path to a folder that
     // isn't there) falls back to the default one rather than ending the run.
@@ -188,7 +206,7 @@ fn main() -> std::process::ExitCode {
                 } else {
                     tracing_subscriber::fmt::writer::BoxMakeWriter::new(std::io::stdout)
                 })
-                .with_filter(ui_filter),
+                .with_filter(console_filter),
         )
         // Filtered like the logs: unfiltered, a window's wgpu / naga TRACE
         // events (millions) outran the link to Tracy and the busiest
@@ -302,6 +320,7 @@ fn main() -> std::process::ExitCode {
     // `--audit-test` plays on the audit map, in the repo's test vault.
     let vault = if cli.audit_test.is_some() { Some(std::path::PathBuf::from(audit::VAULT)) } else { cli.vault.clone() };
     let (record, replay) = (cli.record.clone(), cli.replay.clone());
+    let bench_out = cli.bench_out.clone();
     let (keyframes_out, keyframe_every) = (cli.keyframes_out.clone(), cli.keyframe_every);
     if cli.background {
         lower_priority();
@@ -347,6 +366,9 @@ fn main() -> std::process::ExitCode {
                 }
             };
             engine.profile_stages();
+            if let Some((case, warmup, ticks)) = bench {
+                engine.set_bench(engine::bench::Recorder::new(bench::name(case), warmup, ticks, process_start, bench_out.clone()));
+            }
             if let Some(config) = watchdog
                 && let Err(e) = engine.start_watchdog(config) {
                 tracing::warn!("stall watchdog not started: {e}");

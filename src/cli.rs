@@ -376,6 +376,20 @@ pub struct Cli {
     #[arg(long, value_name = "N[@B]", value_parser = parse_audit_key)]
     pub audit_test: Option<String>,
 
+    /// Run a stress test as a benchmark and print a summary (ms per tick:
+    /// mean, percentiles, worst; each stage's share; startup; the checksum
+    /// that says two runs played the same game). Headless, with a fixed
+    /// map, script, seed and length; --ticks sets the measured ticks (after
+    /// the warmup). `all` runs each case in turn, then prints a table.
+    /// Uses a download's stress-tests/ or the repo's dev/scenes/stress.
+    #[arg(long, value_enum, value_name = "CASE", conflicts_with_all = ["map", "script", "armies", "teams", "ai", "no_ai", "faction", "mods", "replay", "net_host", "net_join", "audit_table", "audit_test", "dump_api"])]
+    pub bench: Option<crate::bench::BenchCase>,
+
+    /// With --bench: also write the summary as JSON to this file (`all`: an
+    /// array of every case's).
+    #[arg(long, value_name = "FILE", requires = "bench")]
+    pub bench_out: Option<PathBuf>,
+
     /// Reload game files edited on disk while the game runs (the game's
     /// `/EnableDiskWatch`): scripts (the next `import` runs them again),
     /// blueprints (FAF's `ReloadBlueprint`), models and textures. The
