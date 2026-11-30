@@ -2160,3 +2160,27 @@ fn spawn_command_makes_a_unit_only_with_cheats_on() {
     engine.tick().unwrap();
     assert_eq!(tanks(&engine).len(), before + 1);
 }
+
+/// A formation order to a point off the map is refused as a plain one is
+/// (dev/probes probe_offmappatrol `D`: the real game drops it; LOUD's
+/// perimeter patrols give such points, and its scouts sat on the edge).
+#[test]
+fn formation_orders_off_the_map_are_refused() {
+    if !have_data() {
+        return;
+    }
+    let (engine, tanks, _) = setup(None);
+    let queued = |engine: &engine::Engine| -> Vec<usize> {
+        let c = engine.sim_lua().app_data_ref::<Commands>().unwrap();
+        tanks.iter().map(|&id| c.queue(id).count()).collect()
+    };
+    let lua = engine.sim_lua();
+    let ids: LuaTable = lua.create_sequence_from(tanks.iter().map(|&id| rts_core_engine::engine::api::entity::object(lua, id).unwrap().unwrap())).unwrap();
+    lua.globals().set("probe_tanks", ids).unwrap();
+    lua.load("IssueFormMove(probe_tanks, {400, 0, -100}, 'AttackFormation', 0)").exec().unwrap();
+    assert_eq!(queued(&engine), vec![0; tanks.len()], "off the map: refused");
+    lua.load("IssueFormPatrol(probe_tanks, {400, 0, -100}, 'AttackFormation', 0)").exec().unwrap();
+    assert_eq!(queued(&engine), vec![0; tanks.len()], "a patrol too");
+    lua.load("IssueFormMove(probe_tanks, {400, 0, 600}, 'AttackFormation', 0)").exec().unwrap();
+    assert_eq!(queued(&engine), vec![1; tanks.len()], "on the map: queued");
+}

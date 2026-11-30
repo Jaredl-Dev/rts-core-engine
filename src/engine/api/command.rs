@@ -638,8 +638,15 @@ fn formation(lua: &Lua, name: &'static str, kind: CommandKind) -> LuaResult<()> 
         Status::Implemented,
         false,
         move |lua, (units, target, formation, degrees): (shapes::Units, shapes::OrderTarget, Option<String>, Option<f64>)| {
-            let units = capable(lua, name, units_of(lua, &units)?);
-            issue_formation(lua, &units, kind, target_of(&target)?, formation.as_deref(), degrees)
+            let mut units = capable(lua, name, units_of(lua, &units)?);
+            let target = target_of(&target)?;
+            // The per-unit order check as for `targeted`: a formation order to
+            // a point off the map is refused too (dev/probes
+            // probe_offmappatrol `D`; LOUD's perimeter patrols give such
+            // points, and the scouts used to sit on the map's edge).
+            let all = sorted_unique(&units);
+            units.retain(|&u| !refuses(lua, u, kind, target, false, &all));
+            issue_formation(lua, &units, kind, target, formation.as_deref(), degrees)
         },
     )
 }
@@ -1031,6 +1038,10 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     // A platoon with a formation moves in it: `kind` becomes its `Form*`
     // variant (`formed`), laid out by `formations.lua`.
     fn platoon_issue(lua: &Lua, this: &Obj<moho::Platoon>, units: &[EntityId], kind: CommandKind, formed: Option<CommandKind>, target: CommandTarget) -> LuaResult<CommandHandle> {
+        // The per-unit order check, as for the `Issue*` calls (a point off
+        // the map refused: probe_offmappatrol).
+        let all = sorted_unique(units);
+        let units: &[EntityId] = &units.iter().copied().filter(|&u| !refuses(lua, u, formed.unwrap_or(kind), target, false, &all)).collect::<Vec<_>>();
         let id = crate::engine::api::platoon::live_id(lua, this)?;
         let formation = lua.app_data_ref::<crate::engine::sim::platoon::Platoons>().and_then(|p| p.get(id).and_then(|p| p.formation.clone()));
         match (formed, formation) {
