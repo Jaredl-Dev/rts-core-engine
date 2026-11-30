@@ -8,8 +8,12 @@
 //! one number. The final checksum says whether two runs played the same
 //! game: timings only compare between runs with the same checksum.
 //!
-//! `--bench-graph` draws the per-tick values (ms, each stage's ms and the
-//! entity count) as
+//! The process's CPU and memory are sampled after every tick too (`Usage`):
+//! the CPU time since the last sample over the wall time (cores busy), the
+//! resident memory and the Lua heap. Sampling is outside the timed tick.
+//!
+//! `--bench-graph` draws the per-tick values (ms, each stage's ms, the
+//! entity count, cores busy and memory) as
 //! a self-contained HTML page (`write_graph`, `bench_graph.html`).
 //!
 //! Wall time only, for the report: nothing here reaches sim state. Only a
@@ -46,6 +50,34 @@ fn count_kinds(world: &EntityWorld) -> [u32; ENTITY_KINDS.len()] {
     n
 }
 
+const MIB: f64 = 1024.0 * 1024.0;
+
+/// The process's CPU time and resident memory, read through `sysinfo`
+/// (refreshing only this process: a few microseconds a tick). Its CPU time
+/// is to the millisecond, so a tick's share is noisy: the summary and the
+/// graph sum it over many ticks.
+struct Usage {
+    sys: sysinfo::System,
+    pid: sysinfo::Pid,
+}
+
+impl Usage {
+    fn new() -> Option<Self> {
+        let pid = sysinfo::get_current_pid().ok()?;
+        Some(Self { sys: sysinfo::System::new(), pid })
+    }
+
+    /// The process's CPU time so far (ms, every thread) and resident memory (bytes).
+    fn sample(&mut self) -> Option<(u64, u64)> {
+        self.sys.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&[self.pid]),
+            false,
+            sysinfo::ProcessRefreshKind::nothing().with_cpu().with_memory(),
+        );
+        self.sys.process(self.pid).map(|p| (p.accumulated_cpu_time(), p.memory()))
+    }
+}
+
 /// What `--bench` measures, set before the session starts.
 pub struct Recorder {
     case: String,
@@ -70,6 +102,15 @@ pub struct Recorder {
     /// tick (indexed by `Phase`), warmup first.
     tick_base: Option<[Duration; Phase::COUNT]>,
     stage_ms: Vec<Vec<f32>>,
+    usage: Option<Usage>,
+    /// The last usage sample: when, and the CPU time then.
+    last_usage: Option<(Instant, u64)>,
+    /// Per tick, warmup first: the CPU ms and wall ms since the last sample
+    /// (their ratio is cores busy), resident memory and the Lua heap (MiB).
+    cpu_ms: Vec<u32>,
+    wall_ms: Vec<f32>,
+    rss_mb: Vec<f32>,
+    lua_mb: Vec<f32>,
     out: Option<PathBuf>,
     graph: Option<PathBuf>,
     progress: bool,
@@ -95,6 +136,12 @@ pub struct Report {
     pub wall_s: f64,
     pub checksum: String,
     pub entities_peak: usize,
+    /// The process's mean cores busy over the measured ticks (CPU time over
+    /// wall time, every thread: 1.0 is one core flat out).
+    pub cpu_cores: f64,
+    /// The most resident memory and Lua heap seen after a tick (MiB).
+    pub rss_peak_mb: f64,
+    pub lua_peak_mb: f64,
     pub machine: Machine,
     /// Every tick's ms, warmup first (JSON only: for plotting a run).
     pub tick_ms: Vec<f32>,
@@ -105,6 +152,13 @@ pub struct Report {
     /// Each stage's ms in every tick, warmup first (as `tick_ms`; to the
     /// microsecond), for the stages that took any time, in `Phase` order.
     pub stage_ms: Vec<(String, Vec<f32>)>,
+    /// Per tick (as `tick_ms`): the process's CPU ms and wall ms since the
+    /// last tick's sample (sum them over a stretch for cores busy), its
+    /// resident memory and the Lua heap in MiB. Empty when unreadable.
+    pub cpu_ms: Vec<u32>,
+    pub wall_ms: Vec<f32>,
+    pub rss_mb: Vec<f32>,
+    pub lua_mb: Vec<f32>,
 }
 
 #[derive(Serialize)]
@@ -149,6 +203,12 @@ impl Recorder {
             entity_kinds: std::array::from_fn(|_| Vec::with_capacity((warmup + ticks) as usize)),
             tick_base: None,
             stage_ms: (0..Phase::COUNT).map(|_| Vec::with_capacity((warmup + ticks) as usize)).collect(),
+            usage: Usage::new(),
+            last_usage: None,
+            cpu_ms: Vec::with_capacity((warmup + ticks) as usize),
+            wall_ms: Vec::with_capacity((warmup + ticks) as usize),
+            rss_mb: Vec::with_capacity((warmup + ticks) as usize),
+            lua_mb: Vec::with_capacity((warmup + ticks) as usize),
             out,
             graph,
             progress: std::io::stderr().is_terminal(),
@@ -158,7 +218,9 @@ impl Recorder {
     /// Before tick `tick` runs.
     pub fn before(&mut self, tick: u64, lua: &Lua) {
         if self.first_tick.is_none() {
-            self.first_tick = Some(Instant::now());
+            let now = Instant::now();
+            self.first_tick = Some(now);
+            self.last_usage = self.usage.as_mut().and_then(Usage::sample).map(|(cpu, _)| (now, cpu));
         }
         self.tick_base = lua.app_data_ref::<StageTimes>().map(|t| t.run_totals());
         if tick == self.first_measured_tick {
@@ -184,10 +246,23 @@ impl Recorder {
                 series.push(to_us(ms(end[i].saturating_sub(base[i]))));
             }
         }
+        self.sample_usage(lua);
         if self.progress && tick % 20 == 0 {
             let (phase, done, of) = if tick <= self.warmup { ("warmup", tick, self.warmup) } else { ("measuring", tick - self.warmup, self.ticks) };
             eprint!("\r  {} {phase} {done}/{of}  {:.1} ms/tick  {entities} entities   ", self.case, ms(took));
         }
+    }
+
+    /// The process's CPU and memory after a tick.
+    fn sample_usage(&mut self, lua: &Lua) {
+        let (Some(usage), Some((then, cpu_then))) = (self.usage.as_mut(), self.last_usage) else { return };
+        let Some((cpu, rss)) = usage.sample() else { return };
+        let now = Instant::now();
+        self.cpu_ms.push(u32::try_from(cpu.saturating_sub(cpu_then)).unwrap_or(u32::MAX));
+        self.wall_ms.push(to_us(ms(now - then)));
+        self.rss_mb.push(mb(rss as f64));
+        self.lua_mb.push(mb(lua.used_memory() as f64));
+        self.last_usage = Some((now, cpu));
     }
 
     /// The run ended (all its ticks, or the game ended): the summary.
@@ -214,6 +289,12 @@ impl Recorder {
         let pct = |p: f64| sorted.get(((sorted.len() as f64 * p).ceil() as usize).saturating_sub(1)).map_or(0.0, |d| ms(*d));
         let (worst_i, worst) = self.samples.iter().enumerate().max_by_key(|s| *s.1).map_or((0, Duration::ZERO), |(i, d)| (i, *d));
         let mean = |s: &[Duration]| if s.is_empty() { 0.0 } else { ms(s.iter().sum()) / s.len() as f64 };
+        // Cores busy over the measured ticks (all of them when the usage
+        // samples are short: one went unread).
+        let measured = if self.cpu_ms.len() == self.warmup_samples.len() + self.samples.len() { self.warmup_samples.len() } else { 0 };
+        let cpu: f64 = self.cpu_ms[measured.min(self.cpu_ms.len())..].iter().map(|v| f64::from(*v)).sum();
+        let wall: f64 = self.wall_ms[measured.min(self.wall_ms.len())..].iter().map(|v| f64::from(*v)).sum();
+        let peak = |s: &[f32]| s.iter().fold(0.0f64, |a, v| a.max(f64::from(*v)));
         let report = Report {
             case: self.case,
             warmup_ticks: self.warmup_samples.len() as u64,
@@ -231,6 +312,9 @@ impl Recorder {
             wall_s: (now - self.process_start).as_secs_f64(),
             checksum: format!("{checksum:016x}"),
             entities_peak: self.entities_peak,
+            cpu_cores: if wall > 0.0 { cpu / wall } else { 0.0 },
+            rss_peak_mb: peak(&self.rss_mb),
+            lua_peak_mb: peak(&self.lua_mb),
             machine: Machine::this(),
             tick_ms: self.warmup_samples.iter().chain(&self.samples).map(|d| to_us(ms(*d))).collect(),
             entities: self.entities,
@@ -239,6 +323,10 @@ impl Recorder {
                 .filter(|(_, s)| s.iter().any(|v| *v > 0.0))
                 .map(|(i, s)| (format!("{:?}", Phase::at(i)), s))
                 .collect(),
+            cpu_ms: self.cpu_ms,
+            wall_ms: self.wall_ms,
+            rss_mb: self.rss_mb,
+            lua_mb: self.lua_mb,
         };
         println!("{}", report.text());
         if let Some(path) = &self.out {
@@ -286,10 +374,16 @@ impl Report {
         let short = if self.ticks < self.ticks_asked { format!(" (the game ended after {} of {})", self.ticks, self.ticks_asked) } else { String::new() };
         let stages = self.stages.iter().take(8).map(|(s, v)| format!("{s}={v:.2}")).collect::<Vec<_>>().join(" ");
         let warmup = if self.warmup_ticks > 0 { format!("\n  warmup    mean {:.2} ms/tick", self.warmup_mean_ms) } else { String::new() };
+        let process = if self.rss_peak_mb > 0.0 {
+            let share = if m.threads > 0 { format!(" ({:.0}% of {} threads)", 100.0 * self.cpu_cores / m.threads as f64, m.threads) } else { String::new() };
+            format!("\n  process   {:.2} cores busy{share}, memory at most {:.0} MiB (Lua heap {:.0} MiB)", self.cpu_cores, self.rss_peak_mb, self.lua_peak_mb)
+        } else {
+            String::new()
+        };
         format!(
             "bench {}: {} ticks after {} warmup{short}, {} entities at most\n\
              \x20 ms/tick   mean {:.2}  p50 {:.2}  p95 {:.2}  p99 {:.2}  worst {:.2} (tick {}){warmup}\n\
-             \x20 stages    {stages}\n\
+             \x20 stages    {stages}{process}\n\
              \x20 time      startup {:.1} s, whole run {:.1} s\n\
              \x20 checksum  {}  (runs only compare when this matches)\n\
              \x20 machine   {}, {} threads, {} {}, build {}",
@@ -304,6 +398,11 @@ impl Report {
 
 fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
+}
+
+/// Bytes to MiB, to a tenth.
+fn mb(bytes: f64) -> f32 {
+    ((bytes / MIB * 10.0).round() / 10.0) as f32
 }
 
 /// `ms` to the microsecond, for the per-tick series (shorter JSON).
@@ -331,12 +430,14 @@ mod tests {
 
     #[test]
     fn the_graph_carries_the_data_inside_its_script() {
-        let report = serde_json::json!({ "case": "air</script>", "tick_ms": [1.5, 2.0], "entities": [10, 12], "stage_ms": [["Movement", [0.5, 0.75]]] });
+        let report = serde_json::json!({ "case": "air</script>", "tick_ms": [1.5, 2.0], "entities": [10, 12], "stage_ms": [["Movement", [0.5, 0.75]]], "cpu_ms": [3, 4], "rss_mb": [512.5, 520.0] });
         let html = graph_html(&serde_json::to_string(&[report]).unwrap());
         assert!(!html.contains("/*DATA*/"));
         assert!(html.contains(r#""tick_ms":[1.5,2.0]"#));
         assert!(html.contains(r#""entities":[10,12]"#));
         assert!(html.contains(r#""stage_ms":[["Movement",[0.5,0.75]]]"#));
+        assert!(html.contains(r#""cpu_ms":[3,4]"#));
+        assert!(html.contains(r#""rss_mb":[512.5,520.0]"#));
         // Only the page's own closing tag.
         assert_eq!(html.matches("</script>").count(), include_str!("bench_graph.html").matches("</script>").count());
     }

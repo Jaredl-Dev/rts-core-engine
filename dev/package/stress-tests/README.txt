@@ -47,8 +47,9 @@ AI, a few minutes to run); --bench all runs each in turn and prints a table. --t
 runs whose checksum line matches: those played the same battle.
 
 Add --bench-graph bench.html for a page of graphs (open it in a browser):
-the time each tick took, split by which part of the sim took it, and the
-number of units, projectiles and props, over the whole run.
+the time each tick took, split by which part of the sim took it, the
+number of units, projectiles and props, and how many CPU cores and how much
+memory the game used, over the whole run.
 
 
 Changing them

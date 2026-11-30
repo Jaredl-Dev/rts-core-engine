@@ -183,10 +183,10 @@ pub fn run_all(out: Option<&Path>, graph: Option<&Path>) -> std::process::ExitCo
         println!();
     }
     let _ = std::fs::remove_dir_all(&dir);
-    println!("{:<10} {:>8} {:>8} {:>8} {:>8} {:>9}  checksum", "case", "mean", "p50", "p95", "p99", "worst");
+    println!("{:<10} {:>8} {:>8} {:>8} {:>8} {:>9} {:>6} {:>8}  checksum", "case", "mean", "p50", "p95", "p99", "worst", "cores", "MiB");
     for r in &reports {
         let f = |k: &str| r[k].as_f64().unwrap_or(0.0);
-        println!("{:<10} {:>8.2} {:>8.2} {:>8.2} {:>8.2} {:>9.2}  {}", r["case"].as_str().unwrap_or("?"), f("mean_ms"), f("p50_ms"), f("p95_ms"), f("p99_ms"), f("worst_ms"), r["checksum"].as_str().unwrap_or("?"));
+        println!("{:<10} {:>8.2} {:>8.2} {:>8.2} {:>8.2} {:>9.2} {:>6.2} {:>8.0}  {}", r["case"].as_str().unwrap_or("?"), f("mean_ms"), f("p50_ms"), f("p95_ms"), f("p99_ms"), f("worst_ms"), f("cpu_cores"), f("rss_peak_mb"), r["checksum"].as_str().unwrap_or("?"));
     }
     if let Some(path) = out {
         let json = serde_json::to_string_pretty(&reports).unwrap_or_default();
