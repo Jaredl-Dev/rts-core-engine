@@ -458,8 +458,6 @@ What runs differently on game code that isn't FAF's (`engine::game_code::GameCod
 | `--session`: the AI, when the code's lobby list has no 'adaptive' | - | its first ('loud') | its first |
 | `--session`: LOUD's slot fields (`PlayerCount`, `WheelColor`, `Mult`, `ACT`) | no | yes | no |
 
-LOUD's spawn menu (Alt-F2, its lobby's "Enable User Spawn/Cheat Menu") is the base game's: the engine opens it at the mouse and spawns through the `CreateUnit` console command, with cheats on (`--session` has them). Pick your own army with `--player 1`: an observer's menu has no army to spawn for.
-
 LOUD's AI logs a lot when asked: set `ScenarioInfo.EngineerDialog`, `PriorityDialog`,
 `DisplayFactoryBuilds`, `PlatoonDialog` or `InstanceDialog` to `true` in a `--script`.
 
