@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Benchmark</title>
 <!-- `--bench-graph`'s page (src/engine/bench.rs, write_graph): each case's
-     ms per tick and entity count. The reports are the JSON in #data. -->
+     ms per tick, entity count, cores busy and memory. The reports are the
+     JSON in #data. -->
 <style>
 .viz-root {
   color-scheme: light;
@@ -127,12 +128,14 @@ function niceTicks(max, count) {
 // The sim's full Lua collection, the usual slowest tick, runs every this
 // many ticks (sim::gc::EVERY).
 const GC_EVERY = 100;
+// The fewest ticks cores busy is worked out over (see `bucket`).
+const CORE_WINDOW = 10;
 
 // Buckets of consecutive ticks: at most MAX_BUCKETS, so an hour's 36,000
 // ticks still draw as a line. Past half a GC period a bucket is whole GC
 // periods, so each holds the same number of collections (otherwise the
 // slowest-tick band flickers between buckets with one and without).
-function bucket(ms, ents, groups, kinds) {
+function bucket(ms, ents, groups, kinds, use) {
   const n = ms.length, out = [];
   const per = n / MAX_BUCKETS;
   const size = per <= 1 ? 1 : per >= GC_EVERY / 2 ? Math.ceil(per / GC_EVERY) * GC_EVERY : Math.ceil(per);
@@ -146,8 +149,18 @@ function bucket(ms, ents, groups, kinds) {
     }
     // Ticks are numbered from 1.
     const mean = series => { let t = 0; for (let i = lo; i < hi; i++) t += series[i] || 0; return t / (hi - lo); };
+    // Cores busy: CPU time over wall time, over at least CORE_WINDOW ticks
+    // around the bucket (a tick's CPU time is only to the millisecond).
+    // Memory: the bucket's most.
+    let cpu = 0, wall = 0, rss = 0, lua = 0;
+    if (use) {
+      const mid = (lo + hi) / 2, half = Math.max(hi - lo, CORE_WINDOW) / 2;
+      for (let i = Math.max(0, Math.floor(mid - half)); i < Math.min(n, Math.ceil(mid + half)); i++) { cpu += use.cpu[i] || 0; wall += use.wall[i] || 0; }
+      for (let i = lo; i < hi; i++) { if (use.rss[i] > rss) rss = use.rss[i]; if (use.lua[i] > lua) lua = use.lua[i]; }
+    }
     out.push({ first: lo + 1, last: hi, mean: sum / (hi - lo), min, max, maxTick: maxAt + 1, ents: ents.length ? eMax : null,
-      stages: groups.map(g => mean(g.ms)), kinds: kinds.map(k => mean(k.ms)) });
+      stages: groups.map(g => mean(g.ms)), kinds: kinds.map(k => mean(k.ms)),
+      cores: wall > 0 ? cpu / wall : null, rss, lua });
   }
   return out;
 }
@@ -190,6 +203,10 @@ function renderCase(r) {
   stat(`${fmt(r.worst_ms)} ms`, `worst (tick ${int(r.worst_tick)})`);
   stat(int(r.entities_peak), "entities at most");
   stat(`${fmt(r.wall_s, 1)} s`, `whole run (startup ${fmt(r.startup_s, 1)} s)`);
+  if (r.rss_peak_mb > 0) {
+    stat(fmt(r.cpu_cores), m.threads ? `cores busy (${fmt(100 * r.cpu_cores / m.threads, 0)}% of ${m.threads})` : "cores busy");
+    stat(`${int(r.rss_peak_mb)} MiB`, `memory at most (Lua heap ${int(r.lua_peak_mb)})`);
+  }
   sec.append(stats);
 
   if (n === 0) { sec.append(el("p", { class: "meta" }, "No ticks recorded.")); return sec; }
@@ -204,7 +221,10 @@ function renderCase(r) {
   if (otherNames.length) groups.push({ name: "Other", color: "var(--other)", ms: otherMs, of: otherNames });
   const shown = groups.filter(g => g.ms);
   const kinds = (r.entity_kinds || []).map(([name, series]) => ({ name, label: KIND_LABELS[name] || name, color: KIND_COLORS[name] || "var(--other)", ms: series }));
-  const bs = bucket(ms, ents, shown, kinds);
+  // Older reports have no usage series.
+  const hasUse = (r.cpu_ms || []).length === n && (r.wall_ms || []).length === n;
+  const use = hasUse ? { cpu: r.cpu_ms, wall: r.wall_ms, rss: r.rss_mb || [], lua: r.lua_mb || [] } : null;
+  const bs = bucket(ms, ents, shown, kinds, use);
   const perBucket = bs[0].last - bs[0].first + 1;
 
   // ms per tick: each bucket's mean, and its fastest to slowest tick as a band.
@@ -286,11 +306,50 @@ function renderCase(r) {
     c2.svg.append(el("svg:path", { d: path(bs.map(b => [bx(b), c2.y(b.ents)])), fill: "none", stroke: "var(--series-1)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
     const p2 = el("div", { class: "plot" }); p2.append(c2.svg); sec.append(p2);
   }
+  // A chart of lines (`series`: label, colour, each bucket's value), with
+  // `yTop` its least top; `ref` a dashed line, drawn when the values reach it.
+  const lineChart = (title, series, height, yTop, yLabel, ref) => {
+    const t = el("div", { class: "chart-title" }, title);
+    const lg = el("div", { class: "legend" });
+    for (const s of series) {
+      const sp = el("span"), k = el("svg:svg", { width: 18, height: 10, viewBox: "0 0 18 10" });
+      k.append(el("svg:line", { x1: 1, x2: 17, y1: 5, y2: 5, stroke: s.color, "stroke-width": 2, "stroke-linecap": "round" }));
+      sp.append(k, document.createTextNode(s.label)); lg.append(sp);
+    }
+    const top = Math.max(yTop, ...series.flatMap(s => bs.map(s.value)));
+    const yTicks = niceTicks(top, 4);
+    if (ref && ref.value > yTicks[yTicks.length - 1]) ref = null;
+    if (ref) {
+      const sp = el("span"), k = el("svg:svg", { width: 18, height: 10, viewBox: "0 0 18 10" });
+      k.append(el("svg:line", { x1: 1, x2: 17, y1: 5, y2: 5, stroke: "var(--ref)", "stroke-width": 1, "stroke-dasharray": "3 3" }));
+      sp.append(k, document.createTextNode(ref.label)); lg.append(sp);
+    }
+    t.append(lg); sec.append(t);
+    const c = chart(height, n, yTicks[yTicks.length - 1], yTicks, yLabel);
+    if (warmup > 0) c.svg.append(el("svg:rect", { x: x(1), y: PAD.t, width: Math.max(0, x(warmup + 0.5) - x(1)), height: c.ih, fill: "var(--warmup)" }));
+    if (ref) {
+      const ry = c.y(ref.value);
+      c.svg.append(el("svg:line", { x1: PAD.l, x2: W - PAD.r, y1: ry, y2: ry, stroke: "var(--ref)", "stroke-width": 1, "stroke-dasharray": "3 3", opacity: 0.7 }));
+    }
+    for (const s of series) {
+      c.svg.append(el("svg:path", { d: path(bs.map(b => [bx(b), c.y(s.value(b))])), fill: "none", stroke: s.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+    }
+    const p = el("div", { class: "plot" }); p.append(c.svg); sec.append(p);
+    return c;
+  };
+  // Cores busy, against the machine's threads; memory, resident and Lua's.
+  const threads = m.threads || 0;
+  const c5 = use ? lineChart("Cores busy (the process's CPU time over wall time)", [{ label: "cores", color: "var(--series-1)", value: b => b.cores || 0 }],
+    170, 1, v => `${+v.toFixed(1)}`, threads ? { value: threads, label: `all ${threads} threads` } : null) : null;
+  const c6 = use && r.rss_mb ? lineChart("Memory (MiB)", [
+    { label: "resident (the whole process)", color: "var(--s2)", value: b => b.rss },
+    { label: "Lua heap", color: "var(--s3)", value: b => b.lua },
+  ], 170, 1, v => int(v)) : null;
   const caption = el("p", { class: "meta" }, `x axis: sim tick (10 a second; ${gameTime(n)} of game time).`);
   sec.append(caption);
 
   // The crosshair: one hairline through both charts, one readout.
-  const charts = [c1, c3, c4, c2].filter(Boolean);
+  const charts = [c1, c3, c4, c2, c5, c6].filter(Boolean);
   const plots = [...sec.querySelectorAll(".plot")];
   const lines = charts.map(c => { const l = el("svg:line", { class: "cross", y1: PAD.t, y2: PAD.t + c.ih, visibility: "hidden" }); c.svg.append(l); return l; });
   const dots = [c1, c2].filter(Boolean).map(c => { const d = el("svg:circle", { r: 4, fill: "var(--series-1)", stroke: "var(--surface-1)", "stroke-width": 2, visibility: "hidden" }); c.svg.append(d); return d; });
@@ -326,6 +385,16 @@ function renderCase(r) {
       for (let ki = kinds.length - 1; ki >= 0; ki--) tip.append(row(int(b.kinds[ki]), kinds[ki].name, true, kinds[ki].color));
     }
     if (c2) tip.append(row(int(b.ents), b.first === b.last ? "entities" : "entities (most)", true));
+    if (c5) {
+      const span = Math.max(b.last - b.first + 1, CORE_WINDOW);
+      tip.append(el("div", { class: "h" }, b.last - b.first + 1 >= CORE_WINDOW ? "process" : `process (cores over ~${span} ticks)`));
+      tip.append(row(`${fmt(b.cores)} cores`, threads ? `busy (${fmt(100 * b.cores / threads, 0)}%)` : "busy", true));
+    }
+    if (c6) {
+      const most = b.first === b.last ? "" : " (most)";
+      tip.append(row(`${int(b.rss)} MiB`, `resident${most}`, true, "var(--s2)"));
+      tip.append(row(`${int(b.lua)} MiB`, `Lua heap${most}`, true, "var(--s3)"));
+    }
     tip.style.display = "block";
     const pr = p1.getBoundingClientRect(), left = cx * rect.width / W;
     tip.style.left = `${left + 14 + tip.offsetWidth > pr.width ? left - 14 - tip.offsetWidth : left + 14}px`;
