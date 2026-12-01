@@ -816,10 +816,17 @@ impl PlayerControl {
     /// selection splits (0x103e7960): units that can move and aren't on
     /// ground fire (fire state 2, UserUnit +0x1b8) attack-move there, the
     /// rest attack the ground.
+    ///
+    /// Ours, not measured (the real game's clicks couldn't be probed):
+    /// - a click whose pick finds only a prop (a tree, a rock) counts as a
+    ///   click on the ground there. The real game's aircraft drop an attack
+    ///   on a prop at once and its tanks shoot the tree (FAF probe
+    ///   probe_rf_combat), neither of which a player clicking at a bomber
+    ///   over a forest means.
     #[allow(clippy::too_many_arguments)]
     fn attack_mode(&mut self, scene: &World, units: &[EntityView], target: Option<EntityView>, ground: Vec3, queue: bool, formation: Option<String>, facing: Option<i32>) {
         use crate::engine::snapshot::order_flags as of;
-        if let Some(t) = target {
+        if let Some(t) = target.filter(|t| t.kind != ViewKind::Prop) {
             let ids: Vec<u32> = units.iter().map(|u| u.id).collect();
             self.send_split(scene, &ids, CommandKind::Attack, CommandTarget::Entity(t.id), queue, None, None, None, 0);
             self.markers.push(Marker { at: Vec3::from_array(t.position), kind: CommandKind::Attack, when: Instant::now() });
@@ -955,8 +962,9 @@ impl PlayerControl {
             kind,
             CommandKind::Attack | CommandKind::Guard | CommandKind::Repair | CommandKind::Reclaim | CommandKind::Capture | CommandKind::TransportLoadUnits | CommandKind::TransportReverseLoadUnits
         );
+        // (An attack onto a prop is the ground there: `attack_mode`.)
         let target = match under {
-            Some(t) if takes_entity => CommandTarget::Entity(t.id),
+            Some(t) if takes_entity && !(kind == CommandKind::Attack && t.kind == ViewKind::Prop) => CommandTarget::Entity(t.id),
             _ => CommandTarget::Ground(FxVec3::from_f64(ground.x as f64, ground.y as f64, ground.z as f64)),
         };
         let ids = self.selection.clone();

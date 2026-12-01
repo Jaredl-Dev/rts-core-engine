@@ -21,6 +21,11 @@ use super::scene::Ghost;
 /// Seconds per sim tick at normal speed.
 const TICK_SECONDS: f32 = 0.1;
 
+/// How many screen pixels a click may miss a unit's click box by and still
+/// pick it ([`World::pick_boxes`]). Ours: moho's pick volume is a few pixels
+/// across, size not documented.
+const PICK_SLACK_PX: f32 = 4.0;
+
 /// What one snapshot brings the GPU side, in order: the snapshot (shared
 /// with the [`World`]) and what was taken out of it for the GPU.
 #[derive(Clone)]
@@ -923,7 +928,11 @@ impl World {
     /// camera ray through (px, py) enters, the one whose position projects
     /// nearest (px, py); props (their collision boxes) only when no unit is
     /// hit. Boxes are at least 0.6 each side across, so small units stay
-    /// clickable (ours: moho picks with a volume of a few pixels, a ray here).
+    /// clickable. Moho tests a pick volume a few pixels across, not a ray;
+    /// its size isn't documented (FA-Binary-Patches, FAF), so ours pads
+    /// each unit's box by [`PICK_SLACK_PX`] screen pixels at its distance
+    /// (a click just off a moving bomber still finds it, not the tree
+    /// under it). Props get no slack.
     fn pick_boxes(&self, px: f32, py: f32, screen: [f32; 2], view_proj: Mat4) -> Option<u32> {
         use super::selection_box::{pick_box, ray_enters, unit_box};
         let inv = view_proj.inverse();
@@ -951,6 +960,20 @@ impl World {
                 Some(_) => self.mesh_reach[e.mesh as usize] * e.scale[0].abs().max(e.scale[1].abs()).max(e.scale[2].abs()),
                 None => Vec3::from_array(e.center).length() + Vec3::from_array(e.half).length(),
             } * widen + 0.9;
+            // A screen pixel's size at its distance, for the slack.
+            let slack = if prop {
+                0.0
+            } else {
+                let clip = view_proj * Vec3::from_array(e.position).extend(1.0);
+                if clip.w <= 0.0 {
+                    continue;
+                }
+                let ndc = clip.truncate() / clip.w;
+                let a = inv.project_point3(ndc);
+                let b = inv.project_point3(ndc + Vec3::new(2.0 / screen[0].max(1.0), 0.0, 0.0));
+                (b - a).length() * PICK_SLACK_PX
+            };
+            let reach = reach + slack;
             let to_origin = Vec3::from_array(e.position) - near;
             let along = to_origin.dot(dir);
             if (to_origin - dir * along).length_squared() > reach * reach {
@@ -962,6 +985,9 @@ impl World {
                 let c = (min[k] + max[k]) * 0.5;
                 let h = ((max[k] - min[k]) * 0.5).max(0.6);
                 (min[k], max[k]) = (c - h, c + h);
+            }
+            for k in 0..3 {
+                (min[k], max[k]) = (min[k] - slack, max[k] + slack);
             }
             if ray_enters(near, dir, min, max).is_none() {
                 continue;
