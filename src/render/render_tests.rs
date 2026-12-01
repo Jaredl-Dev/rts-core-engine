@@ -1695,6 +1695,7 @@ fn spread_orders_command_graph_images() {
     let mut selection: Vec<u32> = ids.sequence_values::<u32>().map(Result::unwrap).collect();
     selection.sort_unstable();
     h.input.selection = selection.clone();
+    h.input.show_orders = true;
     h.request.lock().unwrap().selection = selection;
     h.ticks(3);
     h.settle();
@@ -2371,6 +2372,14 @@ fn selected_orders_draw_the_command_graph() {
     h.ticks(3);
     h.settle();
     h.ticks(2);
+    // Without Shift: no lines, waypoints or sites (the base game's), but
+    // the queued builds' ghosts.
+    let g = h.scene.graph(0).expect("view prepared");
+    assert!(g.waypoints.is_empty() && g.lines.is_empty() && g.sites.is_empty(), "no command graph without Shift");
+    assert_eq!(g.brackets, 3, "brackets show anyway");
+    assert_eq!(h.scene.queued_ghosts(), 2, "ghosts show anyway");
+    h.input.show_orders = true;
+    h.ticks(2);
     let kinds: Vec<u8> = h.scene.graph(0).expect("view prepared").waypoints.iter().map(|w| w.kind).collect();
     use crate::engine::sim::command::CommandKind as K;
     assert_eq!(kinds.iter().filter(|&&k| matches!(K::from_u8(k), Some(K::Move | K::FormMove | K::Patrol | K::FormPatrol))).count(), 3, "one waypoint per shared order: {kinds:?}");
@@ -2397,6 +2406,67 @@ fn selected_orders_draw_the_command_graph() {
     assert!(failed.is_empty(), "command graph assets load: {failed:?}");
 }
 
+/// Queued builds show as ghosts whether or not their engineer is
+/// selected (the base game: `probe_rf_visual2` `eng-unsel`), once per
+/// order, only the viewing army's.
+#[test]
+fn queued_builds_ghost_unselected() {
+    let Some(mut h) = Harness::new(None, false, None) else { return };
+    h.engine
+        .sim_lua()
+        .load(
+            "local e = CreateUnitHPR('uel0105', 'ARMY_1', 372, GetTerrainHeight(372, 590), 590, 0, 0, 0)
+             local f = CreateUnitHPR('uel0105', 'ARMY_1', 374, GetTerrainHeight(374, 590), 590, 0, 0, 0)
+             IssueBuildMobile({ e, f }, Vector(400, GetTerrainHeight(400, 610), 610), 'ueb1101', {})
+             IssueBuildMobile({ e }, Vector(410, GetTerrainHeight(410, 610), 610), 'ueb1101', {})
+             local x = CreateUnitHPR('uel0105', 'ARMY_2', 472, GetTerrainHeight(472, 590), 590, 0, 0, 0)
+             IssueBuildMobile({ x }, Vector(480, GetTerrainHeight(480, 610), 610), 'ueb1101', {})",
+        )
+        .exec()
+        .expect("spawn");
+    h.request.lock().unwrap().view_army = Some(1);
+    h.ticks(3);
+    h.settle();
+    h.ticks(2);
+    let builds = h.world.debug().map(|d| d.queued_builds.clone()).unwrap_or_default();
+    assert_eq!(builds.len(), 2, "the shared order once, ARMY_2's not at all: {builds:?}");
+    assert!(builds.iter().all(|b| b.position[0] < 450.0), "{builds:?}");
+    assert_eq!(h.scene.queued_ghosts(), 2, "both drawn with nothing selected");
+}
+
+/// An order just given draws at once, before the sim has it: a build's
+/// ghost always, a move's waypoint with the command graph shown
+/// (`pending_orders`).
+#[test]
+fn orders_draw_before_the_sim_has_them() {
+    let Some(mut h) = Harness::new(None, false, None) else { return };
+    let id: u32 = h.engine.sim_lua().load("return tonumber(CreateUnitHPR('uel0105', 'ARMY_1', 372, GetTerrainHeight(372, 590), 590, 0, 0, 0):GetEntityId())").eval().expect("spawn");
+    h.request.lock().unwrap().view_army = Some(1);
+    h.ticks(3);
+    h.settle();
+    assert_eq!(h.scene.queued_ghosts(), 0);
+    use crate::engine::sim::command::{CommandKind, CommandTarget};
+    let at = |x: f64, z: f64| CommandTarget::Ground(crate::engine::sim::math::FxVec3::from_f64(x, 20.0, z));
+    let tick = h.world.latest.as_ref().map_or(0, |l| l.tick);
+    let (bps, skirts) = (h.world.blueprints.clone(), h.world.blueprint_skirts.clone());
+    let entities = h.world.entities().to_vec();
+    let mut pending = crate::render::pending_orders::PendingOrders::default();
+    pending.add(CommandKind::BuildMobile, at(400.0, 610.0), false, Some("ueb1101"), &[id], tick, bps.as_deref().map(|b| b.as_slice()), skirts.as_deref().map(|b| b.as_slice()), &entities);
+    pending.add(CommandKind::Move, at(420.0, 640.0), true, None, &[id], tick, None, None, &entities);
+    h.input.pending_orders = pending;
+    // A frame, no sim tick: the ghost shows; the move's waypoint only with
+    // the graph shown.
+    h.frame();
+    h.settle();
+    assert_eq!(h.scene.queued_ghosts(), 1, "the build's ghost, ahead of the sim");
+    assert!(h.scene.graph(0).expect("view prepared").waypoints.is_empty());
+    h.input.show_orders = true;
+    h.frame();
+    let mut kinds: Vec<u8> = h.scene.graph(0).expect("view prepared").waypoints.iter().map(|w| w.kind).collect();
+    kinds.sort_unstable();
+    assert_eq!(kinds, vec![CommandKind::Move as u8, CommandKind::BuildMobile as u8], "both waypoints, ahead of the sim");
+}
+
 /// Holding Shift shows existing orders (issue #9): the command graph draws
 /// every unit of the player's army with orders, not only the selection's,
 /// and never another army's.
@@ -2420,6 +2490,7 @@ fn shift_shows_the_armys_orders() {
     let ids: Vec<u32> = ids.sequence_values::<u32>().map(Result::unwrap).collect();
     let (a, b, c) = (ids[0], ids[1], ids[2]);
     h.input.selection = vec![a];
+    h.input.show_orders = true;
     {
         let mut r = h.request.lock().unwrap();
         r.selection = vec![a];
@@ -3114,6 +3185,7 @@ fn shared_build_eta() {
     let mut selection: Vec<u32> = ids.sequence_values::<u32>().map(Result::unwrap).collect();
     selection.sort_unstable();
     h.input.selection = selection.clone();
+    h.input.show_orders = true;
     h.request.lock().unwrap().selection = selection;
     h.ticks(10);
     h.settle();

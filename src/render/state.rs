@@ -113,6 +113,8 @@ pub struct RenderState {
     /// there, the snapshot tick then). It draws there until a snapshot shows
     /// the move (the sim takes it a tick or more later).
     pub command_moved: Option<(u32, CommandTarget, [f32; 3], u64)>,
+    /// Orders just given, drawn until a snapshot shows them.
+    pub pending_orders: crate::render::pending_orders::PendingOrders,
     /// The window resized since the interface was last told.
     pub ui_resized: bool,
     /// Physical pixels per logical pixel (the window's scale factor, the
@@ -541,6 +543,7 @@ impl RenderState {
             hover_command: None,
             command_drag: None,
             command_moved: None,
+            pending_orders: Default::default(),
             tracks: Vec::new(),
             projectile_follows: Vec::new(),
             camera_moves: Vec::new(),

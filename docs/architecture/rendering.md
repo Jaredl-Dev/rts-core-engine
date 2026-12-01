@@ -72,7 +72,7 @@ Every wgpu object is labelled, and the labels reach the backend, so a frame capt
 A frame's command buffers, in submit order:
 - `frame: start (GPU timing)`: the start of the GPU timing bracket (`GPU timing: frame start`, on adapters with timestamp queries; `GPU timing: frame end` closes it in the last buffer).
 - `frame: shadows + terrain normals`: one pass per sun cascade (`shadows: cascade 0 (near)` ...), then `terrain: normals + depth` (groups `terrain`, `decals: map`, `decals: sim (scorch marks, ...)`, `decals: interface`), then the ground-depth copy for the range overlays.
-- `frame: world`: the `world` pass, in debug groups in draw order: `sky`, `terrain` (then the albedo decals and `splats`), `boxes (models still loading) + icons`, `models`, `particles: underwater`, `water`, `models: shields + effect techniques`, then (after `ranges: mask` and `ranges: composite`, or the refraction copy, each resuming the pass as `world (after ...)`) `particles: beams`, `particles`, `particles: lights`, `ghosts: queued builds`, `resource icons`, `command graph (order lines)`, `debug lines`, `ghosts: placement`.
+- `frame: world`: the `world` pass, in debug groups in draw order: `sky`, `terrain` (then the albedo decals and `splats`), `boxes (models still loading) + icons`, `models`, `particles: underwater`, `water`, `models: shields + effect techniques`, then (after `ranges: mask` and `ranges: composite`, or the refraction copy, each resuming the pass as `world (after ...)`) `particles: beams`, `particles`, `particles: lights`, `ghosts: queued builds`, `resource icons`, `command graph: build sites`, then (only while order lines show: the pass `command graph: order lines` into the line layer, resuming as `world (after order lines)`) `command graph: line layer`, `command graph: waypoints + brackets`, `debug lines`, `ghosts: placement`.
 - `frame: post (bloom, SMAA)`: group `bloom` (`bloom: copy glow`, the blur passes), `bloom: add to frame`, then `SMAA: edges`, `SMAA: blend weights`, `SMAA: resolve`.
 - `frame: overlays + interface + debug windows`: `world overlays (selection, drag box)`, `interface`, `debug windows (egui)`.
 
@@ -141,6 +141,24 @@ Scripts' lines and circles: the sim's debug canvas (`DrawLine`, `DrawLinePop`, `
 ## Command graph (`render/command_graph.rs`)
 The selected units' queued orders, as moho draws them: order lines (unit to
 its first waypoint, then waypoint to waypoint) and a waypoint icon per order.
+Only while Shift is held (then the whole army's, `DebugRequest::all_orders`)
+or a waypoint is being dragged (`FrameInput::show_orders`): the base game
+shows a selection's lines, waypoints, ETAs and build sites only with Shift
+(real game, `probe_rf_visual2` `move-far-live`, `eng-sel-live`: 25 selected
+tanks and a selected engineer with sim-given orders, no Shift, none of it).
+Not checked: whether a click's own order shows its line for a moment (the
+probe's orders came from the sim). Queued builds' ghosts and selection
+brackets show regardless.
+
+Orders the player has just given draw at once, ahead of the sim
+(`render/pending_orders.rs`): a command runs a tick or more after the click
+(stamped for the next tick locally, the input delay later online), so each
+order sent (`player::Issued`) draws from the local command (its build's ghost
+always, its line and waypoint while the graph shows, after the units' orders
+when shift-queued, in their place when not) until a snapshot shows it (the
+build queued at its site or its structure started there, or a unit of the
+order with a waypoint of its kind there), or for at most 30 sim ticks if the
+sim refuses it. Drawn ahead, a waypoint has no ETA label. Render-side only.
 Only the viewing player's side's orders show (allies included): a selected
 enemy has no command graph, inspector path or queue for the interface;
 observers see every army's.
@@ -156,8 +174,14 @@ the waypoint) from `ui_CurveSmoothness` (35) pixels before it to 35 after, at
 most half of either line, in up to `ui_CurveSegments` (32) pieces: one per
 4 px of the turn's radius on screen (`CURVE_PX_PER_SEGMENT`; past that they
 are under a pixel apart); each line draws its half of the turn.
-Queued builds whose site has no structure yet show their model as a green
-ghost (FAF's `UnitPlace` technique, the placement ghost's), under the lines.
+Queued builds whose structure isn't started show their model as a green
+ghost (FAF's `UnitPlace` technique, the placement ghost's), under the lines:
+every build order of the viewing army's units (every army's for observers),
+selected or not, Shift or not, as the base game draws them (real game,
+`probe_rf_visual2` `eng-unsel`). The snapshot lists them once per order
+(`DebugData::queued_builds`: command, blueprint index, site) and the scene
+draws them instanced, one draw per mesh. Allies' aren't drawn (unverified:
+Shift shows only the army's own orders too).
 Each waypoint has its ETA at the icon's upper right, `ETA: %d.%02d` (minutes,
 seconds, rounded down; the binary's format, FAF's `display_eta` option),
 worked out as moho's command graph does (`snapshot::order_etas`;
@@ -184,7 +208,14 @@ Everything lies on the ground like a splat: terrain-following quads (bilinear
 heights, lifted 0.25), drawn over the models without depth testing (in the
 base game a build line crosses the factory it builds), `texture * colour` with the glow where the texture shows
 (`primbatcher.fx` `TCommand` / `TCommandGlow`, the glow as a max into the
-glow target). A line is FAF's `CalculateWaypointLineWidth` (`sqrt(units on
+glow target). The lines don't blend straight into the frame: they go into
+a frame-sized layer of their own (`Rgba8Unorm`, premultiplied colour and
+alpha both max-blended, its own pass), which then goes over the frame once
+(premultiplied alpha). One line looks the same either way; where lines
+overlap or meet at a shared waypoint each pixel is the strongest line's, so
+a hundred lines don't pile into a solid wedge or show seams where their
+edges cross. Build sites draw before the layer, waypoints and brackets
+after. A line is FAF's `CalculateWaypointLineWidth` (`sqrt(units on
 the line)`, at most 10) world units wide, at least 6 px when zoomed out (the
 texture's band is about half the quad; measured against a base-game
 screenshot beside a factory); the texture repeats

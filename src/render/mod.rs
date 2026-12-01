@@ -111,6 +111,7 @@ pub mod models;
 pub mod overlays;
 pub mod selection_box;
 pub mod particles;
+pub mod pending_orders;
 pub mod player;
 pub mod present;
 pub mod ranges;

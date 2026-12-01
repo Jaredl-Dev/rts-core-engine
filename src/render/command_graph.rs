@@ -396,6 +396,13 @@ pub struct CommandGraph {
     /// Selection brackets: instanced, on the ground under their units
     /// (depth-tested).
     bracket_pipeline: wgpu::RenderPipeline,
+    /// Order lines into [`Self::layer`], and the layer over the frame.
+    line_pipeline: wgpu::RenderPipeline,
+    composite_pipeline: wgpu::RenderPipeline,
+    /// The line layer (frame-sized, made the first time lines show) and
+    /// its bind group, and the frame's size.
+    layer: Option<(wgpu::TextureView, wgpu::BindGroup)>,
+    size: [u32; 2],
     failures: Vec<String>,
 }
 
@@ -429,6 +436,13 @@ pub struct GraphFrame {
     pub lines: Vec<(Option<u32>, u32)>,
 }
 
+
+/// The line layer: premultiplied colour, enough for lines' 8-bit textures.
+const LINE_LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// [`GraphFrame::batches`] layers: build sites (under), lines, icons (over).
+const LAYER_SITES: u8 = 0;
+const LAYER_LINES: u8 = 1;
+const LAYER_ICONS: u8 = 2;
 
 const SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/command_graph.wgsl"));
 
@@ -473,18 +487,14 @@ impl CommandGraph {
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4],
         }];
-        let make = |label, entry, buffers: &[wgpu::VertexBufferLayout], compare| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let scene_targets = super::globals::scene_targets(format, Some(wgpu::BlendState::ALPHA_BLENDING), super::globals::GlowWrite::Blend(glow));
+        let make = |label, entry, fs, buffers: &[wgpu::VertexBufferLayout], targets: &[Option<wgpu::ColorTargetState>], compare: Option<wgpu::CompareFunction>| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState { module: &shader, entry_point: Some(entry), buffers, compilation_options: Default::default() },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs"),
-                targets: &super::globals::scene_targets(format, Some(wgpu::BlendState::ALPHA_BLENDING), super::globals::GlowWrite::Blend(glow)),
-                compilation_options: Default::default(),
-            }),
+            fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some(fs), targets, compilation_options: Default::default() }),
             primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
+            depth_stencil: compare.map(|compare| wgpu::DepthStencilState {
                 format: depth,
                 depth_write_enabled: Some(false),
                 depth_compare: Some(compare),
@@ -498,8 +508,16 @@ impl CommandGraph {
         // Over models (the base game's lines cross the structures under
         // them); the scene draws this after them. Selection brackets lie
         // on the ground under their units (depth-tested).
-        let pipeline = make("command graph: lines + icons", "vs", &vertices, wgpu::CompareFunction::Always);
-        let bracket_pipeline = make("command graph: selection brackets (on the ground)", "vs_bracket", &brackets, wgpu::CompareFunction::LessEqual);
+        let pipeline = make("command graph: sites + icons", "vs", "fs", &vertices, &scene_targets, Some(wgpu::CompareFunction::Always));
+        let bracket_pipeline = make("command graph: selection brackets (on the ground)", "vs_bracket", "fs", &brackets, &scene_targets, Some(wgpu::CompareFunction::LessEqual));
+        // Lines into their own layer, each pixel the strongest line's
+        // (premultiplied colour and alpha both max-blended), and the glow as
+        // before; then the layer over the frame, premultiplied.
+        let max = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Max };
+        let line_targets = [Some(wgpu::ColorTargetState { format: LINE_LAYER_FORMAT, blend: Some(wgpu::BlendState { color: max, alpha: max }), write_mask: wgpu::ColorWrites::ALL }), scene_targets[1].clone()];
+        let line_pipeline = make("command graph: order lines (line layer)", "vs", "fs_line", &vertices, &line_targets, None);
+        let composite_targets = super::globals::scene_targets(format, Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), super::globals::GlowWrite::Keep);
+        let composite_pipeline = make("command graph: line layer composite", "vs_full", "fs_composite", &[], &composite_targets, Some(wgpu::CompareFunction::Always));
         let sampler = |label, u| {
             device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some(label),
@@ -530,7 +548,19 @@ impl CommandGraph {
             layout,
             pipeline,
             bracket_pipeline,
+            line_pipeline,
+            composite_pipeline,
+            layer: None,
+            size: [1, 1],
             failures: Vec::new(),
+        }
+    }
+
+    /// The frame's size: the line layer is made again at it when next needed.
+    pub fn resize(&mut self, w: u32, h: u32) {
+        if self.size != [w, h] {
+            self.size = [w.max(1), h.max(1)];
+            self.layer = None;
         }
     }
 
@@ -748,7 +778,7 @@ impl CommandGraph {
         // Standing structures' skirts first, so builds' outlines draw over them.
         let outlines = nearby_sites.iter().map(|&s| (s, SITE_NEARBY)).chain(sites.iter().map(|&(s, active)| (s, if active { SITE_ACTIVE } else { SITE_QUEUED })));
         for ([x0, z0, x1, z1], color) in outlines {
-            let verts = batch(&mut out.batches, 0, SOLID);
+            let verts = batch(&mut out.batches, LAYER_SITES, SOLID);
             let corners = [Vec3::new(x0, 0.0, z0), Vec3::new(x1, 0.0, z0), Vec3::new(x1, 0.0, z1), Vec3::new(x0, 0.0, z1)];
             for k in 0..4 {
                 let (a, b) = (corners[k], corners[(k + 1) % 4]);
@@ -883,7 +913,7 @@ impl CommandGraph {
                 From::Node(c) => Some(c),
                 From::Unit(_) => None,
             }, cmd));
-            let verts = batch(&mut out.batches, 1, &style.line_texture);
+            let verts = batch(&mut out.batches, LAYER_LINES, &style.line_texture);
             let mut u = 0.0;
             let mut last: Option<(Vertex, Vertex)> = None;
             for k in 0..path.len() {
@@ -915,7 +945,7 @@ impl CommandGraph {
             }
             // A small icon is one quad (see `ICON_FLAT_PX`).
             let grid = if size_px < ICON_FLAT_PX { 1 } else { ICON_GRID };
-            let verts = batch(&mut out.batches, 2, &style.waypoint_texture);
+            let verts = batch(&mut out.batches, LAYER_ICONS, &style.waypoint_texture);
             let at = |i: usize, j: usize| {
                 let (u, v) = (i as f32 / grid as f32, j as f32 / grid as f32);
                 let (x, z) = (p.x + (u - 0.5) * size, p.z + (v - 0.5) * size);
@@ -939,6 +969,25 @@ impl CommandGraph {
                 }
             }
         }
+        if self.layer.is_none() && out.draws.iter().any(|(l, ..)| *l == LAYER_LINES) {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("command graph: line layer"),
+                size: wgpu::Extent3d { width: self.size[0], height: self.size[1], depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: LINE_LAYER_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("command graph: line layer"),
+                layout: &self.layout,
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.clamp) }],
+            });
+            self.layer = Some((view, group));
+        }
         if out.buffer.is_none() || count > out.capacity {
             out.capacity = count.max(4096).next_power_of_two();
             out.buffer = Some(vertex_buffer::<Vertex>(device, "command graph: vertices", out.capacity));
@@ -958,16 +1007,66 @@ impl CommandGraph {
         }
     }
 
-    pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, frame: &'a GraphFrame) {
-        if let (false, Some(buffer)) = (frame.draws.is_empty(), &frame.buffer) {
-            pass.set_pipeline(&self.pipeline);
-            pass.set_vertex_buffer(0, buffer.slice(..));
-            for (_, texture, range) in &frame.draws {
-                if let Some(Slot::Ready(g)) = self.textures.get(texture) {
-                    pass.set_bind_group(1, g, &[]);
-                    pass.draw(range.clone(), 0..1);
-                }
+    /// Draws `frame`'s batches of one layer with the bound pipeline.
+    fn draw_batches<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, frame: &'a GraphFrame, layer: u8) {
+        let Some(buffer) = &frame.buffer else { return };
+        pass.set_vertex_buffer(0, buffer.slice(..));
+        for (_, texture, range) in frame.draws.iter().filter(|(l, ..)| *l == layer) {
+            if let Some(Slot::Ready(g)) = self.textures.get(texture) {
+                pass.set_bind_group(1, g, &[]);
+                pass.draw(range.clone(), 0..1);
             }
+        }
+    }
+
+    /// The build sites' outlines, under the lines.
+    pub fn draw_under<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, frame: &'a GraphFrame) {
+        if frame.draws.iter().any(|(l, ..)| *l == LAYER_SITES) {
+            pass.set_pipeline(&self.pipeline);
+            self.draw_batches(pass, frame, LAYER_SITES);
+        }
+    }
+
+    /// Whether `frame` has order lines: [`Self::draw_lines`] then needs a
+    /// pass of its own, and [`Self::composite_lines`] the frame's pass back.
+    pub fn has_lines(&self, frame: &GraphFrame) -> bool {
+        self.layer.is_some() && frame.buffer.is_some() && frame.draws.iter().any(|(l, ..)| *l == LAYER_LINES)
+    }
+
+    /// The order lines into the line layer (cleared), their glow into
+    /// `glow`, in `view` with its `globals`.
+    pub fn draw_lines(&self, encoder: &mut wgpu::CommandEncoder, glow: &wgpu::TextureView, view: &super::camera::View, globals: &wgpu::BindGroup, frame: &GraphFrame) {
+        let Some((layer, _)) = &self.layer else { return };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("command graph: order lines"),
+            color_attachments: &[
+                Some(wgpu::RenderPassColorAttachment { view: layer, resolve_target: None, depth_slice: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } }),
+                Some(wgpu::RenderPassColorAttachment { view: glow, resolve_target: None, depth_slice: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } }),
+            ],
+            depth_stencil_attachment: None,
+            timestamp_writes: super::gpu_prof::pass_writes("command graph: order lines"),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        view.bind(&mut pass);
+        pass.set_pipeline(&self.line_pipeline);
+        pass.set_bind_group(0, globals, &[]);
+        self.draw_batches(&mut pass, frame, LAYER_LINES);
+    }
+
+    /// The line layer over the frame (in the view the pass is bound to).
+    pub fn composite_lines<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        let Some((_, group)) = &self.layer else { return };
+        pass.set_pipeline(&self.composite_pipeline);
+        pass.set_bind_group(1, group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// The waypoint icons and selection brackets, over the lines.
+    pub fn draw_over<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, frame: &'a GraphFrame) {
+        if frame.draws.iter().any(|(l, ..)| *l == LAYER_ICONS) {
+            pass.set_pipeline(&self.pipeline);
+            self.draw_batches(pass, frame, LAYER_ICONS);
         }
         if let (false, Some(buffer), Some(Slot::Ready(g))) = (frame.bracket_instances.is_empty(), &frame.bracket_buffer, self.textures.get(BRACKET_TEXTURE)) {
             pass.set_pipeline(&self.bracket_pipeline);

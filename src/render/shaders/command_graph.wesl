@@ -61,3 +61,30 @@ struct Targets {
     o.glow = vec4<f32>(select(0.0, i.glow, t.a > 0.0), 0.0, 0.0, 1.0);
     return o;
 }
+
+// Order lines go into a layer of their own first (`fs_line`: premultiplied,
+// max-blended), so where lines overlap or meet each pixel takes the
+// strongest of them rather than a pile of translucent bands; the layer then
+// goes over the frame once (`vs_full` / `fs_composite`, premultiplied
+// alpha: one line alone looks as `fs` draws it).
+@fragment fn fs_line(i: Out) -> Targets {
+    let t = textureSample(tex, smp, i.uv);
+    let c = t * i.color;
+    var o: Targets;
+    o.color = vec4<f32>(c.rgb * c.a, c.a);
+    o.glow = vec4<f32>(select(0.0, i.glow, t.a > 0.0), 0.0, 0.0, 1.0);
+    return o;
+}
+
+@vertex fn vs_full(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
+    let uv = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
+    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
+}
+
+// The line layer (bound as `tex`), pixel for pixel.
+@fragment fn fs_composite(@builtin(position) p: vec4<f32>) -> Targets {
+    var o: Targets;
+    o.color = textureLoad(tex, vec2<i32>(p.xy), 0);
+    o.glow = vec4<f32>(0.0);
+    return o;
+}
