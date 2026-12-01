@@ -1121,6 +1121,14 @@ fn queued_upgrades_carry_on_to_the_next_tier() {
     engine.tick().unwrap();
     let queue: Vec<String> = engine.sim_lua().app_data_ref::<Commands>().unwrap().queue(mex).filter_map(|c| c.blueprint.clone()).collect();
     assert_eq!(queue, ["ueb1202", "ueb1302"], "T3 queued behind the upgrade in progress, T2 not twice");
+    // The upgrade's structure is `BeingUpgraded` until it is finished (the
+    // interface won't select it meanwhile).
+    let being_upgraded = |e: &engine::Engine, bp: &str| -> Vec<bool> {
+        let state = rts_core_engine::engine::sim::unit_state::UnitStates::index("BeingUpgraded").unwrap();
+        e.sim_lua().app_data_ref::<EntityWorld>().unwrap().iter().filter(|x| !x.destroyed && x.cold.blueprint_id == bp).map(|x| x.unit.as_deref().unwrap().states.contains(state)).collect()
+    };
+    assert_eq!(being_upgraded(&engine, "ueb1202"), [true], "the T2 shell");
+    assert_eq!(being_upgraded(&engine, "ueb1103"), [false], "the old extractor");
     let finished = |e: &engine::Engine, bp: &str| -> usize { e.sim_lua().app_data_ref::<EntityWorld>().unwrap().iter().filter(|x| !x.destroyed && x.cold.blueprint_id == bp && x.fraction_complete >= rts_core_engine::engine::sim::math::Fx::ONE).count() };
     for _ in 0..6000 {
         engine.tick().unwrap();
@@ -1129,6 +1137,7 @@ fn queued_upgrades_carry_on_to_the_next_tier() {
         }
     }
     assert_eq!((finished(&engine, "ueb1103"), finished(&engine, "ueb1202"), finished(&engine, "ueb1302")), (0, 0, 1), "upgraded through to T3");
+    assert_eq!(being_upgraded(&engine, "ueb1302"), [false], "finished");
 }
 
 /// Next-tier units queued on an upgrading factory: a T1 land factory

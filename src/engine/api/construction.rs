@@ -836,6 +836,14 @@ fn start(lua: &Lua, builder: EntityId, order: BuildOrder, command: CommandId, gu
     };
     let target_obj = crate::engine::api::unit::spawn_unit_built_by(lua, &bp, army, site, facing, Some(&builder_obj))?;
     let target = entity::entity_id(&target_obj)?;
+    // An upgrade's new structure is `BeingUpgraded` until finished: moho's
+    // interface won't select it (`UISelectionByCategory` MohoEngine.dll
+    // 0x1042b656, box and click selection test the same state), so a
+    // category selection picks the old structures, not their shells
+    // (`probe_rf_visual3`: 3 upgrading extractors, not 6).
+    if order == BuildOrder::Upgrade {
+        set_state(lua, target, "BeingUpgraded", true);
+    }
     if bonus > 0.0 {
         // (Inferred) a bonus is a head start on the construction.
         if let Some(t) = entity::world(lua).get_mut(target) {
@@ -2307,6 +2315,7 @@ fn finish_target(lua: &Lua, target: EntityId, target_obj: &LuaTable, builder_obj
     }
     crate::engine::api::unit_stats::unit_finished(lua, target)?;
     set_state(lua, target, "BeingBuilt", false);
+    set_state(lua, target, "BeingUpgraded", false);
     let layer = entity::world(lua).get(target).and_then(|e| e.unit.as_deref().map(|u| u.layer)).unwrap_or_default();
     UnitCallbacks::on_stop_being_built(lua, target_obj, "unit", Some(Obj::new(builder_obj.clone())), layer)?;
     crate::engine::api::adjacency::on_finished(lua, target)

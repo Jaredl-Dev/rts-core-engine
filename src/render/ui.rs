@@ -660,11 +660,14 @@ impl UiRenderer {
                     let Some(line) = fonts.line(family, *size) else { continue };
                     // At an interface scale other than 1 the controls were
                     // laid out with the unscaled size's whole-pixel metrics
-                    // (the interface's Lua sees unscaled pixels): each
-                    // character keeps that cell, scaled, so a line is as
-                    // long as its control and labels set side by side (the
-                    // score panel's footer) stay joined. The glyphs are the
-                    // scaled size's, which are a little narrower.
+                    // (the interface's Lua sees unscaled pixels), so the
+                    // line is as long as those cells, scaled: it fits its
+                    // control, and labels set side by side (the score
+                    // panel's footer) stay joined. The glyphs are the scaled
+                    // size's and are spaced by its own whole-pixel advances,
+                    // stretched evenly to that length: each character
+                    // keeping its own scaled cell, rounded on its own,
+                    // bunched and gapped the letters ("Unti l").
                     let scale = self.scale;
                     let layout = (scale != 1.0 && scale > 0.0).then(|| fonts::ppem(*size / scale));
                     let ascent = match layout.and_then(|ppem| fonts.line(family, f32::from(ppem))) {
@@ -674,13 +677,30 @@ impl UiRenderer {
                     let baseline = rect[1] + ascent;
                     let mut pen = rect[0];
                     let mut glyphs = Vec::new();
-                    for ch in text.chars().filter(|c| !c.is_control()) {
-                        let Some(p) = fonts.placed(family, line.ppem, ch) else { continue };
-                        glyphs.push((p, pen + p.shift));
-                        pen += match layout.and_then(|ppem| fonts.placed(family, ppem, ch)) {
-                            Some(cell) => cell.advance * scale,
-                            None => p.advance,
-                        };
+                    match layout {
+                        None => {
+                            for ch in text.chars().filter(|c| !c.is_control()) {
+                                let Some(p) = fonts.placed(family, line.ppem, ch) else { continue };
+                                glyphs.push((p, pen + p.shift));
+                                pen += p.advance;
+                            }
+                        }
+                        Some(ppem) => {
+                            // Each glyph's own pen (its scaled advances so
+                            // far), then the line's length in both measures.
+                            let (mut natural, mut measured) = (0.0f32, 0.0f32);
+                            for ch in text.chars().filter(|c| !c.is_control()) {
+                                let Some(p) = fonts.placed(family, line.ppem, ch) else { continue };
+                                glyphs.push((p, natural));
+                                natural += p.advance;
+                                measured += fonts.placed(family, ppem, ch).map_or(p.advance, |cell| cell.advance * scale);
+                            }
+                            let stretch = if natural > 0.0 { measured / natural } else { 1.0 };
+                            for (p, x) in &mut glyphs {
+                                *x = rect[0] + (*x * stretch).round() + p.shift;
+                            }
+                            pen = rect[0] + measured;
+                        }
                     }
                     let pen_end = (pen - rect[0]).round();
                     for pass in [true, false] {

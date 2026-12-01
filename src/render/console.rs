@@ -463,8 +463,8 @@ fn console_bool(v: &str) -> Option<bool> {
 
 /// The player's units (any army's when observing), with their blueprints.
 /// As the real game's `UISelectionByCategory('ALLUNITS')` (`probe_ui_units`):
-/// structures still being built count, cargo in a transport and units still
-/// inside their factory don't.
+/// structures still being built count, cargo in a transport, units still
+/// inside their factory and upgrades' unfinished structures don't.
 fn own_units(s: &RenderState) -> Vec<(u32, String, [f32; 3])> {
     let Some(blueprints) = s.world.blueprints.as_ref() else { return Vec::new() };
     s.world

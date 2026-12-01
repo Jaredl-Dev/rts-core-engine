@@ -574,9 +574,11 @@ fn blueprint_commands(domain: &CategoryDomain, bp: &LuaTable) -> LuaResult<Bluep
 /// moho's `GetUnitCommandData`: the command caps and toggle caps any of
 /// `units` has now (sorted; a unit's own where a script has changed them
 /// from its blueprint's, as the Nomads commander's orbital strike upgrade
-/// adds the launch and silo build orders; never `RULEUCC_Script`), and what every one of them can build, or will once the
-/// upgrades it has queued are done (a factory upgrading to T2 offers T2
-/// units to queue behind the upgrade), less what the sim's build
+/// adds the launch and silo build orders; never `RULEUCC_Script`), and what every one of them can build, or, with
+/// upgrades queued, what the last of them will build (a factory upgrading
+/// to T2 offers T2 units to queue behind the upgrade; an extractor
+/// upgrading to T3 offers nothing, so the interface opens its selection
+/// tab, not its construction tab: `probe_rf_visual3`), less what the sim's build
 /// restrictions forbid that unit now (the ACU's T2/T3 until its engineering
 /// upgrade, HQ-gated units). Each blueprint is read once: FAF calls this
 /// twice per selection change, and a selection is thousands of units of a
@@ -637,13 +639,20 @@ fn unit_command_data(lua: &Lua, units: &[Obj<moho::UserUnit>]) -> LuaResult<(Vec
             used.get_mut(&*bp).expect("just read").plain = true;
             continue;
         }
-        let mut own = used[&*bp].commands.as_ref().and_then(|c| c.buildable.clone());
-        for up in &upgrades {
-            part(&mut used, up)?;
-            if let Some(cat) = used[up.as_str()].commands.as_ref().and_then(|c| c.buildable.as_ref()) {
-                own = Some(own.map_or_else(|| cat.clone(), |o| o.union(cat)));
+        // The last upgrade queued decides: what that structure builds, less
+        // itself (MohoEngine.dll 0x10406b10..0x10406bf1 over the queue's
+        // `UNITCOMMAND_Upgrade`s from 0x10482800).
+        let own = match upgrades.last() {
+            Some(up) => {
+                part(&mut used, up)?;
+                let target = used[up.as_str()].commands.as_ref().and_then(|c| c.buildable.clone());
+                match (target, domain.parse(up)) {
+                    (Some(t), Ok(itself)) => Some(t.difference(&itself)),
+                    (t, _) => t,
+                }
             }
-        }
+            None => used[&*bp].commands.as_ref().and_then(|c| c.buildable.clone()),
+        };
         let mut o = own.unwrap_or_else(|| CategorySet::empty(domain.entries.len()));
         for id in &restricted {
             if let Ok(cat) = domain.parse(id) {
