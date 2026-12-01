@@ -1166,10 +1166,11 @@ fn update_ui(s: &mut RenderState, dt: f32) {
     s.rollover = rollover.and_then(|(x, y)| s.world.pick(x as f32, y as f32));
     let _ = vm.set_rollover(s.rollover);
     // The selection's order waypoint nearest the cursor, within 12 pixels
-    // (while one is dragged, that one).
+    // (while one is dragged, that one); none while the graph is hidden.
+    let shown = orders_shown(s);
     s.hover_command = match &s.command_drag {
         Some(d) => Some((d.owner, d.to.as_ref().map_or_else(|| d.marker.clone(), |(_, p)| crate::render::player::moved_marker(&d.marker, p.to_array())))),
-        None => rollover.and_then(|(x, y)| {
+        None => rollover.filter(|_| shown).and_then(|(x, y)| {
             let (view, cam) = s.world.view_at(x as f32, y as f32)?;
             let latest = s.world.latest.as_ref()?;
             let mut best: Option<(f32, u32, &rts_core_engine::engine::snapshot::OrderMarker)> = None;
@@ -1198,8 +1199,7 @@ fn update_ui(s: &mut RenderState, dt: f32) {
     let _ = vm.set_highlight_command(highlight);
     let _ = vm.set_mouse_order(mouse_order);
     {
-        use winit::keyboard::KeyCode as K;
-        let shift = s.hold_shift || s.input.keys.contains(&K::ShiftLeft) || s.input.keys.contains(&K::ShiftRight);
+        let shift = shift_held(s);
         if shift != s.ui_shift {
             s.ui_shift = shift;
             // The command graph is the game's (FAF's reclaim labels index the
@@ -1726,7 +1726,23 @@ fn update_ghosts(s: &mut RenderState) {
 /// This frame's input for the GPU side: the world's cameras, views and
 /// tables, the cursor, the unit under it, the selection, the settings (and
 /// the ghosts and overlays the interface set).
+/// Shift held (or `--hold-shift`).
+fn shift_held(s: &RenderState) -> bool {
+    use winit::keyboard::KeyCode as K;
+    s.hold_shift || s.input.keys.contains(&K::ShiftLeft) || s.input.keys.contains(&K::ShiftRight)
+}
+
+/// Whether the command graph (order lines, waypoints, ETAs, build sites)
+/// shows: only while Shift is held, as in the base game (real game,
+/// `probe_rf_visual2` `move-far-live` / `eng-sel-live`: selected units with
+/// orders show none of it without Shift), or while a waypoint is dragged.
+/// Queued builds' ghosts and selection brackets show regardless.
+fn orders_shown(s: &RenderState) -> bool {
+    shift_held(s) || s.command_drag.is_some()
+}
+
 fn fill_input(s: &mut RenderState) {
+    let show_orders = orders_shown(s);
     let input = &mut s.frame_input;
     s.world.fill_input(0, input);
     // (The cursor on the second head's window isn't over this one.)
@@ -1735,6 +1751,7 @@ fn fill_input(s: &mut RenderState) {
     input.hovered = s.rollover;
     input.ui_scale = s.scale_factor.max(0.25);
     input.selection.clone_from(&s.player.selection);
+    input.show_orders = show_orders;
     input.settings = s.settings;
     let o = &mut input.overlays;
     o.rules = crate::render::overlays::BarRules { render: s.settings.render_bars, force_enemy: s.settings.force_enemy_bars, show_attached: s.profile.show_attached_bars, viewer: s.player.player, hovered: s.rollover };

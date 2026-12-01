@@ -2371,6 +2371,14 @@ fn selected_orders_draw_the_command_graph() {
     h.ticks(3);
     h.settle();
     h.ticks(2);
+    // Without Shift: no lines, waypoints or sites (the base game's), but
+    // the queued builds' ghosts.
+    let g = h.scene.graph(0).expect("view prepared");
+    assert!(g.waypoints.is_empty() && g.lines.is_empty() && g.sites.is_empty(), "no command graph without Shift");
+    assert_eq!(g.brackets, 3, "brackets show anyway");
+    assert_eq!(h.scene.queued_ghosts(), 2, "ghosts show anyway");
+    h.input.show_orders = true;
+    h.ticks(2);
     let kinds: Vec<u8> = h.scene.graph(0).expect("view prepared").waypoints.iter().map(|w| w.kind).collect();
     use crate::engine::sim::command::CommandKind as K;
     assert_eq!(kinds.iter().filter(|&&k| matches!(K::from_u8(k), Some(K::Move | K::FormMove | K::Patrol | K::FormPatrol))).count(), 3, "one waypoint per shared order: {kinds:?}");
@@ -2448,6 +2456,7 @@ fn shift_shows_the_armys_orders() {
     let ids: Vec<u32> = ids.sequence_values::<u32>().map(Result::unwrap).collect();
     let (a, b, c) = (ids[0], ids[1], ids[2]);
     h.input.selection = vec![a];
+    h.input.show_orders = true;
     {
         let mut r = h.request.lock().unwrap();
         r.selection = vec![a];
@@ -3142,6 +3151,7 @@ fn shared_build_eta() {
     let mut selection: Vec<u32> = ids.sequence_values::<u32>().map(Result::unwrap).collect();
     selection.sort_unstable();
     h.input.selection = selection.clone();
+    h.input.show_orders = true;
     h.request.lock().unwrap().selection = selection;
     h.ticks(10);
     h.settle();

@@ -1863,7 +1863,8 @@ impl Scene {
                 cursor: self.input.cursor.filter(|&[x, y]| shown.contains(x, y)).map(|[x, y]| shown.local(x, y)),
                 time: self.time(),
             };
-            let orders = self.latest.as_ref().map(|l| l.debug.orders.as_slice()).unwrap_or(&[]);
+            // Only while Shift is held (`FrameInput::show_orders`).
+            let orders = self.latest.as_ref().filter(|_| self.input.show_orders).map(|l| l.debug.orders.as_slice()).unwrap_or(&[]);
             // A waypoint being dragged draws where it's going.
             let dragged: Option<Vec<(u32, Vec<rts_core_engine::engine::snapshot::OrderMarker>)>> = self.input.command_drag.map(|(command, node, _)| {
                 orders.iter().map(|(u, marks)| (*u, marks.iter().map(|m| if m.command == command { super::player::moved_marker(m, node) } else { m.clone() }).collect())).collect()

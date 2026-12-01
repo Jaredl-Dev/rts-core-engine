@@ -141,6 +141,14 @@ Scripts' lines and circles: the sim's debug canvas (`DrawLine`, `DrawLinePop`, `
 ## Command graph (`render/command_graph.rs`)
 The selected units' queued orders, as moho draws them: order lines (unit to
 its first waypoint, then waypoint to waypoint) and a waypoint icon per order.
+Only while Shift is held (then the whole army's, `DebugRequest::all_orders`)
+or a waypoint is being dragged (`FrameInput::show_orders`): the base game
+shows a selection's lines, waypoints, ETAs and build sites only with Shift
+(real game, `probe_rf_visual2` `move-far-live`, `eng-sel-live`: 25 selected
+tanks and a selected engineer with sim-given orders, no Shift, none of it).
+Not checked: whether a click's own order shows its line for a moment (the
+probe's orders came from the sim). Queued builds' ghosts and selection
+brackets show regardless.
 Only the viewing player's side's orders show (allies included): a selected
 enemy has no command graph, inspector path or queue for the interface;
 observers see every army's.
