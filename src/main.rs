@@ -542,11 +542,22 @@ fn main() -> std::process::ExitCode {
     audio::Audio::start(cli.audio()).install();
 
     let (snapshots, request, control) = snapshots.expect("windowed runs have a snapshot channel");
+    // The player's Forged Alliance settings: what ours lacks of them (key
+    // bindings, interface options, UI mods in the --vault) comes over.
+    let prefs = rts_core_engine::install::choose_prefs(cli.prefs.clone(), cli.screenshot.is_some());
+    if let (Some(faf), Some(own)) = (&prefs.import, &prefs.load) {
+        let ui_mods = cli.vault.as_deref().map(rts_core_engine::ui::prefs::ui_mods_in).unwrap_or_default();
+        match rts_core_engine::ui::prefs::import_faf_file(own, faf, &ui_mods) {
+            Ok(took) if !took.is_empty() => tracing::info!(from = %faf.display(), took = %took.join(", "), "imported Forged Alliance preferences"),
+            Ok(_) => {}
+            Err(e) => tracing::warn!("importing Forged Alliance preferences: {e}"),
+        }
+    }
     let options = render::Options {
         screenshot: cli.screenshot.clone().map(|p| (p, cli.screenshot_tick)),
         exit_when_sim_ends: cli.ticks.is_some(),
         camera: cli.camera,
-        prefs: rts_core_engine::install::choose_prefs(cli.prefs.clone(), cli.screenshot.is_some()),
+        prefs,
         player: cli.player.filter(|&a| a > 0),
         select: cli.select,
         ui_lua: cli.ui_lua,

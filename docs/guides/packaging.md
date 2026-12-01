@@ -72,6 +72,10 @@ The settings folder is `%APPDATA%\rts-core-engine`, `~/Library/Application Suppo
 directory) the log defaults to `game.log` beside the executable (beside the `.app` on macOS, since
 writing inside a signed bundle breaks its signature), or in the settings folder when that's read-only.
 Games are recorded into `replays/<profile>` in the settings folder (docs/guides/running.md, "Replays"). A checkout keeps both in the working directory, as before. `vfs_dump.txt` is only written with `--vfs-dump`.
+The interface's `Game.prefs` is in the settings folder too. On Windows the engine also reads Forged
+Alliance's (`%LOCALAPPDATA%\Gas Powered Games\Supreme Commander Forged Alliance\Game.prefs`, the
+FAF client's): whole on the first run, and after that for whatever ours still lacks (key bindings,
+interface options, UI mods). It never writes it ([ui.md](../architecture/ui.md#preferences)).
 
 Logging to a file costs nothing measurable: the file is written by `tracing_appender`'s background
 thread. Measured 2026-10-08 on Windows, dist build, a 3000-tick 4v4 AI game: 13.6-13.7 s whether the log
