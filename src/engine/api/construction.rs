@@ -11,7 +11,8 @@
 //! Per tick (after economy and movement, so builders are in range and the
 //! economy has decided how much of each builder's request it served):
 //! 1. Start: a builder whose current order is a build, in range of the site
-//!    (to the footprint's edge, moho's build distance), with no job yet,
+//!    (to the footprint's edge, moho's build distance) and, on the ground,
+//!    (all but) stopped, with no job yet,
 //!    spawns the target as a fresh construction (fraction 0,
 //!    health 1, `OnStartBeingBuilt`) and gets `OnStartBuild(target, order)`;
 //!    FAF's script then sets the builder's consumption. A site with props
@@ -291,6 +292,21 @@ fn inside_structure(lua: &Lua, builder: EntityId, p: FxVec3) -> bool {
             let (x, z) = n.cell_of(p);
             n.blocked_cell(x, z)
         })
+}
+
+/// The speed (world units a second) under which a surface builder in range
+/// counts as stopped and starts its mobile build ([`settled`]): the real
+/// game's earliest start was at 0.46.
+const SETTLED_SPEED: Fx = Fx::from_bits(1 << 31);
+
+/// Whether a builder in range of its mobile build has (all but) stopped, so
+/// it may start: the real game's `OnStartBuild` comes as the unit reaches
+/// `Stopped`, once 3 ticks before at 0.46 a second (dev/probes
+/// probe_rf_combat D); ours started at the range's edge still braking
+/// (0.5-1.4 a second), its walk animation frozen while it slid on. Aircraft
+/// build hovering. Clearing the site (props, units) doesn't wait for this.
+fn settled(lua: &Lua, builder: EntityId) -> bool {
+    entity::world(lua).get(builder).and_then(|e| e.unit.as_deref()).is_none_or(|u| u.layer == crate::engine::sim::layer::Layer::Air || u.motion_state.speed.abs() <= SETTLED_SPEED)
 }
 
 /// A build order the builder could start now: (order kind, command, blueprint,
@@ -1276,7 +1292,7 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
                 // Props in the way (tree groups, rocks): reclaim them first;
                 // units standing in the footprint: order them out (the
                 // builder itself walks clear before starting).
-                if order == BuildOrder::Mobile && clear_site(lua, builder, &bp, site)? {
+                if order == BuildOrder::Mobile && (clear_site(lua, builder, &bp, site)? || !settled(lua, builder)) {
                     continue;
                 }
                 if under_cap(lua, builder, order, command, &bp, &mut caps)? {
