@@ -13,7 +13,9 @@ import package::vertex_motion::{STILL, motion_local, motion_world};
 @group(2) @binding(0) var<storage, read> palette: array<mat4x4<f32>>;
 
 struct MeshOut {
-    @builtin(position) clip: vec4<f32>,
+    // (Invariant: a shield's colour pass must land on exactly the depth
+    // its `ShieldFill` wrote, `LessEqual`, through another pipeline.)
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) team: vec4<f32>,
@@ -867,6 +869,11 @@ fn shield_seraphim(i: MeshOut) -> vec4<f32> {
     }
     let alpha = m * (dp2 * 0.3 + channel) * 1.75 * shield_water(i);
     return vec4<f32>(vec3<f32>(0.425, 0.76274, 1.0) * dp * dp * spec.rgb, alpha);
+}
+
+// `ShieldFill`: depth only (the pipeline writes no colour).
+@fragment fn fs_fill(i: MeshOut) -> SceneOut {
+    return scene_out(vec4<f32>(0.0), 0.0);
 }
 
 @fragment fn fs_shield(i: MeshOut) -> SceneOut {

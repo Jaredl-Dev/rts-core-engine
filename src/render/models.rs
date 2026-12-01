@@ -103,6 +103,8 @@ pub struct GpuModel {
     pub scrolling: bool,
     /// Its vertices sway or swell (`RenderAsset::vertex_motion`).
     pub vertex_motion: crate::engine::api::mesh::VertexMotion,
+    /// Its mesh blueprint's `SortOrder` (`RenderAsset::sort_order`).
+    pub sort_order: i32,
     secondary: Option<wgpu::BindGroup>,
     pub shading: crate::engine::api::mesh::Shading,
     /// Farthest vertex from the origin (mesh units).
@@ -304,6 +306,8 @@ pub struct Models {
     /// Shield bubbles (`fs_shield`): blended, the Cybran second pass, and
     /// the additive Seraphim one.
     pub shield_pipeline: wgpu::RenderPipeline,
+    /// `ShieldFill`: the bubbles' front faces into the depth, no colour.
+    pub shield_fill_pipeline: wgpu::RenderPipeline,
     pub shield_offset_pipeline: wgpu::RenderPipeline,
     pub shield_add_pipeline: wgpu::RenderPipeline,
     /// Effect techniques after the water (see [`Models::effect_pipeline`]).
@@ -550,12 +554,45 @@ impl Models {
         let build_pipeline = pipeline_with("models: build", &build_layout, Some(wgpu::Face::Back), true, wgpu::CompareFunction::Less, GlowWrite::Keep, ("vs_build", "fs_build"));
         let build_overlay_pipeline = pipeline_with("models: build overlay", &build_layout, Some(wgpu::Face::Back), false, wgpu::CompareFunction::LessEqual, GlowWrite::Keep, ("vs_build", "fs_build_overlay"));
         let build_cube_pipeline = pipeline_with("models: UEF build cube", &build_layout, Some(wgpu::Face::Back), false, wgpu::CompareFunction::LessEqual, GlowWrite::Keep, ("vs_build", "fs_build"));
-        // Shields: blended over everything, no depth writes; front faces
-        // only (FAF's `ShieldFill` depth pass does that); the Seraphim
-        // bubble adds (`AlphaBlend_SrcAlpha_One`).
-        // (Their alpha blends into the glow too: `Write_RGBA`.)
-        let shield_pipeline = pipeline_with("models: shield", &pipeline_layout, Some(wgpu::Face::Back), false, wgpu::CompareFunction::LessEqual, GlowWrite::Blend(wgpu::BlendState::ALPHA_BLENDING), ("vs_mesh", "fs_shield"));
-        let shield_offset_pipeline = pipeline_with("models: shield offset", &pipeline_layout, Some(wgpu::Face::Back), false, wgpu::CompareFunction::LessEqual, GlowWrite::Blend(wgpu::BlendState::ALPHA_BLENDING), ("vs_shield_offset", "fs_shield"));
+        // Shields (moho's scheme, `mesh.fx` ~7501-7713): each bubble's
+        // second, depth-only mesh (`MeshZ`, technique `ShieldFill`,
+        // `SortOrder` 999) writes its front faces into the depth first;
+        // then every shield's colour pass (`SortOrder` 1000) draws both
+        // faces, blended, writing no depth (`Rasterizer_Cull_None`,
+        // `Depth_Enable_LessEqual_Write_None`). So only the outer surface
+        // of overlapping bubbles shows, once: no rims inside other bubbles,
+        // no doubled tint. The Seraphim bubble adds
+        // (`AlphaBlend_SrcAlpha_One`). (Their alpha blends into the glow
+        // too: `Write_RGBA`.)
+        let shield_pipeline = pipeline_with("models: shield", &pipeline_layout, None, false, wgpu::CompareFunction::LessEqual, GlowWrite::Blend(wgpu::BlendState::ALPHA_BLENDING), ("vs_mesh", "fs_shield"));
+        let shield_offset_pipeline = pipeline_with("models: shield offset", &pipeline_layout, None, false, wgpu::CompareFunction::LessEqual, GlowWrite::Blend(wgpu::BlendState::ALPHA_BLENDING), ("vs_shield_offset", "fs_shield"));
+        // `ShieldFill`: `AlphaBlend_Disable_Write_None`, `Rasterizer_Cull_CW`
+        // (front faces), `Depth_Enable` (LessEqual, writing).
+        let shield_fill_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("models: shield fill (depth only)"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_mesh"), buffers: &VERTEX_LAYOUTS, compilation_options: Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_fill"),
+                targets: &[
+                    Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::empty() }),
+                    Some(wgpu::ColorTargetState { format: super::globals::GLOW_FORMAT, blend: None, write_mask: wgpu::ColorWrites::empty() }),
+                ],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState { front_face: wgpu::FrontFace::Ccw, cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: depth,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         let shield_add_pipeline = {
             let add = wgpu::BlendState {
                 color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
@@ -573,7 +610,7 @@ impl Models {
                     targets: &super::globals::scene_targets(format, Some(add), GlowWrite::Keep),
                     compilation_options: Default::default(),
                 }),
-                primitive: wgpu::PrimitiveState { front_face: wgpu::FrontFace::Ccw, cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+                primitive: wgpu::PrimitiveState { front_face: wgpu::FrontFace::Ccw, cull_mode: None, ..Default::default() },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: depth,
                     depth_write_enabled: Some(false),
@@ -653,6 +690,7 @@ impl Models {
             build_overlay_pipeline,
             build_cube_pipeline,
             shield_pipeline,
+            shield_fill_pipeline,
             shield_offset_pipeline,
             shield_add_pipeline,
             effect_pipelines,
@@ -832,6 +870,7 @@ impl Models {
             shading,
             scrolling: false,
             vertex_motion: Default::default(),
+            sort_order: 0,
             lods: Vec::new(),
         });
         self.interface_slots.push(Slot::Idle);
@@ -1032,6 +1071,7 @@ impl Models {
                         shading: asset.map_or(Default::default(), |a| a.shading),
                         scrolling: asset.is_some_and(|a| a.scrolling),
                         vertex_motion: asset.map_or(Default::default(), |a| a.vertex_motion),
+                        sort_order: asset.map_or(0, |a| a.sort_order),
                         radius: mesh.positions.iter().map(|p| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt()).fold(0.0, f32::max),
                         skeleton: rts_core_engine::render_pose::Skeleton::new(&mesh.bones),
                     })

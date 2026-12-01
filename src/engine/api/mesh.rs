@@ -117,6 +117,11 @@ pub struct RenderAsset {
     /// How its vertices move in the vertex shader (trees swaying in the
     /// wind, pulsing pods), by `ShaderName`.
     pub vertex_motion: VertexMotion,
+    /// The mesh blueprint's `SortOrder` (0 when unset): moho draws the
+    /// after-water meshes in this order, so a shield's depth-only
+    /// `ShieldFill` (999) goes before every shield's colour pass (1000).
+    /// Every level of the blueprint shares it.
+    pub sort_order: i32,
     /// Level of detail by camera distance (LOD0 assets only): `(cutoff,
     /// asset)` per mesh blueprint `LODs` entry, nearest first. The first
     /// level whose `LODCutoff` is beyond the distance is drawn; beyond the
@@ -542,6 +547,7 @@ fn lod_material(lod: Option<&LuaTable>, mesh_id: &str, mesh: String, texture: &d
             None => false,
         },
         vertex_motion: shader.as_deref().map_or(VertexMotion::Still, VertexMotion::from_shader),
+        sort_order: 0,
         lods: Vec::new(),
         mesh,
     })
@@ -566,9 +572,14 @@ pub fn render_index(lua: &Lua, mesh_id: &str) -> LuaResult<u32> {
     // provide (the Megalith's textures ship with its source folder).
     let mesh_stem = mesh.strip_suffix("_lod0.scm").or_else(|| mesh.strip_suffix(".scm")).unwrap_or(&mesh).to_owned();
     let src_stem = source_stem(&mesh_bp)?;
-    let asset = lod_material(lod.as_ref(), &mesh_id, mesh, &|key, suffix| {
+    let mut asset = lod_material(lod.as_ref(), &mesh_id, mesh, &|key, suffix| {
         texture_path(lod.as_ref(), key, &mesh_id, &mesh_stem, src_stem.as_deref(), suffix, &exists)
     })?;
+    let sort_order = match &mesh_bp {
+        Some(m) => m.get::<Option<f64>>("SortOrder")?.map_or(0, |s| s as i32),
+        None => 0,
+    };
+    asset.sort_order = sort_order;
     let lod_table = lua
         .app_data_ref::<BlueprintRegistry>()
         .and_then(|r| r.get(BlueprintKind::Mesh, &mesh_id).map(|b| b.table.clone()))
@@ -622,6 +633,7 @@ pub fn render_index(lua: &Lua, mesh_id: &str) -> LuaResult<u32> {
                 if entry.get::<Option<bool>>("Scrolling")?.is_none() {
                     level.scrolling = asset.scrolling;
                 }
+                level.sort_order = sort_order;
                 Ok::<_, LuaError>(level)
             });
             levels.push((cutoff, level.transpose()?));
