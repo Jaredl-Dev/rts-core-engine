@@ -299,9 +299,12 @@ pub struct Scene {
     frame_game_seconds: f32,
     /// Its mesh and instance slot (after the models') once prepared.
     ghost_draw: Option<(u32, u32)>,
-    /// Queued builds' ghosts (mesh, instance slot): the selected units' build
-    /// orders whose site has no structure yet.
-    queued_ghost_draws: Vec<(u32, u32)>,
+    /// Queued builds' ghosts (mesh, instance slots): the army's build
+    /// orders whose structure isn't started (`DebugData::queued_builds`).
+    queued_ghost_draws: Vec<(u32, std::ops::Range<u32>)>,
+    /// This frame's queued-build ghosts (mesh, model), kept for the
+    /// allocation.
+    queued_ghost_models: Vec<(u32, Mat4)>,
     template_ghost_draws: Vec<(u32, u32)>,
     /// Per frame entity: its pose slice in the previous snapshot.
     /// This frame's bone matrices.
@@ -1385,6 +1388,7 @@ impl Scene {
             frame_game_seconds: 0.0,
             ghost_draw: None,
             queued_ghost_draws: Vec::new(),
+            queued_ghost_models: Vec::new(),
             template_ghost_draws: Vec::new(),
             fixed_alpha: None,
             latest_prepared: false,
@@ -1664,39 +1668,37 @@ impl Scene {
                 _ => self.model_draws.push((*m, i as u32..i as u32 + 1)),
             }
         }
-        // Queued builds' ghosts: each selected unit's build order whose site
-        // has no structure on it yet (the base game shows them in green).
+        // Queued builds' ghosts: every build order of the army's (selected
+        // or not) whose structure isn't started, as the base game draws them;
+        // one draw per mesh.
         self.queued_ghost_draws.clear();
-        let mut queued: Vec<(String, Vec3)> = Vec::new();
-        if let Some(latest) = &self.latest {
+        self.queued_ghost_models.clear();
+        if let (Some(latest), Some(meshes)) = (&self.latest, self.input.blueprint_meshes.as_deref()) {
             // (A site being dragged shows as the placement ghost; let go,
             // it's where it went.)
             let dragged = self.input.command_drag;
-            for (_, marks) in &latest.debug.orders {
-                for m in marks {
-                    let Some(bp) = &m.blueprint else { continue };
-                    let at = match dragged {
-                        Some((c, _, true)) if c == m.command => continue,
-                        Some((c, node, false)) if c == m.command => Vec3::from_array(node),
-                        _ => Vec3::from_array(m.node),
-                    };
-                    let built = self.frame_entities.iter().any(|e| e.kind == ViewKind::Structure && (e.position[0] - at.x).abs() < 0.5 && (e.position[2] - at.z).abs() < 0.5);
-                    if !built && !queued.iter().any(|(b, p)| b == bp && p.distance_squared(at) < 0.01) {
-                        queued.push((bp.clone(), at));
-                    }
-                }
+            for q in &latest.debug.queued_builds {
+                let at = match dragged {
+                    Some((c, _, true)) if c == q.command => continue,
+                    Some((c, node, false)) if c == q.command => Vec3::from_array(node),
+                    _ => Vec3::from_array(q.position),
+                };
+                let Some(&(mesh, scale)) = meshes.get(q.blueprint as usize).filter(|&&(m, _)| m != u32::MAX) else { continue };
+                let position = Vec3::new(at.x, self.height_at(at.x, at.z), at.z);
+                self.queued_ghost_models.push((mesh, Mat4::from_translation(position) * Mat4::from_scale(Vec3::splat(scale))));
             }
         }
-        for (bp, at) in queued {
-            let Some(index) = self.input.blueprints.as_ref().and_then(|b| b.iter().position(|b| *b == bp)) else { continue };
-            let Some((mesh, scale)) = self.input.blueprint_meshes.as_ref().and_then(|m| m.get(index).copied()).filter(|&(m, _)| m != u32::MAX) else { continue };
+        self.queued_ghost_models.sort_by_key(|&(mesh, _)| mesh);
+        for &(mesh, model) in &self.queued_ghost_models {
             if self.stage.models.get(mesh).is_none() {
                 continue;
             }
-            let position = Vec3::new(at.x, self.height_at(at.x, at.z), at.z);
-            let model = Mat4::from_translation(position) * Mat4::from_scale(Vec3::splat(scale));
+            let slot = self.stage.model_list.len() as u32;
+            match self.queued_ghost_draws.last_mut() {
+                Some((m, r)) if *m == mesh && r.end == slot => r.end += 1,
+                _ => self.queued_ghost_draws.push((mesh, slot..slot + 1)),
+            }
             let c = QUEUED_GHOST;
-            self.queued_ghost_draws.push((mesh, self.stage.model_list.len() as u32));
             self.stage.model_list.push((mesh, super::models::MeshInstance { model: model.to_cols_array_2d(), team: [c[0], c[1], c[2], 1.0], params: [0.0; 4], bones: [super::models::NO_BONES, 0, 0, 0], shading: [0.0; 4] }));
         }
         // The placement ghost last, in its own pass (with a template's
@@ -2363,7 +2365,7 @@ impl Scene {
     /// Queued builds' ghosts drawn this frame (render-state tests).
     #[allow(dead_code)]
     pub fn queued_ghosts(&self) -> usize {
-        self.queued_ghost_draws.len()
+        self.queued_ghost_draws.iter().map(|(_, r)| r.len()).sum()
     }
 
 
@@ -2613,8 +2615,8 @@ impl Scene {
                 pass.timed_push("ghosts: queued builds");
                 pass.set_pipeline(&self.stage.models.place_pipeline);
                 let mut bound = self.stage.models.begin(&mut pass, &self.model_instances);
-                for &(mesh, slot) in &self.queued_ghost_draws {
-                    self.stage.models.draw(&mut pass, &mut bound, mesh, slot..slot + 1);
+                for (mesh, range) in &self.queued_ghost_draws {
+                    self.stage.models.draw(&mut pass, &mut bound, *mesh, range.clone());
                 }
                 pass.timed_pop();
             }

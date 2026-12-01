@@ -2397,6 +2397,34 @@ fn selected_orders_draw_the_command_graph() {
     assert!(failed.is_empty(), "command graph assets load: {failed:?}");
 }
 
+/// Queued builds show as ghosts whether or not their engineer is
+/// selected (the base game: `probe_rf_visual2` `eng-unsel`), once per
+/// order, only the viewing army's.
+#[test]
+fn queued_builds_ghost_unselected() {
+    let Some(mut h) = Harness::new(None, false, None) else { return };
+    h.engine
+        .sim_lua()
+        .load(
+            "local e = CreateUnitHPR('uel0105', 'ARMY_1', 372, GetTerrainHeight(372, 590), 590, 0, 0, 0)
+             local f = CreateUnitHPR('uel0105', 'ARMY_1', 374, GetTerrainHeight(374, 590), 590, 0, 0, 0)
+             IssueBuildMobile({ e, f }, Vector(400, GetTerrainHeight(400, 610), 610), 'ueb1101', {})
+             IssueBuildMobile({ e }, Vector(410, GetTerrainHeight(410, 610), 610), 'ueb1101', {})
+             local x = CreateUnitHPR('uel0105', 'ARMY_2', 472, GetTerrainHeight(472, 590), 590, 0, 0, 0)
+             IssueBuildMobile({ x }, Vector(480, GetTerrainHeight(480, 610), 610), 'ueb1101', {})",
+        )
+        .exec()
+        .expect("spawn");
+    h.request.lock().unwrap().view_army = Some(1);
+    h.ticks(3);
+    h.settle();
+    h.ticks(2);
+    let builds = h.world.debug().map(|d| d.queued_builds.clone()).unwrap_or_default();
+    assert_eq!(builds.len(), 2, "the shared order once, ARMY_2's not at all: {builds:?}");
+    assert!(builds.iter().all(|b| b.position[0] < 450.0), "{builds:?}");
+    assert_eq!(h.scene.queued_ghosts(), 2, "both drawn with nothing selected");
+}
+
 /// Holding Shift shows existing orders (issue #9): the command graph draws
 /// every unit of the player's army with orders, not only the selection's,
 /// and never another army's.

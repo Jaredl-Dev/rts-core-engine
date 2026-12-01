@@ -156,8 +156,14 @@ the waypoint) from `ui_CurveSmoothness` (35) pixels before it to 35 after, at
 most half of either line, in up to `ui_CurveSegments` (32) pieces: one per
 4 px of the turn's radius on screen (`CURVE_PX_PER_SEGMENT`; past that they
 are under a pixel apart); each line draws its half of the turn.
-Queued builds whose site has no structure yet show their model as a green
-ghost (FAF's `UnitPlace` technique, the placement ghost's), under the lines.
+Queued builds whose structure isn't started show their model as a green
+ghost (FAF's `UnitPlace` technique, the placement ghost's), under the lines:
+every build order of the viewing army's units (every army's for observers),
+selected or not, Shift or not, as the base game draws them (real game,
+`probe_rf_visual2` `eng-unsel`). The snapshot lists them once per order
+(`DebugData::queued_builds`: command, blueprint index, site) and the scene
+draws them instanced, one draw per mesh. Allies' aren't drawn (unverified:
+Shift shows only the army's own orders too).
 Each waypoint has its ETA at the icon's upper right, `ETA: %d.%02d` (minutes,
 seconds, rounded down; the binary's format, FAF's `display_eta` option),
 worked out as moho's command graph does (`snapshot::order_etas`;

@@ -822,11 +822,26 @@ pub struct OrderMarker {
     pub movable: bool,
 }
 
+/// A queued mobile build whose structure isn't started ([`DebugData::queued_builds`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QueuedBuild {
+    /// The build command (several units may share it).
+    pub command: u32,
+    /// The structure's blueprint index ([`Snapshot::blueprints`]).
+    pub blueprint: u32,
+    /// The site (the command's target).
+    pub position: [f32; 3],
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct DebugData {
     pub selected: Option<Selected>,
     /// Queued orders of the selected units (`DebugRequest::selection`).
     pub orders: Vec<(u32, Vec<OrderMarker>)>,
+    /// Every queued mobile build of the view army's units (every army's for
+    /// observers) not started yet, by command: the base game draws each as a
+    /// ghost, selected or not, Shift or not.
+    pub queued_builds: Vec<QueuedBuild>,
     /// The selected units' state for the interface.
     pub units: Vec<UnitDetail>,
     /// (unit, remaining waypoints from its position).
@@ -2416,6 +2431,36 @@ fn order_etas(inputs: &EtaInputs, orders: &mut [(u32, Vec<OrderMarker>)]) {
     }
 }
 
+/// Every mobile build queued by `view_army`'s units (every army's when
+/// `None`: observers) whose structure isn't started, once per command, in
+/// unit then queue order. The base game ghosts each one whether its builder
+/// is selected or not (real game, `probe_rf_visual2` `eng-unsel`); another
+/// army's, allies' included, aren't drawn, as Shift shows only the army's own.
+fn queued_builds(
+    world: &EntityWorld,
+    commands: &crate::engine::sim::command::Commands,
+    domain: &crate::engine::sim::category::CategoryDomain,
+    view_army: Option<u32>,
+    started: &std::collections::BTreeSet<crate::engine::sim::command::CommandId>,
+) -> Vec<QueuedBuild> {
+    use crate::engine::sim::command::{CommandKind, CommandTarget};
+    let mut out: Vec<QueuedBuild> = Vec::new();
+    for unit in commands.busy_units() {
+        if !world.get(unit).is_some_and(|e| !e.destroyed && !e.cold.killed && (view_army.is_none() || e.army == view_army)) {
+            continue;
+        }
+        for c in commands.queue(unit) {
+            let (CommandKind::BuildMobile, CommandTarget::Ground(p), Some(bp)) = (c.kind, c.target, c.blueprint.as_deref()) else { continue };
+            if started.contains(&c.id) || out.iter().any(|q| q.command == c.id) {
+                continue;
+            }
+            let Some(blueprint) = domain.index_of(bp) else { continue };
+            out.push(QueuedBuild { command: c.id, blueprint, position: f3(p) });
+        }
+    }
+    out
+}
+
 /// Most selected units whose orders a snapshot carries.
 const MAX_ORDER_UNITS: usize = 2000;
 
@@ -2525,6 +2570,9 @@ fn debug_data(lua: &mlua::Lua, req: &DebugRequest, sink: &mut SnapshotSink) -> D
             let sets: Vec<_> = ["ENGINEER", "FACTORY"].iter().filter_map(|n| domain.as_ref()?.named.get(*n).cloned()).collect();
             let builds = |u: u32| world.get(u).and_then(|e| e.category_index).is_some_and(|c| sets.iter().any(|s| s.contains(c)));
             order_etas(&EtaInputs { world: &world, commands: c, build_targets: &build_targets, build_time: &build_time, builds: &builds }, &mut out.orders);
+        }
+        if let Ok(domain) = crate::engine::api::categories::domain(lua) {
+            out.queued_builds = queued_builds(&world, c, &domain, req.view_army, &started);
         }
     }
     if let Some(c) = &commands {
