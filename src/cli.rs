@@ -389,7 +389,9 @@ pub struct Cli {
     /// map, script, seed and length; --ticks sets the measured ticks (after
     /// the warmup). `all` runs each case in turn, then prints a table.
     /// Uses a download's stress-tests/ or the repo's dev/scenes/stress.
-    #[arg(long, value_enum, value_name = "CASE", conflicts_with_all = ["map", "script", "armies", "teams", "ai", "no_ai", "faction", "mods", "replay", "net_host", "net_join", "audit_table", "audit_test", "dump_api"])]
+    /// `ai` takes --map, --ai, --ai-cheat and --armies (the stress cases
+    /// refuse them).
+    #[arg(long, value_enum, value_name = "CASE", conflicts_with_all = ["script", "teams", "no_ai", "faction", "mods", "replay", "net_host", "net_join", "audit_table", "audit_test", "dump_api"])]
     pub bench: Option<crate::bench::BenchCase>,
 
     /// With --bench: also write the summary as JSON to this file (`all`: an

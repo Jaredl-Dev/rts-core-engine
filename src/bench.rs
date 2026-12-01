@@ -118,6 +118,9 @@ pub fn apply(cli: &mut Cli, case: BenchCase) -> Result<(String, u64, u64), Strin
         }
         None => None,
     };
+    if stress.is_some() && (!cli.map.eq_ignore_ascii_case(DEFAULT_MAP) || !cli.ai.is_empty() || cli.ai_cheat.is_some() || cli.armies != 0) {
+        return Err(format!("{} plays its own map and armies: --map, --ai, --ai-cheat and --armies are only for `--bench ai`", preset.name));
+    }
     let measured = cli.ticks.unwrap_or(preset.ticks);
     cli.headless = true;
     // A session from the command line, not the front end (which, headless,
@@ -273,13 +276,15 @@ mod tests {
     #[test]
     fn the_ai_game_takes_its_map_and_ai() {
         use clap::Parser;
-        let mut cli = Cli::try_parse_from(["rts"]).unwrap();
+        let mut cli = Cli::try_parse_from(["rts", "--bench", "ai"]).unwrap();
         let (name, _, _) = apply(&mut cli, BenchCase::Ai).unwrap();
         assert_eq!((name.as_str(), cli.map.as_str()), ("ai", AI.map));
-        let mut cli = Cli::try_parse_from(["rts", "--map", "/maps/SCMP_030/scmp_030_scenario.lua", "--ai", "loud", "--armies", "6"]).unwrap();
+        let mut cli = Cli::try_parse_from(["rts", "--bench", "ai", "--map", "/maps/SCMP_030/scmp_030_scenario.lua", "--ai", "loud", "--ai-cheat", "1.5", "--armies", "6"]).unwrap();
         let (name, _, _) = apply(&mut cli, BenchCase::Ai).unwrap();
-        assert_eq!(name, "ai scmp_030 loud");
+        assert_eq!(name, "ai scmp_030 loud cheat 1.5");
         assert_eq!((cli.map.as_str(), cli.ai.as_slice(), cli.armies), ("/maps/SCMP_030/scmp_030_scenario.lua", &["loud".to_string()][..], 6));
+        let mut cli = Cli::try_parse_from(["rts", "--bench", "land", "--map", "/maps/SCMP_030/scmp_030_scenario.lua"]).unwrap();
+        assert!(apply(&mut cli, BenchCase::Land).is_err());
     }
 
     #[test]
