@@ -172,8 +172,12 @@ fn mobile_footprint(lua: &Lua, bp: &LuaTable) -> LuaResult<(crate::engine::sim::
 pub struct Placement {
     half: (Fx, Fx),
     skirt: Skirt,
-    /// `BuildOnLayerCaps`: (land ok, water ok); `None` = no caps listed.
-    layers: Option<(bool, bool)>,
+    /// `BuildOnLayerCaps`: (land, water or sub, seabed); `None` = no caps
+    /// listed.
+    layers: Option<(bool, bool, bool)>,
+    /// `Footprint.MinWaterDepth`: how deep the water must be over every
+    /// skirt sample to build on it.
+    min_water_depth: Fx,
     deposit: Option<DepositKind>,
     /// `Physics.MaxGroundVariation` (moho's default 1): how much the ground
     /// under the skirt (or, with `FlattenSkirt`, just around it) may vary.
@@ -230,7 +234,7 @@ impl Placement {
             flatten_skirt = physics.get::<Option<bool>>("FlattenSkirt")?.unwrap_or(false);
             if !physics.get::<LuaValue>("BuildOnLayerCaps")?.is_nil() {
                 let caps = LayerMask::build_caps(&bp)?;
-                layers = Some((caps.contains(LayerMask::LAND), caps.intersects(LayerMask::WATER | LayerMask::SEABED | LayerMask::SUB)));
+                layers = Some((caps.contains(LayerMask::LAND), caps.intersects(LayerMask::WATER | LayerMask::SUB), caps.contains(LayerMask::SEABED)));
             }
             deposit = match physics.get::<Option<String>>("BuildRestriction")?.as_deref() {
                 Some("RULEUBR_OnMassDeposit") => Some(DepositKind::Mass),
@@ -239,11 +243,15 @@ impl Placement {
             };
         }
         let floats = crate::engine::sim::layer::floats_on_water(&bp)?;
+        let min_water_depth = match bp.get::<Option<LuaTable>>("Footprint")? {
+            Some(fp) => fp.get::<Option<f64>>("MinWaterDepth")?.map(crate::engine::sim::math::from_lua).unwrap_or(Fx::ZERO),
+            None => Fx::ZERO,
+        };
         let mobile = match &physics {
             Some(physics) if physics.get::<Option<String>>("MotionType")?.is_some_and(|m| m != "RULEUMT_None") => Some(mobile_footprint(lua, &bp)?),
             _ => None,
         };
-        Ok(Self { half, skirt, layers, deposit, max_variation, flatten_skirt, floats, mobile })
+        Ok(Self { half, skirt, layers, deposit, max_variation, flatten_skirt, floats, min_water_depth, mobile })
     }
 
     /// Half the footprint (x, z): the pad the structure occupies.
@@ -256,11 +264,18 @@ impl Placement {
     /// sit on a matching deposit; its skirt overlaps no existing structure's
     /// skirt. Like moho's ("may return false positives"), no pathing check.
     ///
-    /// Flat enough (MohoEngine.dll `OCCUPY_Check` 0x10153ab0): the height
-    /// samples over the skirt rectangle (its corners rounded outwards to
-    /// whole cells), or with `FlattenSkirt` the ring just outside it, vary
-    /// by at most `MaxGroundVariation`. Failing only rules out land and
-    /// seabed: a structure floating on water is exempt.
+    /// The ground (MohoEngine.dll `OCCUPY_Check` 0x10153ab0), fitted with
+    /// no mismatch to ~8,500 real-game cells (dev/probes probe_rf_place*):
+    /// the footprint cell is c = round_half_even(pos - size / 2), the skirt
+    /// rectangle the whole samples floor(c + SkirtOffset) ..=
+    /// floor(c + SkirtOffset + SkirtSize), and the samples tested are that
+    /// rectangle, or with `FlattenSkirt` the ring just outside it.
+    /// - Land: every sample at or above the water surface, and flat:
+    ///   with r = ceil(lo), max(hi - r, r - lo) <= `MaxGroundVariation`
+    ///   (not hi - lo: a ring varying by up to ~2 is allowed for 1.0).
+    /// - Water: every rectangle sample at least `Footprint.MinWaterDepth`
+    ///   under the surface; no flatness for a structure floating on it.
+    /// - Seabed: under water at the position, and flat as on land.
     ///
     /// A mobile unit (the cheat menu's spawn ghost, `CanBuildStructureAt`
     /// on one) is judged as `OCCUPY_Check` (0x10153ab0) does when the
@@ -293,19 +308,10 @@ impl Placement {
             drop(terrain);
             return self.clear_of_structures(lua, pos, reserved);
         }
-        if let Some(t) = &terrain {
-            let wet = t.water_surface.is_some_and(|w| t.height_at(pos.x, pos.z) < w);
-            if let Some((land, water)) = self.layers
-                && !(if wet { water } else { land }) {
-                return Ok(false);
-            }
-            if !(wet && self.floats) {
-                let cell = |v: Fx, up: bool| (if up { v.ceil() } else { v.floor() }).to_num::<i32>();
-                let (lo, hi) = t.height_range(cell(pos.x + self.skirt.x0, false), cell(pos.z + self.skirt.z0, false), cell(pos.x + self.skirt.x1, true), cell(pos.z + self.skirt.z1, true), self.flatten_skirt);
-                if hi - lo > self.max_variation {
-                    return Ok(false);
-                }
-            }
+        if let Some(t) = &terrain
+            && !self.ground_allows(t, pos)
+        {
+            return Ok(false);
         }
         let deposits = lua.app_data_ref::<Deposits>();
         let deposits = deposits.as_ref().map(|d| d.list.as_slice()).unwrap_or(&[]);
@@ -329,8 +335,12 @@ impl Placement {
         } else {
             // Anything else keeps its skirt off deposits, grown by half a
             // cell for mass and 1.5 for hydrocarbon (resources vtable +0x2c,
-            // 0x10134630; strict overlap: storages ring an extractor).
-            let (sx0, sz0, sx1, sz1) = (pos.x + self.skirt.x0, pos.z + self.skirt.z0, pos.x + self.skirt.x1, pos.z + self.skirt.z1);
+            // 0x10134630; strict overlap: storages ring an extractor), the
+            // skirt at the snapped position (a storage asked for at z 15.0
+            // beside a deposit at 16.5 sits at 14.5 and is allowed,
+            // dev/probes probe_rf_place A).
+            let sp = self.skirt.snapped(pos);
+            let (sx0, sz0, sx1, sz1) = (sp.x + self.skirt.x0, sp.z + self.skirt.z0, sp.x + self.skirt.x1, sp.z + self.skirt.z1);
             let on_a_deposit = deposits.iter().any(|dep| {
                 let grow = match dep.kind {
                     DepositKind::Mass => Fx::ONE / 2,
@@ -346,6 +356,38 @@ impl Placement {
         }
         drop(terrain);
         self.clear_of_structures(lua, pos, reserved)
+    }
+
+    /// Whether the ground at `pos` takes the structure (see
+    /// [`Placement::allows`]).
+    fn ground_allows(&self, t: &crate::engine::sim::terrain::Terrain, pos: FxVec3) -> bool {
+        let s = self.skirt.snapped(pos);
+        let (x0, z0) = ((s.x + self.skirt.x0).floor().to_num::<i32>(), (s.z + self.skirt.z0).floor().to_num::<i32>());
+        let (x1, z1) = ((s.x + self.skirt.x1).floor().to_num::<i32>(), (s.z + self.skirt.z1).floor().to_num::<i32>());
+        let (lo, hi) = t.height_range(x0, z0, x1, z1, self.flatten_skirt);
+        let flat = || {
+            let r = lo.ceil();
+            (hi - r).max(r - lo) <= self.max_variation
+        };
+        let surface = t.water_surface;
+        let Some((land, water, seabed)) = self.layers else {
+            // No `BuildOnLayerCaps`: no layer rule, only flatness (none
+            // floating on water).
+            let wet = surface.is_some_and(|w| t.height_at(pos.x, pos.z) < w);
+            return (wet && self.floats) || flat();
+        };
+        if land && surface.is_none_or(|w| lo >= w) && flat() {
+            return true;
+        }
+        let Some(surface) = surface else { return false };
+        if water {
+            let deepest_ok = surface - self.min_water_depth;
+            let rect_hi = if self.flatten_skirt { t.height_range(x0, z0, x1, z1, false).1 } else { hi };
+            if rect_hi <= deepest_ok && (self.floats || flat()) {
+                return true;
+            }
+        }
+        seabed && t.height_at(pos.x, pos.z) < surface && flat()
     }
 
     /// Whether the skirt at `pos` overlaps no live structure's skirt and no
