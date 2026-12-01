@@ -72,7 +72,7 @@ Every wgpu object is labelled, and the labels reach the backend, so a frame capt
 A frame's command buffers, in submit order:
 - `frame: start (GPU timing)`: the start of the GPU timing bracket (`GPU timing: frame start`, on adapters with timestamp queries; `GPU timing: frame end` closes it in the last buffer).
 - `frame: shadows + terrain normals`: one pass per sun cascade (`shadows: cascade 0 (near)` ...), then `terrain: normals + depth` (groups `terrain`, `decals: map`, `decals: sim (scorch marks, ...)`, `decals: interface`), then the ground-depth copy for the range overlays.
-- `frame: world`: the `world` pass, in debug groups in draw order: `sky`, `terrain` (then the albedo decals and `splats`), `boxes (models still loading) + icons`, `models`, `particles: underwater`, `water`, `models: shields + effect techniques`, then (after `ranges: mask` and `ranges: composite`, or the refraction copy, each resuming the pass as `world (after ...)`) `particles: beams`, `particles`, `particles: lights`, `ghosts: queued builds`, `resource icons`, `command graph (order lines)`, `debug lines`, `ghosts: placement`.
+- `frame: world`: the `world` pass, in debug groups in draw order: `sky`, `terrain` (then the albedo decals and `splats`), `boxes (models still loading) + icons`, `models`, `particles: underwater`, `water`, `models: shields + effect techniques`, then (after `ranges: mask` and `ranges: composite`, or the refraction copy, each resuming the pass as `world (after ...)`) `particles: beams`, `particles`, `particles: lights`, `ghosts: queued builds`, `resource icons`, `command graph: build sites`, then (only while order lines show: the pass `command graph: order lines` into the line layer, resuming as `world (after order lines)`) `command graph: line layer`, `command graph: waypoints + brackets`, `debug lines`, `ghosts: placement`.
 - `frame: post (bloom, SMAA)`: group `bloom` (`bloom: copy glow`, the blur passes), `bloom: add to frame`, then `SMAA: edges`, `SMAA: blend weights`, `SMAA: resolve`.
 - `frame: overlays + interface + debug windows`: `world overlays (selection, drag box)`, `interface`, `debug windows (egui)`.
 
@@ -198,7 +198,14 @@ Everything lies on the ground like a splat: terrain-following quads (bilinear
 heights, lifted 0.25), drawn over the models without depth testing (in the
 base game a build line crosses the factory it builds), `texture * colour` with the glow where the texture shows
 (`primbatcher.fx` `TCommand` / `TCommandGlow`, the glow as a max into the
-glow target). A line is FAF's `CalculateWaypointLineWidth` (`sqrt(units on
+glow target). The lines don't blend straight into the frame: they go into
+a frame-sized layer of their own (`Rgba8Unorm`, premultiplied colour and
+alpha both max-blended, its own pass), which then goes over the frame once
+(premultiplied alpha). One line looks the same either way; where lines
+overlap or meet at a shared waypoint each pixel is the strongest line's, so
+a hundred lines don't pile into a solid wedge or show seams where their
+edges cross. Build sites draw before the layer, waypoints and brackets
+after. A line is FAF's `CalculateWaypointLineWidth` (`sqrt(units on
 the line)`, at most 10) world units wide, at least 6 px when zoomed out (the
 texture's band is about half the quad; measured against a base-game
 screenshot beside a factory); the texture repeats

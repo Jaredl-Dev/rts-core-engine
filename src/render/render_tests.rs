@@ -1695,6 +1695,7 @@ fn spread_orders_command_graph_images() {
     let mut selection: Vec<u32> = ids.sequence_values::<u32>().map(Result::unwrap).collect();
     selection.sort_unstable();
     h.input.selection = selection.clone();
+    h.input.show_orders = true;
     h.request.lock().unwrap().selection = selection;
     h.ticks(3);
     h.settle();

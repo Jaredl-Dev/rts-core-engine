@@ -1350,7 +1350,8 @@ impl Scene {
         let heights = device.create_buffer(&wgpu::BufferDescriptor { label: Some("terrain: heights"), size: 4, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
         let map = super::terrain::TerrainRenderer::new(device, queue, &layout, format, DEPTH_FORMAT, w, h);
         let mut particles = super::particles::Particles::new(device, queue, &layout, format, DEPTH_FORMAT);
-        let command_graph = super::command_graph::CommandGraph::new(device, queue, &layout, format, DEPTH_FORMAT);
+        let mut command_graph = super::command_graph::CommandGraph::new(device, queue, &layout, format, DEPTH_FORMAT);
+        command_graph.resize(w, h);
         let debug_lines = super::debug_lines::DebugLines::new(device, &layout, format, DEPTH_FORMAT);
         let resource_icons = super::resource_icons::ResourceIcons::new(device, &layout, format, DEPTH_FORMAT);
         let bloom = super::bloom::Bloom::new(device, surface_format, w, h);
@@ -1434,6 +1435,7 @@ impl Scene {
     pub fn resize(&mut self, device: &wgpu::Device, w: u32, h: u32) {
         (self.depth_texture, self.depth) = depth_target(device, w, h);
         self.ranges.resize(device, DEPTH_FORMAT, w, h);
+        self.command_graph.resize(w, h);
         self.screen = [w as f32, h as f32];
         self.bloom.resize(device, w, h);
         self.smaa.resize(device, w, h);
@@ -2627,8 +2629,23 @@ impl Scene {
             pass.timed_pop();
             // Order lines and waypoints, on the ground and over the models
             // (as the base game draws them).
-            pass.timed_push("command graph (order lines)");
-            self.command_graph.draw(&mut pass, &v.graph);
+            // The lines go through a layer of their own (overlapping lines
+            // don't pile up): a pass for them, then the frame's again.
+            pass.timed_push("command graph: build sites");
+            self.command_graph.draw_under(&mut pass, &v.graph);
+            pass.timed_pop();
+            if self.command_graph.has_lines(&v.graph) {
+                drop(pass);
+                self.command_graph.draw_lines(encoder, &self.bloom.glow, shown, &v.bind_group, &v.graph);
+                pass = self.resume_pass(encoder, "world (after order lines)");
+                shown.bind(&mut pass);
+                pass.set_bind_group(0, &v.bind_group, &[]);
+                pass.timed_push("command graph: line layer");
+                self.command_graph.composite_lines(&mut pass);
+                pass.timed_pop();
+            }
+            pass.timed_push("command graph: waypoints + brackets");
+            self.command_graph.draw_over(&mut pass, &v.graph);
             pass.timed_pop();
             // Scripts' debug lines, over everything in the world.
             pass.timed_push("debug lines");
