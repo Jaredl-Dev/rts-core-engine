@@ -112,7 +112,10 @@ pub struct RenderAsset {
     /// FAF's `mesh.fx` shading family, by `ShaderName`.
     pub shading: Shading,
     /// The LOD scrolls its tread bands (`Scrolling`: "requires texture
-    /// scrolling in the shader").
+    /// scrolling in the shader"). Per entry, like the rest of the LOD: an
+    /// entry that doesn't set it doesn't scroll (the Fatboy's LOD1 names
+    /// none; its far texture has no tread bands where the scroll shifts U,
+    /// and taking LOD0's smeared its middle).
     pub scrolling: bool,
     /// How its vertices move in the vertex shader (trees swaying in the
     /// wind, pulsing pods), by `ShaderName`.
@@ -630,9 +633,6 @@ pub fn render_index(lua: &Lua, mesh_id: &str) -> LuaResult<u32> {
                 if level.lookup.is_none() && entry.get::<Option<String>>("LookupName")?.is_none() {
                     level.lookup = src_stem.as_deref().map(|s| format!("{s}_lookup.dds")).filter(|p| exists(p)).or_else(|| asset.lookup.clone());
                 }
-                if entry.get::<Option<bool>>("Scrolling")?.is_none() {
-                    level.scrolling = asset.scrolling;
-                }
                 level.sort_order = sort_order;
                 Ok::<_, LuaError>(level)
             });
@@ -869,7 +869,7 @@ mod tests {
              { BlueprintId = '/units/xsl0105/xsl0105_mesh' \
              , Source = '/units/XSL0105/XSL0105_unit.bp' \
              , LODs = \
-               { { LODCutoff = 80, ShaderName = 'Seraphim', LookupName = '/textures/environment/Falloff_seraphim_lookup.dds' } \
+               { { LODCutoff = 80, Scrolling = true, ShaderName = 'Seraphim', LookupName = '/textures/environment/Falloff_seraphim_lookup.dds' } \
                , { LODCutoff = 215, ShaderName = 'Unit', AlbedoName = 'xsl0105_lod1_albedo.dds', SpecularName = 'xsl0105_lod1_specteam.dds' } \
                } }",
         )
@@ -887,6 +887,7 @@ mod tests {
         assert_eq!(l.shading, super::Shading::from_shader("Unit"), "its own technique");
         assert_ne!(l.shading, a.shading);
         assert_eq!(l.lookup, a.lookup, "no `_lookup.dds` ships: LOD0's");
+        assert!(a.scrolling && !l.scrolling, "an entry without `Scrolling` doesn't scroll, whatever LOD0 does");
     }
 
     // A tree group's far LOD (`VertexNormal`, alpha-tested `0x23` in
