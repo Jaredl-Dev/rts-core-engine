@@ -17,7 +17,6 @@
 //! strings, comments, and formatting — is left byte-for-byte untouched, because
 //! `full_moon` correctly classifies those as trivia rather than operators.
 
-use full_moon::LuaVersion;
 use full_moon::ast::{BinOp, Expression, UnOp};
 use full_moon::node::Node;
 use full_moon::visitors::Visitor;
@@ -31,22 +30,12 @@ pub fn rewrite(source: &str) -> String {
         return source.to_owned();
     }
 
-    let version = LuaVersion::lua53().with_luau();
-    let result = full_moon::parse_fallible(source, version);
-    if !result.errors().is_empty() {
-        // Fail-safe: on any parse error, byte positions are unreliable, so leave
-        // the source untouched rather than risk corrupting it.
-        tracing::warn!(
-            "lua_translation: full_moon parse failed during bitwise rewrite \
-             ({} error(s)); leaving source unchanged: {}",
-            result.errors().len(),
-            result.errors().first().map(|e| e.to_string()).unwrap_or_default(),
-        );
+    let Some(ast) = super::parse(source, "bitwise") else {
         return source.to_owned();
-    }
+    };
 
     let mut collector = Collector::default();
-    collector.visit_ast(result.ast());
+    collector.visit_ast(&ast);
     let found = collector.found;
     splice(source, 0, source.len(), &found)
 }

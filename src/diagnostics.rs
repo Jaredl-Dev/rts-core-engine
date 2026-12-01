@@ -32,11 +32,37 @@ pub fn log_system() {
 pub fn log_panics() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        if CAUGHT.get() {
+            return;
+        }
         let thread = std::thread::current();
         let backtrace = std::backtrace::Backtrace::force_capture();
         tracing::error!(target: "panic", thread = thread.name().unwrap_or("?"), "crashed: {info}\n{backtrace}");
         previous(info);
     }));
+}
+
+thread_local! {
+    /// Set while [`catch_panic`] runs: its panics are the caller's to
+    /// report, not a crash.
+    static CAUGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f`, turning a panic in it into `Err(message)`, without the
+/// "crashed" log line [`log_panics`] writes for a real crash. For calls
+/// into a dependency that can panic on bad input (`full_moon` on some
+/// malformed Lua), where the caller has a fallback and logs its own warning.
+pub fn catch_panic<R>(f: impl FnOnce() -> R) -> Result<R, String> {
+    let was = CAUGHT.replace(true);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    CAUGHT.set(was);
+    result.map_err(|payload| {
+        payload
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "panic".to_string())
+    })
 }
 
 /// Counts slow frames or ticks and logs them for bug reports without
