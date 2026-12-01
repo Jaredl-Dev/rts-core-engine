@@ -87,7 +87,7 @@ goes back to every army. A player in a live game keeps their own army's view (ch
 | right-click | order by what's under the cursor: attack an enemy, reclaim a prop (engineers), repair a damaged / guard an own unit, else move |
 | right-drag | move in formation, facing the drag direction |
 | shift + order | queue it after the current orders |
-| alt + right-click, or `T` then click | attack-move |
+| alt + right-click, or `T` then click | attack-move (on an enemy: attack it; on a tree or rock: the ground there; selected factories take it as their rally) |
 | `P` then click | patrol |
 | `H` | stop |
 | `F` | cycle formation |

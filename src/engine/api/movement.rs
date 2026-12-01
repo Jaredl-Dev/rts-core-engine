@@ -489,7 +489,7 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
             use crate::engine::sim::command::{CommandKind as K, CommandTarget as T};
             for u in commands.units_doing(&[K::Attack, K::FormAttack, K::OverCharge]) {
                 let target = match commands.current(u).map(|c| c.target) {
-                    Some(T::Entity(t)) => unit_target(t),
+                    Some(T::Entity(t)) => world.get(t).and_then(|e| RangeTarget::of(e, terrain.as_deref())),
                     Some(T::Ground(p)) => Some(ground(p)),
                     _ => None,
                 };

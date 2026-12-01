@@ -524,6 +524,55 @@ fn move_order_to_a_factory_sets_its_rally_point() {
     assert!(arrived, "the new tank went to the rally point");
 }
 
+/// An attack-move given to a factory (the attack command mode's click on
+/// the ground, `render::player`) is its rally: what it builds rolls off
+/// with an aggressive move there.
+#[test]
+fn factory_aggressive_move_rally_passes_to_what_it_builds() {
+    if !have_data() {
+        return;
+    }
+    let (mut engine, _tanks, _) = setup(None);
+    let fac: u32 = engine
+        .sim_lua()
+        .load(
+            r#"
+            local b = ArmyBrains[1]
+            b:__engine_SetStorage('MASS', 50000) b:__engine_SetStorage('ENERGY', 500000)
+            b:GiveResource('MASS', 50000) b:GiveResource('ENERGY', 500000)
+            local fac = CreateUnitHPR('ueb0101', 'ARMY_1', 380, GetTerrainHeight(380, 640), 640, 0, 0, 0)
+            return tonumber(fac:GetEntityId())
+            "#,
+        )
+        .eval()
+        .unwrap();
+    let t = tick_now(&engine) + 1;
+    send(&engine, t, 0, PlayerCommand { kind: CommandKind::AggressiveMove, ..move_to(1, &[fac], 410.0, 660.0) });
+    let build = PlayerCommand { kind: CommandKind::BuildFactory, units: vec![fac], target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: Some("uel0201".into()), count: 1, army: 1, toggle: None, script: None, callback: None, category: None, retarget: None, spawn: None };
+    send(&engine, t, 1, build);
+    engine.tick().unwrap();
+    engine.tick().unwrap();
+    {
+        let c = engine.sim_lua().app_data_ref::<Commands>().unwrap();
+        assert_eq!(c.factory_queue(fac).map(|x| x.kind).collect::<Vec<_>>(), vec![CommandKind::AggressiveMove], "the factory's rally");
+        assert_eq!(c.queue(fac).map(|x| x.kind).collect::<Vec<_>>(), vec![CommandKind::BuildFactory], "its build queue untouched");
+    }
+    let tank = |e: &engine::Engine| e.sim_lua().app_data_ref::<EntityWorld>().unwrap().iter().find(|x| !x.destroyed && x.cold.blueprint_id == "uel0201" && x.army == Some(1) && x.fraction_complete >= rts_core_engine::engine::sim::math::Fx::ONE && x.id > fac).map(|x| x.id);
+    let mut built = None;
+    for _ in 0..1500 {
+        engine.tick().unwrap();
+        built = tank(&engine);
+        if built.is_some() {
+            break;
+        }
+    }
+    let built = built.expect("a tank was built");
+    engine.tick().unwrap();
+    let c = engine.sim_lua().app_data_ref::<Commands>().unwrap();
+    let kinds: Vec<CommandKind> = c.queue(built).map(|x| x.kind).collect();
+    assert!(kinds.contains(&CommandKind::AggressiveMove), "the new tank attack-moves to the rally: {kinds:?}");
+}
+
 /// A factory's rally orders are a queue of their own.
 /// A move then shift-queued patrol points given to a factory all stay (in
 /// its factory command queue, not its build queue), a new unit takes every

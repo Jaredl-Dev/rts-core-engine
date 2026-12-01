@@ -1611,7 +1611,17 @@ fn advance_unit(unit: EntityId, world: &EntityWorld, commands: &Commands, env: E
         // What its weapons are shooting at: a unit, else a ground point
         // (attack-ground orders), which it circles all the same.
         let chases = !immobile && !order_first;
-        let target = if chases { env.air_targets.and_then(|m| m.get(&unit)).and_then(|t| world.get(*t)).filter(|t| !t.destroyed) } else { None };
+        // An attack order's target, not what the weapons picked on the way:
+        // it closes on that target and circles it at weapon range. The real
+        // game's Novax ordered onto a generator 66 away circled it at 17-28
+        // with its beam on it from T+100, ignoring an enemy radar beside its
+        // start (ours circled the radar 35-90 from the target; FAF probe
+        // probe_rf_combat lane A).
+        let ordered = cmd.filter(|c| chases && matches!(c.kind, CommandKind::Attack | CommandKind::FormAttack)).and_then(|c| match c.target {
+            CommandTarget::Entity(t) => world.get(t).filter(|t| !t.destroyed),
+            _ => None,
+        });
+        let target = if chases { ordered.or_else(|| env.air_targets.and_then(|m| m.get(&unit)).and_then(|t| world.get(*t)).filter(|t| !t.destroyed)) } else { None };
         let aim = target
             .map(|t| (t.position(), t.unit.as_deref().is_some_and(|u| u.layer == crate::engine::sim::layer::Layer::Air)))
             .or_else(|| if chases { env.ground_targets.and_then(|m| m.get(&unit)).map(|&p| (p, false)) } else { None });
@@ -1622,7 +1632,7 @@ fn advance_unit(unit: EntityId, world: &EntityWorld, commands: &Commands, env: E
             goal = Some((g, Fx::ZERO, false));
         }
         let transport_dip = cmd.is_some_and(|c| c.kind.is_transport_load_unload());
-        let aim_range = env.aim_ranges.and_then(|m| m.get(&unit)).copied().unwrap_or(data.attack_range);
+        let aim_range = if ordered.is_some() { env.order_ranges } else { env.aim_ranges }.and_then(|m| m.get(&unit)).copied().unwrap_or(data.attack_range);
         let idle = cmd.is_none() && data.navigator_goal.is_none();
         let (hover_state, search) = landing_state(p, state, pos, idle && aim.is_none(), idle, env.tick.unwrap_or(0));
         // (Moho's state numbers are one past our bit index: its
@@ -2810,7 +2820,8 @@ fn winged_lift(q: FxQuat, lift: Fx, elevation: Fx, height: Fx) -> Fx {
 /// - vertically, force KLift x (followed ground + elevation - height) -
 ///   KLiftDamping x vertical speed, the followed ground moving at most
 ///   `LiftFactor` x 0.1 a tick (half going down);
-/// - with its weapons on a target, or building / repairing / reclaiming /
+/// - with its weapons on a target (an attack order's own target, whatever
+///   they shoot on the way), or building / repairing / reclaiming /
 ///   capturing, it circles (`CalcCirclingOrientation` 0x1029c7a0): every
 ///   U[F, 2F) s (`CirclingFlightChangeFrequency`) it re-rolls the
 ///   direction (`CirclingDirChange`), a radius ratio in
