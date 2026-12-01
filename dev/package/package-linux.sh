@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds the Linux download: dist/rts-core-engine-<version>-<commit>-linux-x64.tar.gz,
+# Builds the Linux download: dist/rts-core-engine-<version>-<commit>-linux-<arch>.tar.gz
+# (<arch> is x64 or arm64, the toolchain's host: build on the machine it's for),
 # holding rts-core-engine, README.txt, LICENSE.txt, THIRD-PARTY-LICENSES.txt and stress-tests/.
 # Run on Linux (WSL on the Windows PC works). See docs/guides/packaging.md.
 #
@@ -11,7 +12,12 @@ cd "$repo"
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 commit=$(git rev-parse --short HEAD)
-name="rts-core-engine-$version-$commit-linux-x64"
+case $(rustc -vV | sed -n 's/^host: //p') in
+  x86_64-*) arch=x64 ;;
+  aarch64-*) arch=arm64 ;;
+  *) echo "unsupported host: $(rustc -vV | sed -n 's/^host: //p')" >&2; exit 1 ;;
+esac
+name="rts-core-engine-$version-$commit-linux-$arch"
 export CARGO_TARGET_DIR="$repo/target/package"
 
 cargo build --profile "$profile" --bin rts-core-engine

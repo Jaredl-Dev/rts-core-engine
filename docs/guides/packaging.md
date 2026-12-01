@@ -118,7 +118,7 @@ Players send `game.log` (beside the program). Besides the engine's usual lines i
 ## Building the downloads
 
 ```powershell
-# Windows: dist\rts-core-engine-<version>-<commit>-windows-x64.zip
+# Windows: dist\rts-core-engine-<version>-<commit>-windows-<x64|arm64>.zip (this PC's architecture)
 powershell -ExecutionPolicy Bypass -File dev\package\package-windows.ps1            # -Profile release for a quicker build
 ```
 
@@ -129,7 +129,7 @@ dev/package/package-macos.sh release native  # quicker: this Mac's architecture 
 ```
 
 ```sh
-# Linux: dist/rts-core-engine-<version>-<commit>-linux-x64.tar.gz (run on Linux)
+# Linux: dist/rts-core-engine-<version>-<commit>-linux-<x64|arm64>.tar.gz (run on Linux; this machine's architecture)
 dev/package/package-linux.sh                 # dist profile
 dev/package/package-linux.sh release         # quicker
 ```
@@ -162,7 +162,10 @@ has 64 armies, one over the limit).
   for LAN discovery to be allowed), ad-hoc signed. Gatekeeper asks on first open until it's signed with
   a Developer ID and notarised (an Apple Developer account). Forged Alliance has no Mac version, so
   players copy the Windows install or fetch it with SteamCMD (`+@sSteamCmdForcePlatformType windows`).
-- **Linux**: built on Ubuntu 24.04 (CI's `ubuntu-24.04` runner; a local build needs
+- **Windows on Arm** (`windows-arm64`): built natively on an arm64 Windows machine (CI's
+  `windows-11-arm` runner). ring (iroh's TLS) needs clang for that target, so a local build needs
+  LLVM on `PATH` as well as Visual Studio's ARM64 build tools.
+- **Linux**: built on Ubuntu 24.04 (CI's `ubuntu-24.04` runner, `ubuntu-24.04-arm` for arm64; a local build needs
   `build-essential pkg-config libasound2-dev` and rustup), so it needs glibc 2.39 or newer. It links
   ALSA (`libasound.so.2`); Vulkan, X11 and Wayland are loaded at run time. Steam on Linux installs
   Forged Alliance (run through Proton) where `src/install.rs` looks (native, Flatpak and Snap Steam),
@@ -173,9 +176,11 @@ has 64 armies, one over the limit).
 The workflow is `.github/workflows/release.yml`.
 
 - **Every push to `main`** (and a manual run from the Actions tab, `workflow_dispatch`) runs the
-  Linux and Windows package scripts above on GitHub's runners (`ubuntu-24.04`, `windows-latest`),
-  each with the `dist` profile and no build cache. The archives appear as artifacts
-  (`rts-core-engine-linux`, `rts-core-engine-windows`) on the run's summary page, kept 30 days.
+  Linux and Windows package scripts above on GitHub's runners, x64 (`ubuntu-24.04`,
+  `windows-latest`) and arm64 (`ubuntu-24.04-arm`, `windows-11-arm`), each leg building natively
+  with the `dist` profile and no build cache. The archives appear as artifacts
+  (`rts-core-engine-linux`, `rts-core-engine-linux-arm64`, `rts-core-engine-windows`,
+  `rts-core-engine-windows-arm64`) on the run's summary page, kept 30 days.
   Pull requests never run it.
 - **macOS is off by default**: GitHub's arm64 Mac runners are often at capacity (a job waits 15
   minutes, then is cancelled), and a missing leg would block the release. A manual run with the
@@ -194,7 +199,7 @@ The workflow is `.github/workflows/release.yml`.
   (`cargo update -p rts-core-engine` after editing it). Make the `version bump` check required for
   `main` in the repository's branch protection to block merges without one.
 - **A `v*` tag** builds the same and then creates a GitHub release for that tag holding the Linux
-  and Windows archives and the Lua API zip (add the macOS zip by hand, above), with notes generated from the merged PRs. To cut one, from an up-to-date `main`:
+  and Windows archives (x64 and arm64) and the Lua API zip (add the macOS zip by hand, above), with notes generated from the merged PRs. To cut one, from an up-to-date `main`:
   `git tag v0.1.0 && git push origin v0.1.0`.
 - A tag with a `-` in it (`v0.2.0-rc1`) is published as a **prerelease**.
 

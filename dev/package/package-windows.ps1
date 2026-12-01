@@ -1,4 +1,5 @@
-# Builds the Windows download: dist/rts-core-engine-<version>-windows-x64.zip,
+# Builds the Windows download: dist/rts-core-engine-<version>-<commit>-windows-<arch>.zip
+# (<arch> is x64 or arm64, the toolchain's host: build on the machine it's for),
 # holding rts-core-engine.exe (the C runtime linked in, so no VC++ redistributable
 # is needed), README.txt, LICENSE.txt, THIRD-PARTY-LICENSES.txt and stress-tests\. See docs/guides/packaging.md.
 #
@@ -10,7 +11,13 @@ Set-Location $repo
 
 $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
 $commit = (git rev-parse --short HEAD).Trim()
-$name = "rts-core-engine-$version-$commit-windows-x64"
+$hostTriple = (rustc -vV | Select-String '^host: (.+)$').Matches[0].Groups[1].Value
+$arch = switch -Wildcard ($hostTriple) {
+    "x86_64-*" { "x64" }
+    "aarch64-*" { "arm64" }
+    default { throw "unsupported host: $hostTriple" }
+}
+$name = "rts-core-engine-$version-$commit-windows-$arch"
 
 # A target folder of its own: the static C runtime changes every crate's
 # build, which would otherwise throw away the everyday build's cache.
