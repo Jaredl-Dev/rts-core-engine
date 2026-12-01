@@ -141,7 +141,10 @@ like any other input, and recorded in replays ([sim.md](sim.md)).
   to plain data when called and is sent in order with the orders.
 - **Questions the renderer can't answer** (can a structure go here?) go to the sim as a
   `DebugRequest` and come back in a later snapshot, e.g. the build ghost's green / red
-  ([rendering.md](rendering.md)).
+  ([rendering.md](rendering.md)). A click doesn't wait for that answer (until it comes, the spot's
+  last answer stands), so rules the interface can test itself from the snapshot are tested there at
+  once: a deposit-bound structure (extractor, hydrocarbon plant) off every deposit is red and isn't
+  ordered (`frame.rs` `off_deposit`).
 
 The engine also calls FAF's user-layer hooks, as moho does: `commandmode.OnCommandIssued` for every
 order, `gamemain.OnPause` / `OnResume`, `gamemain.OnQueueChanged`, `commandgraph.OnCommandGraphShow`,
