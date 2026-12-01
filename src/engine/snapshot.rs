@@ -79,8 +79,9 @@ pub struct EntityView {
     /// What the viewing army knows of it (fog of war).
     pub sighting: Sighting,
     /// Not selectable: a unit still being built attached to its builder (a
-    /// factory's, a carrier's), as moho's interface won't pick or select it
-    /// until it's finished.
+    /// factory's, a carrier's), or an upgrade's unfinished structure
+    /// (`BeingUpgraded`), as moho's interface won't pick or select either
+    /// until it's finished; a click goes to the factory or old structure.
     pub in_builder: bool,
     /// A finished unit attached to another (carried by a transport, on a
     /// carrier): moho's lifebars skip it unless the profile's
@@ -1255,7 +1256,11 @@ fn view_of(e: &crate::engine::sim::entity::Entity, structure: Option<&crate::eng
         pose_start: 0,
         pose_len: 0,
         sighting: Sighting::Seen,
-        in_builder: e.attachment.is_some() && e.kind == EntityKind::Unit && e.fraction_complete < crate::engine::sim::math::Fx::ONE,
+        in_builder: (e.attachment.is_some() && e.kind == EntityKind::Unit && e.fraction_complete < crate::engine::sim::math::Fx::ONE)
+            || e.unit.as_deref().is_some_and(|u| {
+                static BEING_UPGRADED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+                u.states.any(*BEING_UPGRADED.get_or_init(|| crate::engine::sim::unit_state::UnitStates::mask(&["BeingUpgraded"])))
+            }),
         attached: e.attachment.is_some() && e.kind == EntityKind::Unit && e.fraction_complete >= crate::engine::sim::math::Fx::ONE,
         scroll: e.cold.scroller.map_or([0.0; 4], |s| [f(s.previous.0), f(s.previous.1), f(s.current.0), f(s.current.1)]),
         order_flags: e.unit.as_deref().map_or(0, |u| {

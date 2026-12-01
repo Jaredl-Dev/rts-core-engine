@@ -215,7 +215,8 @@ struct UiDeposits(Arc<Vec<(u8, f64, f64, f64)>>);
 struct UiBusy(Vec<u32>);
 
 /// Units that can't be selected (sorted): cargo in a transport, units still
-/// being built inside their factory. `UISelectionByCategory` skips them.
+/// being built inside their factory, upgrades' unfinished structures.
+/// `UISelectionByCategory` skips them.
 #[derive(Default)]
 struct UiUnselectable(Vec<u32>);
 
@@ -564,8 +565,9 @@ impl UserVm {
             /// the focus army's units (any army's with none) in the category
             /// expression, idle / on screen / the one nearest the cursor when
             /// asked, plus the selection when adding. Structures still being
-            /// built count; cargo and units inside their factory don't (as the
-            /// real game's `UISelectionByCategory('ALLUNITS')`). Nil when none,
+            /// built count; cargo, units inside their factory and upgrades'
+            /// unfinished structures don't (as the real game's
+            /// `UISelectionByCategory`: `probe_ui_units`, `probe_rf_visual3`). Nil when none,
             /// leaving the selection as it is.
             #[lua(internal)]
             __engine_select_by_category = |lua, (expr, add, in_view, nearest, idle): (String, bool, bool, bool, bool)| {
