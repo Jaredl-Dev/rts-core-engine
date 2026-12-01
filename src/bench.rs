@@ -129,7 +129,12 @@ pub fn apply(cli: &mut Cli, case: BenchCase) -> Result<(u64, u64), String> {
     cli.player = stress.is_some().then_some(1);
     cli.seed = SEED;
     cli.script = stress.as_ref().map(|(s, _)| s.to_string_lossy().into_owned());
-    cli.vault = stress.map(|(_, v)| v);
+    // The stress cases mount their own vault (the maps they play on); the AI
+    // game keeps `--vault` (game code that doesn't mount the base game's maps
+    // itself, LOUD's, finds Seton's Clutch there).
+    if let Some((_, vault)) = &stress {
+        cli.vault = Some(vault.clone());
+    }
     cli.ticks = Some(preset.warmup + measured);
     Ok((preset.warmup, measured))
 }
@@ -227,6 +232,19 @@ fn passed_on(args: impl Iterator<Item = std::ffi::OsString>) -> (Vec<std::ffi::O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The AI game has no stress vault of its own: it keeps `--vault` (LOUD's
+    /// init file mounts no base-game maps, so Seton's Clutch comes from there).
+    #[test]
+    fn the_ai_game_keeps_the_vault_given() {
+        use clap::Parser;
+        let mut cli = Cli::try_parse_from(["rts", "--vault", "/somewhere/vault"]).unwrap();
+        apply(&mut cli, BenchCase::Ai).unwrap();
+        assert_eq!(cli.vault.as_deref(), Some(Path::new("/somewhere/vault")));
+        let mut cli = Cli::try_parse_from(["rts"]).unwrap();
+        apply(&mut cli, BenchCase::Ai).unwrap();
+        assert!(cli.vault.is_none());
+    }
 
     #[test]
     fn all_passes_on_everything_but_its_own_flags() {
