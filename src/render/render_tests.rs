@@ -2434,6 +2434,39 @@ fn queued_builds_ghost_unselected() {
     assert_eq!(h.scene.queued_ghosts(), 2, "both drawn with nothing selected");
 }
 
+/// An order just given draws at once, before the sim has it: a build's
+/// ghost always, a move's waypoint with the command graph shown
+/// (`pending_orders`).
+#[test]
+fn orders_draw_before_the_sim_has_them() {
+    let Some(mut h) = Harness::new(None, false, None) else { return };
+    let id: u32 = h.engine.sim_lua().load("return tonumber(CreateUnitHPR('uel0105', 'ARMY_1', 372, GetTerrainHeight(372, 590), 590, 0, 0, 0):GetEntityId())").eval().expect("spawn");
+    h.request.lock().unwrap().view_army = Some(1);
+    h.ticks(3);
+    h.settle();
+    assert_eq!(h.scene.queued_ghosts(), 0);
+    use crate::engine::sim::command::{CommandKind, CommandTarget};
+    let at = |x: f64, z: f64| CommandTarget::Ground(crate::engine::sim::math::FxVec3::from_f64(x, 20.0, z));
+    let tick = h.world.latest.as_ref().map_or(0, |l| l.tick);
+    let (bps, skirts) = (h.world.blueprints.clone(), h.world.blueprint_skirts.clone());
+    let entities = h.world.entities().to_vec();
+    let mut pending = crate::render::pending_orders::PendingOrders::default();
+    pending.add(CommandKind::BuildMobile, at(400.0, 610.0), false, Some("ueb1101"), &[id], tick, bps.as_deref().map(|b| b.as_slice()), skirts.as_deref().map(|b| b.as_slice()), &entities);
+    pending.add(CommandKind::Move, at(420.0, 640.0), true, None, &[id], tick, None, None, &entities);
+    h.input.pending_orders = pending;
+    // A frame, no sim tick: the ghost shows; the move's waypoint only with
+    // the graph shown.
+    h.frame();
+    h.settle();
+    assert_eq!(h.scene.queued_ghosts(), 1, "the build's ghost, ahead of the sim");
+    assert!(h.scene.graph(0).expect("view prepared").waypoints.is_empty());
+    h.input.show_orders = true;
+    h.frame();
+    let mut kinds: Vec<u8> = h.scene.graph(0).expect("view prepared").waypoints.iter().map(|w| w.kind).collect();
+    kinds.sort_unstable();
+    assert_eq!(kinds, vec![CommandKind::Move as u8, CommandKind::BuildMobile as u8], "both waypoints, ahead of the sim");
+}
+
 /// Holding Shift shows existing orders (issue #9): the command graph draws
 /// every unit of the player's army with orders, not only the selection's,
 /// and never another army's.

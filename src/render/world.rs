@@ -114,6 +114,9 @@ pub struct FrameInput {
     pub selection: Vec<u32>,
     /// The command graph shows (Shift held, or a waypoint dragged).
     pub show_orders: bool,
+    /// Orders just given that the snapshots don't show yet (their lines
+    /// and ghosts are drawn from here).
+    pub pending_orders: crate::render::pending_orders::PendingOrders,
     /// The build placement ghost, and a template's other structures.
     pub ghost: Option<Ghost>,
     pub template_ghosts: Vec<Ghost>,
@@ -156,6 +159,7 @@ impl Default for FrameInput {
             ui_scale: 1.0,
             selection: Vec::new(),
             show_orders: false,
+            pending_orders: Default::default(),
             ghost: None,
             template_ghosts: Vec::new(),
             command_drag: None,

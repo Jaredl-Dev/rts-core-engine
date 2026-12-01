@@ -1743,6 +1743,8 @@ fn orders_shown(s: &RenderState) -> bool {
 
 fn fill_input(s: &mut RenderState) {
     let show_orders = orders_shown(s);
+    s.pending_orders.resolve(s.world.latest.as_deref(), s.world.entities());
+    s.frame_input.pending_orders.clone_from(&s.pending_orders);
     let input = &mut s.frame_input;
     s.world.fill_input(0, input);
     // (The cursor on the second head's window isn't over this one.)
@@ -2087,6 +2089,11 @@ pub fn render_frame(s: &mut RenderState) {
         // The interface hears every order given (moho's OnCommandIssued);
         // FAF ends command mode there unless the order was shift-queued.
         let issued = std::mem::take(&mut s.player.issued);
+        // Drawn at once, ahead of the sim (`pending_orders`).
+        let tick = s.world.latest.as_ref().map_or(0, |l| l.tick);
+        for o in &issued {
+            s.pending_orders.add(o.kind, o.target, o.queue, o.blueprint.as_deref(), &o.units, tick, s.world.blueprints.as_deref().map(|b| b.as_slice()), s.world.blueprint_skirts.as_deref().map(|b| b.as_slice()), s.world.entities());
+        }
         if let Some(vm) = &s.ui {
             for o in issued {
                 if let Err(e) = vm.command_issued(o.kind, o.target, o.queue, o.blueprint.as_deref(), &o.units, o.script.as_ref()) {

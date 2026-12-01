@@ -1679,7 +1679,9 @@ impl Scene {
             // (A site being dragged shows as the placement ghost; let go,
             // it's where it went.)
             let dragged = self.input.command_drag;
-            for q in &latest.debug.queued_builds {
+            // And builds just ordered, ahead of the sim (`pending_orders`).
+            let pending = self.input.pending_orders.builds().map(|(blueprint, position)| crate::engine::snapshot::QueuedBuild { command: u32::MAX, blueprint, position });
+            for q in latest.debug.queued_builds.iter().copied().chain(pending) {
                 let at = match dragged {
                     Some((c, _, true)) if c == q.command => continue,
                     Some((c, node, false)) if c == q.command => Vec3::from_array(node),
@@ -1867,6 +1869,9 @@ impl Scene {
             };
             // Only while Shift is held (`FrameInput::show_orders`).
             let orders = self.latest.as_ref().filter(|_| self.input.show_orders).map(|l| l.debug.orders.as_slice()).unwrap_or(&[]);
+            // Orders just given, on their units ahead of the sim.
+            let pending = (self.input.show_orders && !self.input.pending_orders.is_empty()).then(|| self.input.pending_orders.apply(orders));
+            let orders = pending.as_deref().unwrap_or(orders);
             // A waypoint being dragged draws where it's going.
             let dragged: Option<Vec<(u32, Vec<rts_core_engine::engine::snapshot::OrderMarker>)>> = self.input.command_drag.map(|(command, node, _)| {
                 orders.iter().map(|(u, marks)| (*u, marks.iter().map(|m| if m.command == command { super::player::moved_marker(m, node) } else { m.clone() }).collect())).collect()

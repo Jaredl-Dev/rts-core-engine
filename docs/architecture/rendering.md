@@ -149,6 +149,16 @@ tanks and a selected engineer with sim-given orders, no Shift, none of it).
 Not checked: whether a click's own order shows its line for a moment (the
 probe's orders came from the sim). Queued builds' ghosts and selection
 brackets show regardless.
+
+Orders the player has just given draw at once, ahead of the sim
+(`render/pending_orders.rs`): a command runs a tick or more after the click
+(stamped for the next tick locally, the input delay later online), so each
+order sent (`player::Issued`) draws from the local command (its build's ghost
+always, its line and waypoint while the graph shows, after the units' orders
+when shift-queued, in their place when not) until a snapshot shows it (the
+build queued at its site or its structure started there, or a unit of the
+order with a waypoint of its kind there), or for at most 30 sim ticks if the
+sim refuses it. Drawn ahead, a waypoint has no ETA label. Render-side only.
 Only the viewing player's side's orders show (allies included): a selected
 enemy has no command graph, inspector path or queue for the interface;
 observers see every army's.
