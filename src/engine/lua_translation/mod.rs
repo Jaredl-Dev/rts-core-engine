@@ -47,6 +47,51 @@ pub fn translate(source: &str) -> String {
     forin::rewrite(&s)
 }
 
+/// The start of a precompiled Lua chunk (`luac` output). Moho loads these
+/// as well as source, and some vault mods ship them (ReUI's releases do).
+const PRECOMPILED: &[u8] = b"\x1bLua";
+
+/// The VFS transform for `.lua` and `.bp` files: the file's bytes,
+/// translated to Luau by [`translate`].
+///
+/// A precompiled chunk is moho's Lua 5.0 bytecode, which Luau can't run
+/// and which would be garbage to the translation. It becomes a script that
+/// raises a Lua error naming the problem, so only the code that loads it fails
+/// (as a broken script would), not the game.
+pub fn translate_bytes(bytes: &[u8]) -> Vec<u8> {
+    if bytes.starts_with(PRECOMPILED) {
+        tracing::warn!("lua_translation: precompiled Lua bytecode isn't supported yet; the script will raise an error when run");
+        return b"error(\"precompiled Lua bytecode isn't supported yet: this file must be Lua source\", 0)".to_vec();
+    }
+    translate(&String::from_utf8_lossy(bytes)).into_bytes()
+}
+
+/// Parses `source` as Lua 5.3 + Luau for a rewrite pass named `pass`. On
+/// a parse error, or a panic inside `full_moon` (it unwraps some lexer
+/// errors: an `@` followed by a byte it can't lex), it logs a warning and
+/// returns `None`, and the pass leaves the source unchanged.
+fn parse(source: &str, pass: &str) -> Option<full_moon::ast::Ast> {
+    let version = full_moon::LuaVersion::lua53().with_luau();
+    match crate::diagnostics::catch_panic(|| full_moon::parse_fallible(source, version)) {
+        Ok(result) if result.errors().is_empty() => Some(result.into_ast()),
+        Ok(result) => {
+            // Byte positions are unreliable after an error, so the pass
+            // leaves the source untouched rather than risk corrupting it.
+            tracing::warn!(
+                "lua_translation: full_moon parse failed during {pass} rewrite \
+                 ({} error(s)); leaving source unchanged: {}",
+                result.errors().len(),
+                result.errors().first().map(|e| e.to_string()).unwrap_or_default(),
+            );
+            None
+        }
+        Err(panic) => {
+            tracing::warn!("lua_translation: full_moon panicked during {pass} rewrite; leaving source unchanged: {panic}");
+            None
+        }
+    }
+}
+
 /// Strips a leading UTF-8 BOM, which `full_moon` and the Luau loader both reject.
 fn strip_bom(source: &str) -> &str {
     source.strip_prefix('\u{feff}').unwrap_or(source)
@@ -55,6 +100,33 @@ fn strip_bom(source: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `full_moon` 2.2 unwraps the lexer's error after an `@` (a Luau
+    /// attribute) followed by a byte it can't lex. A precompiled chunk read
+    /// as text has such bytes; it took the game down from the main thread.
+    #[test]
+    fn parse_survives_full_moon_panic() {
+        assert!(parse("local a = f() @ \\", "test").is_none());
+        assert!(parse("@ $", "test").is_none());
+        assert!(parse("local a = 1 | 2", "test").is_some());
+        // Through a pass that parses: the source comes back unchanged.
+        assert_eq!(bitwise::rewrite("x = a | b @ $"), "x = a | b @ $");
+    }
+
+    /// A precompiled chunk (the header of ReUI's shipped `loader.lua`:
+    /// moho's Lua 5.0, 4-byte float numbers) isn't translated; it becomes a
+    /// script that raises an error saying why.
+    #[test]
+    fn precompiled_chunk_raises_an_error_when_run() {
+        let mut chunk = b"\x1bLua\x05\x01\x01\x04\x04\x04\x06\x08\x09\x09\x04\x3b\xaf\xef\x4b".to_vec();
+        chunk.extend_from_slice(b"\x36\0\0\0@D:/x/loader.lua\0\0\0\0\0\0\0 \xac\0\0");
+        let script = translate_bytes(&chunk);
+        let lua = mlua::Lua::new();
+        let err = lua.load(&script[..]).exec().unwrap_err().to_string();
+        assert!(err.contains("precompiled Lua bytecode isn't supported yet"), "{err}");
+        // Source is still translated as before.
+        assert_eq!(translate_bytes(b"if a != b then end"), b"if a ~= b then end");
+    }
 
     #[test]
     fn strip_bom_removes_leading_bom_only() {

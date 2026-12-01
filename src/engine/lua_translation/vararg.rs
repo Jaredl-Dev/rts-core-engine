@@ -11,7 +11,6 @@
 //! the parameter list — on the same line, so line numbers in errors are kept.
 //! Only functions that actually use `arg` pay for the table allocation.
 
-use full_moon::LuaVersion;
 use full_moon::ast::{FunctionBody, Parameter};
 use full_moon::node::Node;
 use full_moon::tokenizer::TokenType;
@@ -27,20 +26,12 @@ pub fn rewrite(source: &str) -> String {
         return source.to_owned();
     }
 
-    let version = LuaVersion::lua53().with_luau();
-    let result = full_moon::parse_fallible(source, version);
-    if !result.errors().is_empty() {
-        tracing::warn!(
-            "lua_translation: full_moon parse failed during vararg rewrite \
-             ({} error(s)); leaving source unchanged: {}",
-            result.errors().len(),
-            result.errors().first().map(|e| e.to_string()).unwrap_or_default(),
-        );
+    let Some(ast) = super::parse(source, "vararg") else {
         return source.to_owned();
-    }
+    };
 
     let mut collector = Collector::default();
-    collector.visit_ast(result.ast());
+    collector.visit_ast(&ast);
     let funcs = collector.funcs;
 
     let mut inserts: Vec<usize> = Vec::new();

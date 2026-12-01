@@ -12,7 +12,6 @@
 //! `ipairs(t)` are left alone. Same-line splice, so line numbers are kept.
 
 use super::lexscan;
-use full_moon::LuaVersion;
 use full_moon::ast::{Expression, GenericFor};
 use full_moon::visitors::Visitor;
 
@@ -175,20 +174,12 @@ pub(super) fn splice(source: &str, mut spans: Vec<(usize, usize)>) -> String {
 /// The rewrite from a full parse: loop headers the token scan leaves to it,
 /// and the reference the token scan is tested against.
 pub(super) fn rewrite_ast(source: &str) -> String {
-    let version = LuaVersion::lua53().with_luau();
-    let result = full_moon::parse_fallible(source, version);
-    if !result.errors().is_empty() {
-        tracing::warn!(
-            "lua_translation: full_moon parse failed during for-in rewrite \
-             ({} error(s)); leaving source unchanged: {}",
-            result.errors().len(),
-            result.errors().first().map(|e| e.to_string()).unwrap_or_default(),
-        );
+    let Some(ast) = super::parse(source, "for-in") else {
         return source.to_owned();
-    }
+    };
 
     let mut collector = Collector::default();
-    collector.visit_ast(result.ast());
+    collector.visit_ast(&ast);
     splice(source, collector.spans)
 }
 

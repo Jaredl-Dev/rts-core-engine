@@ -830,7 +830,7 @@ fn build_game_files(mount_points: Vec<MountPoint>, hook_paths: Vec<String>) -> L
     // cached by the VFS, rather than re-translated on every dofile/doscript.
     // Blueprints are Lua too: the base game's (and LOUD's, and older mods')
     // have `#` comments after fields (`StartColor = {...}, # R,G,B,A`).
-    let translate: vfs::Transform = Arc::new(|b: &[u8]| lua_translation::translate(&String::from_utf8_lossy(b)).into_bytes());
+    let translate: vfs::Transform = Arc::new(lua_translation::translate_bytes);
     vfs.register_transform("lua", translate.clone());
     vfs.register_transform("bp", translate);
     let vfs = Arc::new(RwLock::new(vfs));

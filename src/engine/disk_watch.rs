@@ -278,7 +278,7 @@ mod tests {
 
     fn files(dir: &std::path::Path) -> (Arc<RwLock<Vfs>>, Arc<ScriptCache>) {
         let vfs = Vfs::new(vec![MountPoint { source: dir.to_path_buf(), mountpoint: "/".into() }], vec!["/schook".into()]).unwrap();
-        vfs.register_transform("lua", Arc::new(|b: &[u8]| crate::engine::lua_translation::translate(&String::from_utf8_lossy(b)).into_bytes()));
+        vfs.register_transform("lua", Arc::new(crate::engine::lua_translation::translate_bytes));
         let vfs = Arc::new(RwLock::new(vfs));
         let cache = Arc::new(ScriptCache::new(vfs.clone()));
         (vfs, cache)
