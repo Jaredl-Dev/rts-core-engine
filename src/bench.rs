@@ -125,12 +125,13 @@ pub fn apply(cli: &mut Cli, case: BenchCase) -> Result<(String, u64, u64), Strin
     cli.session = true;
     // The stress scripts move every army themselves. The AI game is the
     // base AI's (no `--ai`: FAF's default) in every slot on Seton's Clutch,
-    // unless `--map`, `--ai` or `--armies` say otherwise (other maps and AIs
+    // unless `--map`, `--ai`, `--ai-cheat` or `--armies` say otherwise (other maps and AIs
     // benchmarked the same way).
-    let own_game = stress.is_none() && (!cli.map.eq_ignore_ascii_case(DEFAULT_MAP) || !cli.ai.is_empty());
+    let own_game = stress.is_none() && (!cli.map.eq_ignore_ascii_case(DEFAULT_MAP) || !cli.ai.is_empty() || cli.ai_cheat.is_some());
     cli.no_ai = stress.is_some();
     if stress.is_some() {
         cli.ai.clear();
+        cli.ai_cheat = None;
         cli.armies = preset.armies;
     }
     if stress.is_some() || cli.map.eq_ignore_ascii_case(DEFAULT_MAP) {
@@ -152,7 +153,8 @@ pub fn apply(cli: &mut Cli, case: BenchCase) -> Result<(String, u64, u64), Strin
         let file = cli.map.rsplit('/').next().unwrap_or(&cli.map);
         let map = file.strip_suffix("_scenario.lua").unwrap_or(file);
         let ai = if cli.ai.is_empty() { "default AI".to_string() } else { cli.ai.join(" ") };
-        format!("{} {map} {ai}", preset.name)
+        let cheat = cli.ai_cheat.as_ref().map(|m| format!(" cheat {m}")).unwrap_or_default();
+        format!("{} {map} {ai}{cheat}", preset.name)
     } else {
         preset.name.to_string()
     };

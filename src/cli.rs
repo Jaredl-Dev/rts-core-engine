@@ -100,6 +100,13 @@ pub struct Cli {
     #[arg(long = "faction", value_name = "[N=]KEY")]
     pub faction: Vec<String>,
 
+    /// The AI armies' cheat multiplier: LOUD's per-slot AI Cheat Multiplier
+    /// (1.0, the default, doesn't cheat; higher cheats more: resources,
+    /// build rate, vision; below 1.0 is weaker). Only LOUD has it (FAF's
+    /// cheating AIs are --ai keys, e.g. adaptivecheat).
+    #[arg(long, value_name = "MULT", value_parser = parse_ai_cheat)]
+    pub ai_cheat: Option<String>,
+
     /// Runs a mod (its uid, from its `mod_info.lua`; repeatable), as if
     /// the lobby had it on: a sim mod in the sim, a UI-only one in the
     /// interface. E.g. Resource Rich: 74A9EAB2-E851-11DB-A1F1-F2C755D89593.
@@ -497,6 +504,15 @@ pub enum Overlay {
     Fog(u32),
 }
 
+/// `--ai-cheat`: a positive number, kept as written (LOUD's lobby keeps
+/// `Mult` as text, e.g. `'1.0'`).
+fn parse_ai_cheat(s: &str) -> Result<String, String> {
+    match s.parse::<f64>() {
+        Ok(m) if m > 0.0 && m.is_finite() => Ok(s.to_string()),
+        _ => Err(format!("expected a positive multiplier (1.0 = no cheating), got `{s}`")),
+    }
+}
+
 fn parse_auto_teams(s: &str) -> Result<AutoTeams, String> {
     match s {
         "top-bottom" | "north-south" | "tvsb" => Ok(AutoTeams::TopBottom),
@@ -604,6 +620,7 @@ impl Cli {
             mods: self.mods.clone(),
             ai_choice: AiChoice::parse(&self.ai).expect("checked when parsed"),
             factions: AiChoice::parse_flag("--faction", "faction", &self.faction).expect("checked when parsed"),
+            ai_cheat: self.ai_cheat.clone(),
             ..SessionConfig::default()
         }
     }
