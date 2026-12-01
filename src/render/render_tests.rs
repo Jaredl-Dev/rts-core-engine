@@ -3306,3 +3306,55 @@ fn shield_bubble_surface_holds_still() {
         assert!(mean < 9.0, "the bubble's surface changed by {mean:.2} per channel in half a second");
     }
 }
+
+/// A shield bubble draws its whole front face over its own `ShieldFill`:
+/// the fill (a second entity, the same sphere at the same transform)
+/// writes the depth the shield then passes `LessEqual` on, so any
+/// difference between the two would leave holes. Along the row through the
+/// bubble's centre, every pixel between its edges changes when the shield
+/// goes down.
+#[test]
+fn shield_bubble_draws_whole_over_its_fill() {
+    let Some(mut h) = Harness::new(None, false, None) else { return };
+    h.engine
+        .sim_lua()
+        .load(
+            r#"
+            local b = ArmyBrains[1]
+            b:__engine_SetStorage('ENERGY', 1e6) b:GiveResource('ENERGY', 1e6)
+            rawset(_G, 'shield_gen', CreateUnitHPR('ueb4202', 'ARMY_1', 668, GetTerrainHeight(668, 366), 366, 0, 0, 0))
+            "#,
+        )
+        .exec()
+        .expect("spawn");
+    h.ticks(80);
+    h.settle();
+    h.scene.record_all_bones = false;
+    h.scene.frozen_time = Some(0.0);
+    if let Some(c) = h.world.camera_mut() {
+        c.target = Vec3::new(668.0, 18.0, 366.0);
+        c.zoom = 60.0;
+    }
+    let (w, ht) = (480, 360);
+    h.frame();
+    let up = render_rgba(&mut h, w, ht);
+    let fills = h.scene.frame_entities.iter().filter(|e| h.scene.stage.models.ready(e.mesh).is_some_and(|m| m.shading == crate::engine::api::mesh::Shading::ShieldFill)).count();
+    assert_eq!(fills, 1, "the bubble's fill entity is in the frame");
+    h.engine.sim_lua().load("shield_gen.MyShield:TurnOff()").exec().expect("turn off");
+    h.ticks(2);
+    h.settle();
+    h.frame();
+    let down = render_rgba(&mut h, w, ht);
+    let row = (ht / 2) as usize;
+    let changed: Vec<bool> = (0..w as usize).map(|x| {
+        let i = (row * w as usize + x) * 4;
+        (0..3).any(|c| up[i + c] != down[i + c])
+    }).collect();
+    let first = changed.iter().position(|&c| c).expect("the shield shows");
+    let last = changed.iter().rposition(|&c| c).unwrap();
+    let span = &changed[first..=last];
+    let holes = span.iter().filter(|&&c| !c).count();
+    eprintln!("shield row: {first}..{last}, {holes} unchanged");
+    assert!(last - first > w as usize / 4, "the bubble spans the view: {first}..{last}");
+    assert!(holes * 50 < span.len(), "{holes} of {} pixels across the bubble unchanged (its fill hid them)", span.len());
+}
