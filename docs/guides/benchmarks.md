@@ -51,6 +51,7 @@ cargo run --release -- --bench all --bench-graph b.html  # graphs of every case 
 
 ```
 bench ai: 36000 ticks after 0 warmup, 17348 entities at most
+  game      Seton's Clutch (/maps/SCMP_009/SCMP_009.scmap), 8 armies, 8 AIs (adaptive)
   ms/tick   mean 8.88  p50 9.09  p95 14.68  p99 20.22  worst 57.63 (tick 24199)
   stages    LuaThreads=4.15 Movement=2.31 Construction=0.91 Weapons=0.46 Intel=0.41 Projectiles=0.21 LuaGc=0.16 Threat=0.07
   process   2.44 cores busy (14% of 18 threads), memory at most 1082 MiB (Lua heap 325 MiB)
@@ -59,6 +60,7 @@ bench ai: 36000 ticks after 0 warmup, 17348 entities at most
   machine   Apple M5 Pro, 18 threads, macOS 27.0.1 aarch64, build 0.3.1+311fb22b
 ```
 
+- **Game**: the map's name and file, the players' armies (civilians left out) and how many are AIs, with their AI keys and LOUD's cheat multiplier (`--ai-cheat`). `--bench-out` has it as `game`, and the graph page shows it under the case's name.
 - **Warmup** (the stress scripts): the first ticks (armies spawning, one a tick) are timed apart from the measured ones, so the two phases don't average into one number. `--ticks` sets only the measured ticks.
 - **Checksum**: the sim state at the end. Two runs only compare when it matches: a different checksum means a different battle (a sim change, not just a speed change), and "faster" may only mean the units died sooner.
 - **Worst ticks** are usually the sim's full Lua collection, every 100 ticks (`sim::gc::EVERY`).
