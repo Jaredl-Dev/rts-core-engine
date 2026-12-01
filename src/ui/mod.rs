@@ -304,6 +304,20 @@ fn write_unit_basics(lua: &Lua, data: &LuaTable, u: &UnitInfo) -> LuaResult<(Lua
 /// ([`UserVm::update_units`]): a part's Lua tables (its queue, economy,
 /// stats, ...) are only made again when that part changed. A big selection
 /// is thousands of units whose details mostly stay put from beat to beat.
+/// A selection announced before the sim's details of its units came (they
+/// come a snapshot after the selection; moho has them at once): the
+/// selection it replaced, and which of its units' details have come since.
+/// Once all have, a change they bring to the command data is announced as
+/// the new selection again, not as a refresh of it, so FAF picks the
+/// construction panel's tab from the real data (an upgrading extractor:
+/// its selection tab, `probe_rf_visual2` `mex-sel-m2-live`) rather than
+/// keeping the tab the guess opened.
+struct AwaitingDetails {
+    old: Vec<u32>,
+    ids: Vec<u32>,
+    seen: std::collections::BTreeSet<u32>,
+}
+
 #[derive(Default)]
 struct WrittenDetails(std::collections::BTreeMap<u32, crate::engine::snapshot::UnitDetail>);
 
@@ -918,9 +932,13 @@ impl UserVm {
         let now = self.time();
         // (Moved out and back, as no Lua runs in between: no allocation.)
         let mut predicted = self.lua.app_data_mut::<PredictedOrders>().map(|mut p| std::mem::take(&mut p.0)).unwrap_or_default();
+        let mut awaiting = self.lua.remove_app_data::<AwaitingDetails>();
         for u in units {
             let (t, fresh) = write_unit_basics(&self.lua, &data, u)?;
             if let Some(d) = &u.detail {
+                if let Some(a) = awaiting.as_mut().filter(|a| a.ids.binary_search(&u.id).is_ok()) {
+                    a.seen.insert(u.id);
+                }
                 // What this table already holds (nothing if it was just made).
                 let p = if fresh { None } else { written.0.get(&u.id) };
                 let changed = |part: &dyn Fn(&crate::engine::snapshot::UnitDetail) -> bool| p.is_none_or(|p| !part(p));
@@ -1034,6 +1052,11 @@ impl UserVm {
             }
         }
         self.lua.set_app_data(written);
+        // Still waiting, or every detail came and changed what the
+        // selection may do: [`Self::refresh_selection`] announces it anew.
+        if let Some(a) = awaiting.filter(|a| a.seen.len() < a.ids.len() || command_data_changed) {
+            self.lua.set_app_data(a);
+        }
         match self.lua.app_data_mut::<PredictedOrders>() {
             Some(mut p) => p.0 = predicted,
             None if !predicted.is_empty() => drop(self.lua.set_app_data(PredictedOrders(predicted))),
@@ -1221,7 +1244,7 @@ impl UserVm {
     /// `gamemain.OnSelectionChanged(old, new, added, removed)` runs, and
     /// `GetSelectedUnits` returns them.
     pub fn set_selection(&self, ids: &[u32]) -> LuaResult<()> {
-        self.selection_changed(ids, false)
+        self.selection_changed(ids)
     }
 
     /// Selected units were lost (killed, gone): the selection becomes `ids`
@@ -1243,24 +1266,50 @@ impl UserVm {
 
     /// The selection's command data changed (see [`Self::update_units`]):
     /// `OnSelectionChanged(sel, sel, {}, {})`, which FAF reads as the same
-    /// selection refreshed.
+    /// selection refreshed. Unless the selection was announced before its
+    /// units' details came and these are the first ([`AwaitingDetails`]):
+    /// then it is announced again as new, `OnSelectionChanged(old, sel, {},
+    /// {})`, nothing added or removed (no second selection sound).
     pub fn refresh_selection(&self) -> LuaResult<()> {
         let ids: Vec<u32> = self.lua.named_registry_value::<Option<Vec<u32>>>("user.selection")?.unwrap_or_default();
         if ids.is_empty() {
             return Ok(());
         }
-        self.selection_changed(&ids, true)
+        let first = self.lua.remove_app_data::<AwaitingDetails>();
+        match first {
+            Some(a) if a.ids == ids && a.seen.len() == a.ids.len() => self.announce_selection(&ids, Some(&a.old)),
+            Some(a) => {
+                self.lua.set_app_data(a);
+                self.announce_selection(&ids, None)
+            }
+            None => self.announce_selection(&ids, None),
+        }
     }
 
-    fn selection_changed(&self, ids: &[u32], refresh: bool) -> LuaResult<()> {
-        let unit: LuaFunction = self.lua.globals().get("__engine_unit")?;
+    fn selection_changed(&self, ids: &[u32]) -> LuaResult<()> {
         let old: Vec<u32> = self.lua.named_registry_value::<Option<Vec<u32>>>("user.selection")?.unwrap_or_default();
         // The interface may have selected since (`SelectUnits` is
         // synchronous): then the same ids are still a change for it.
         let current: Vec<u32> = self.lua.globals().raw_get::<Option<LuaTable>>("__engine_selection")?.map_or_else(Vec::new, |t| t.sequence_values::<LuaTable>().filter_map(|u| u.ok()?.raw_get::<Option<u32>>("_id").ok().flatten()).collect());
-        if old == ids && current == ids && !refresh {
+        if old == ids && current == ids {
             return Ok(());
         }
+        self.lua.remove_app_data::<AwaitingDetails>();
+        if !ids.is_empty() {
+            self.lua.set_app_data(AwaitingDetails { old: old.clone(), ids: ids.to_vec(), seen: Default::default() });
+        }
+        self.announce_selection(ids, None)
+    }
+
+    /// `OnSelectionChanged` for the selection becoming `ids`: from the
+    /// selection as it was, or (`again_from`) announced anew from the one
+    /// it replaced, with nothing added or removed.
+    fn announce_selection(&self, ids: &[u32], again_from: Option<&[u32]>) -> LuaResult<()> {
+        let unit: LuaFunction = self.lua.globals().get("__engine_unit")?;
+        let old: Vec<u32> = match again_from {
+            Some(old) => old.to_vec(),
+            None => self.lua.named_registry_value::<Option<Vec<u32>>>("user.selection")?.unwrap_or_default(),
+        };
         let list = |ids: &mut dyn Iterator<Item = u32>| -> LuaResult<LuaTable> {
             let t = self.lua.create_table()?;
             for (i, id) in ids.enumerate() {
@@ -1270,8 +1319,8 @@ impl UserVm {
         };
         let new_t = list(&mut ids.iter().copied())?;
         let old_t = list(&mut old.iter().copied())?;
-        let added = list(&mut ids.iter().copied().filter(|i| old.binary_search(i).is_err()))?;
-        let removed = list(&mut old.iter().copied().filter(|i| ids.binary_search(i).is_err()))?;
+        let added = list(&mut ids.iter().copied().filter(|i| again_from.is_none() && old.binary_search(i).is_err()))?;
+        let removed = list(&mut old.iter().copied().filter(|i| again_from.is_none() && ids.binary_search(i).is_err()))?;
         self.lua.set_named_registry_value("user.selection", ids.to_vec())?;
         self.lua.globals().raw_set("__engine_selection", if ids.is_empty() { LuaValue::Nil } else { LuaValue::Table(new_t.clone()) })?;
         let import: LuaFunction = self.lua.globals().get("import")?;
