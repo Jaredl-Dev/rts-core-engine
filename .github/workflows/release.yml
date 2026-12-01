@@ -1,5 +1,5 @@
-# Builds the player downloads (dev/package) on Linux and Windows (macOS on a
-# manual run that asks for it) and keeps them as workflow artifacts; a `v*`
+# Builds the player downloads (dev/package) on Linux and Windows, x64 and arm64
+# each (macOS on a manual run that asks for it) and keeps them as workflow artifacts; a `v*`
 # tag also publishes them as a GitHub release. No game data is needed: the scripts only build and zip.
 # See docs/guides/packaging.md "Builds in CI and releases".
 name: Release
@@ -29,17 +29,21 @@ env:
 
 jobs:
   package:
-    name: package (${{ matrix.os }})
-    runs-on: ${{ matrix.os == 'linux' && 'ubuntu-24.04' || matrix.os == 'macos' && 'macos-latest' || 'windows-latest' }}
+    name: package (${{ matrix.leg.name }})
+    runs-on: ${{ matrix.leg.runner }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
+        # Each leg builds natively on a runner of its own architecture (the
+        # package scripts name the archive after the toolchain's host), so
+        # nothing is cross-compiled: ring (iroh's TLS) and the vendored Luau
+        # build with each platform's usual C toolchain.
         # macOS only on a manual run with `macos` ticked: GitHub's arm64 Mac
         # runners are often at capacity, and a missing leg would block the
         # release. Build it locally (dev/package/package-macos.sh, a
         # universal binary) and `gh release upload` the zip instead.
-        os: ${{ fromJSON(inputs.macos && '["linux", "windows", "macos"]' || '["linux", "windows"]') }}
+        leg: ${{ fromJSON(inputs.macos && '[{"name":"linux","os":"linux","runner":"ubuntu-24.04"},{"name":"linux-arm64","os":"linux","runner":"ubuntu-24.04-arm"},{"name":"windows","os":"windows","runner":"windows-latest"},{"name":"windows-arm64","os":"windows","runner":"windows-11-arm"},{"name":"macos","os":"macos","runner":"macos-latest"}]' || '[{"name":"linux","os":"linux","runner":"ubuntu-24.04"},{"name":"linux-arm64","os":"linux","runner":"ubuntu-24.04-arm"},{"name":"windows","os":"windows","runner":"windows-latest"},{"name":"windows-arm64","os":"windows","runner":"windows-11-arm"}]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -48,32 +52,56 @@ jobs:
       # No build cache: a release is built from scratch, so a cache written by
       # another ref can't end up in what players download.
 
+      # The arm64 Windows image may not ship rustup: install it if missing.
+      - name: rustup (Windows arm64)
+        if: matrix.leg.name == 'windows-arm64'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            Invoke-WebRequest https://static.rust-lang.org/rustup/dist/aarch64-pc-windows-msvc/rustup-init.exe -OutFile "$env:RUNNER_TEMP\rustup-init.exe"
+            & "$env:RUNNER_TEMP\rustup-init.exe" -y --default-toolchain none --profile minimal
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            "$env:USERPROFILE\.cargo\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          }
+
+      # ring needs clang to build for aarch64-pc-windows-msvc (MSVC's cl.exe
+      # can't assemble its arm64 code): put the image's LLVM on PATH.
+      - name: clang (Windows arm64)
+        if: matrix.leg.name == 'windows-arm64'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
+            $llvm = "$env:ProgramFiles\LLVM\bin"
+            if (-not (Test-Path "$llvm\clang.exe")) { throw "no clang on this image (looked in $llvm)" }
+            $llvm | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          }
+
       # The pinned nightly from rust-toolchain.toml.
       - name: Toolchain
         run: rustup toolchain install
 
       # cpal links ALSA (docs/guides/packaging.md).
       - name: Linux packages
-        if: matrix.os == 'linux'
+        if: matrix.leg.os == 'linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev
 
       - name: Package (Linux)
-        if: matrix.os == 'linux'
+        if: matrix.leg.os == 'linux'
         run: dev/package/package-linux.sh
 
       - name: Package (macOS)
-        if: matrix.os == 'macos'
+        if: matrix.leg.os == 'macos'
         run: dev/package/package-macos.sh
 
       - name: Package (Windows)
-        if: matrix.os == 'windows'
+        if: matrix.leg.os == 'windows'
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File dev\package\package-windows.ps1
 
       - uses: actions/upload-artifact@v7
         with:
-          name: rts-core-engine-${{ matrix.os }}
-          path: ${{ matrix.os == 'linux' && 'dist/*.tar.gz' || 'dist/*.zip' }}
+          name: rts-core-engine-${{ matrix.leg.name }}
+          path: ${{ matrix.leg.os == 'linux' && 'dist/*.tar.gz' || 'dist/*.zip' }}
           if-no-files-found: error
           retention-days: 30
           # Already compressed.
@@ -81,9 +109,9 @@ jobs:
 
       # The Lua type files (Luau `.d.luau` + EmmyLua `.lua` per VM), from the
       # binary just built: `--dump-api` needs no game files. Same on every
-      # OS, so only the Linux leg makes them. See docs/guides/lua-api-types.md.
+      # OS, so only the Linux x64 leg makes them. See docs/guides/lua-api-types.md.
       - name: Lua API types
-        if: matrix.os == 'linux'
+        if: matrix.leg.name == 'linux'
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           name="rts-core-engine-$version-$(git rev-parse --short HEAD)-lua-api"
@@ -94,7 +122,7 @@ jobs:
           ls -l "lua-api/$name"
 
       - uses: actions/upload-artifact@v7
-        if: matrix.os == 'linux'
+        if: matrix.leg.name == 'linux'
         with:
           name: rts-core-engine-lua-api
           path: lua-api/*.zip
@@ -105,7 +133,7 @@ jobs:
       # The API browser (the dump's `index.html`) for GitHub Pages, from
       # `main` only (Pages must be on, with "GitHub Actions" as its source).
       - uses: actions/upload-pages-artifact@v5
-        if: matrix.os == 'linux' && github.ref == 'refs/heads/main'
+        if: matrix.leg.name == 'linux' && github.ref == 'refs/heads/main'
         with:
           path: api-site
 
