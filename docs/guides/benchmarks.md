@@ -47,7 +47,7 @@ cargo run --release -- --bench all --bench-graph b.html  # graphs of every case 
 | `air` | `air.lua` on `stress_63`: 63 armies of 1000 fighters, one dogfight |
 | `land` | `land.lua` on `stress_63`: 63 armies of 1000 tanks and 10 experimentals |
 | `air-duel` | `air_duel.lua` on Seton's Clutch: two armies of 10,000 fighters |
-| `ai` | a 60-minute 4v4 of the base AI (FAF's default) on Seton's Clutch: a whole game's economy, building and fighting. With LOUD's init file it's LOUD's AI: `--init <LOUD init file> --vault <folder with maps/> --bench ai` (LOUD mounts no base-game maps itself, so the map comes from `--vault`, which this case keeps) |
+| `ai` | a 60-minute 4v4 of the base AI (FAF's default) on Seton's Clutch: a whole game's economy, building and fighting. With LOUD's init file it's LOUD's AI: `--init <LOUD init file> --vault <folder with maps/> --bench ai` (LOUD mounts no base-game maps itself, so the map comes from `--vault`, which this case keeps). `--map`, `--ai` and `--armies` run it on another map or with another AI (`--bench ai --map /maps/SCMP_030/scmp_030_scenario.lua --ai loud`), still headless with the fixed seed and length; the report is then named after them (`ai scmp_030 loud`) |
 
 ```
 bench ai: 36000 ticks after 0 warmup, 17348 entities at most

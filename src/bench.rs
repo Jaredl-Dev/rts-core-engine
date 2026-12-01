@@ -97,9 +97,14 @@ fn locate() -> Result<Folders, String> {
     Err("no stress tests found: looked for stress-tests/ (a download) or dev/scenes/stress (the repo) in the working folder and beside the program".into())
 }
 
+/// The map `--map` gives when it isn't passed.
+const DEFAULT_MAP: &str = "/maps/scmp_009/scmp_009_scenario.lua";
+
 /// Turns `cli` into `case`'s session: headless, no AI, a fixed seed, the
-/// warmup plus the measured ticks. Returns the warmup and measured ticks.
-pub fn apply(cli: &mut Cli, case: BenchCase) -> Result<(u64, u64), String> {
+/// warmup plus the measured ticks. Returns the report's name (the case's,
+/// plus the map and AI when the AI game was given its own) and the warmup
+/// and measured ticks.
+pub fn apply(cli: &mut Cli, case: BenchCase) -> Result<(String, u64, u64), String> {
     let preset = case.preset();
     // The stress scripts and their vault (the AI game needs neither).
     let stress = match preset.script {
@@ -118,14 +123,21 @@ pub fn apply(cli: &mut Cli, case: BenchCase) -> Result<(u64, u64), String> {
     // A session from the command line, not the front end (which, headless,
     // would wait for a lobby forever).
     cli.session = true;
-    // The stress scripts move every army themselves; the AI game is the
-    // base AI's (no `--ai`: FAF's default) in every slot.
+    // The stress scripts move every army themselves. The AI game is the
+    // base AI's (no `--ai`: FAF's default) in every slot on Seton's Clutch,
+    // unless `--map`, `--ai` or `--armies` say otherwise (other maps and AIs
+    // benchmarked the same way).
+    let own_game = stress.is_none() && (!cli.map.eq_ignore_ascii_case(DEFAULT_MAP) || !cli.ai.is_empty());
     cli.no_ai = stress.is_some();
-    cli.ai.clear();
+    if stress.is_some() {
+        cli.ai.clear();
+        cli.armies = preset.armies;
+    }
+    if stress.is_some() || cli.map.eq_ignore_ascii_case(DEFAULT_MAP) {
+        cli.map = preset.map.to_string();
+    }
     cli.no_audio = true;
     cli.no_record = true;
-    cli.map = preset.map.to_string();
-    cli.armies = preset.armies;
     cli.player = stress.is_some().then_some(1);
     cli.seed = SEED;
     cli.script = stress.as_ref().map(|(s, _)| s.to_string_lossy().into_owned());
@@ -136,7 +148,15 @@ pub fn apply(cli: &mut Cli, case: BenchCase) -> Result<(u64, u64), String> {
         cli.vault = Some(vault.clone());
     }
     cli.ticks = Some(preset.warmup + measured);
-    Ok((preset.warmup, measured))
+    let name = if own_game {
+        let file = cli.map.rsplit('/').next().unwrap_or(&cli.map);
+        let map = file.strip_suffix("_scenario.lua").unwrap_or(file);
+        let ai = if cli.ai.is_empty() { "default AI".to_string() } else { cli.ai.join(" ") };
+        format!("{} {map} {ai}", preset.name)
+    } else {
+        preset.name.to_string()
+    };
+    Ok((name, preset.warmup, measured))
 }
 
 /// The name a case's report goes by.
@@ -244,6 +264,20 @@ mod tests {
         let mut cli = Cli::try_parse_from(["rts"]).unwrap();
         apply(&mut cli, BenchCase::Ai).unwrap();
         assert!(cli.vault.is_none());
+    }
+
+    /// The AI game takes another map, AI and army count; the stress cases
+    /// keep their own.
+    #[test]
+    fn the_ai_game_takes_its_map_and_ai() {
+        use clap::Parser;
+        let mut cli = Cli::try_parse_from(["rts"]).unwrap();
+        let (name, _, _) = apply(&mut cli, BenchCase::Ai).unwrap();
+        assert_eq!((name.as_str(), cli.map.as_str()), ("ai", AI.map));
+        let mut cli = Cli::try_parse_from(["rts", "--map", "/maps/SCMP_030/scmp_030_scenario.lua", "--ai", "loud", "--armies", "6"]).unwrap();
+        let (name, _, _) = apply(&mut cli, BenchCase::Ai).unwrap();
+        assert_eq!(name, "ai scmp_030 loud");
+        assert_eq!((cli.map.as_str(), cli.ai.as_slice(), cli.armies), ("/maps/SCMP_030/scmp_030_scenario.lua", &["loud".to_string()][..], 6));
     }
 
     #[test]
