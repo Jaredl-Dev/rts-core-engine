@@ -3351,7 +3351,10 @@ fn shield_bubble_draws_whole_over_its_fill() {
         (0..3).any(|c| up[i + c] != down[i + c])
     }).collect();
     let first = changed.iter().position(|&c| c).expect("the shield shows");
-    let last = changed.iter().rposition(|&c| c).unwrap();
+    // The bubble is centred in the view, so its right edge mirrors its
+    // left one. Pixels further right change too (the effects of switching
+    // the shield off), and aren't the bubble's.
+    let last = (w as usize - 1 - first).min(changed.iter().rposition(|&c| c).unwrap());
     let span = &changed[first..=last];
     let holes = span.iter().filter(|&&c| !c).count();
     eprintln!("shield row: {first}..{last}, {holes} unchanged");
