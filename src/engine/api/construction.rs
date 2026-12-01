@@ -328,6 +328,11 @@ fn ready_to_start(lua: &Lua, builder: EntityId) -> LuaResult<Option<(BuildOrder,
             let CommandTarget::Ground(target) = cmd.target else { return Ok(None) };
             let (Some(r), p) = (reach, site) else { return Ok(None) };
             let target = snap_site(lua, &bp, target)?;
+            let (command, checked) = (cmd.id, cmd.site_checked);
+            drop(commands);
+            if !checked && !site_still_buildable(lua, builder, command, &bp, target)? {
+                return Ok(None);
+            }
             // Measured to the site whether or not another builder of the
             // order has started the structure there.
             let r = r + skirt_max(lua, &bp)?;
@@ -338,7 +343,7 @@ fn ready_to_start(lua: &Lua, builder: EntityId) -> LuaResult<Option<(BuildOrder,
             // `detached` walk, 7.2 from a site in reach at 8; `rolled`,
             // outside the factory, builds where it stands).
             let in_range = dx.saturating_mul(dx).saturating_add(dz.saturating_mul(dz)) <= r.saturating_mul(r) && !inside_structure(lua, builder, p);
-            Ok(in_range.then_some((BuildOrder::Mobile, cmd.id, bp, target)))
+            Ok(in_range.then_some((BuildOrder::Mobile, command, bp, target)))
         }
         // Factories build at their build attach bone (else their origin);
         // FAF's script attaches and rolls the unit off.
@@ -347,6 +352,34 @@ fn ready_to_start(lua: &Lua, builder: EntityId) -> LuaResult<Option<(BuildOrder,
         CommandKind::Upgrade => Ok(Some((BuildOrder::Upgrade, cmd.id, bp, site))),
         _ => Ok(None),
     }
+}
+
+/// A mobile build order's site checked once, when the order first comes up
+/// for a builder (before it walks): one where the structure can't go
+/// (`build::can_build_at`: off a deposit, too steep, under water, on
+/// another structure) is dropped with `OnFailedToBuild` and the builder
+/// never moves. The real game queues such an order and drops it the next
+/// tick, the engineer still (dev/probes probe_rf_place C: an extractor 2
+/// and 3 cells off its deposit, `OnFailedToBuild` at t=1; a naval factory
+/// on land, t=2). A site where the order's structure was already started
+/// (a shared order, or an unfinished one taken up again) passes. False:
+/// dropped.
+fn site_still_buildable(lua: &Lua, builder: EntityId, command: CommandId, bp: &str, site: FxVec3) -> LuaResult<bool> {
+    let started = lua.app_data_ref::<Builds>().is_some_and(|b| b.0.values().any(|j| j.command == command));
+    if started || unfinished_at(lua, builder, bp, site).is_some() || crate::engine::api::build::can_build_at(lua, bp, site)? {
+        if let Some(c) = lua.app_data_mut::<Commands>().expect("Commands").get_mut(command) {
+            c.site_checked = true;
+        }
+        return Ok(true);
+    }
+    if let Some(obj) = object(lua, builder)? {
+        UnitCallbacks::on_failed_to_build(lua, &obj, "unit")?;
+    }
+    let mut c = lua.app_data_mut::<Commands>().expect("Commands");
+    if c.current(builder).is_some_and(|cmd| cmd.id == command) {
+        c.pop_front(builder);
+    }
+    Ok(false)
 }
 
 /// Props obstructing a structure's footprint at `site` (blueprint category

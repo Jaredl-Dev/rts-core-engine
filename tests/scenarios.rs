@@ -1643,6 +1643,11 @@ fn build_site_ground() {
 }
 
 #[test]
+fn build_order_checks() {
+    scenario("build_order_checks", 260);
+}
+
+#[test]
 fn mobile_placement() {
     scenario("mobile_placement", 100);
 }
