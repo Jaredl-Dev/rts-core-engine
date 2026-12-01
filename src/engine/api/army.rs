@@ -275,6 +275,12 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     lua_fn!(lua, global,
         /// Whether the session plays back a recorded replay.
         SessionIsReplay = |lua, ()| Ok(lua.app_data_ref::<Replay>().is_some_and(|r| r.0)))?;
+    lua_fn!(lua, global,
+        /// Asks moho to send the armies' stats to GPGnet (FA exe 0x75DA80),
+        /// which nothing here has: no effect on the game. LOUD's victory
+        /// check calls it each time an army is defeated (`CallEndGame`), so
+        /// raising stopped that check, and the game could never end.
+        SubmitXMLArmyStats = |_, ()| Ok(()))?;
     register_brain_methods(lua)?;
     Ok(())
 }

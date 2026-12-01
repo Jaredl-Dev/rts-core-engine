@@ -34,7 +34,6 @@ pub const SIM: &[&str] = &[
     "SetTerrainTypeRect",
     "SimConExecute",
     "StopLoop",
-    "SubmitXMLArmyStats",
 ];
 
 /// Sim methods moho registers that we've reviewed and decided to leave as

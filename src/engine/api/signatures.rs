@@ -56,7 +56,6 @@ signatures! {
         SimConExecute(command: String);
         StopLoop(handle: SoundHandle);
         WaitFor(object: LuaValue);
-        SubmitXMLArmyStats();
         Trace(enable: bool);
         // The Luau shims (`src/engine/lua/shims/`): implemented, typed here.
         /// `a + b`, componentwise.
