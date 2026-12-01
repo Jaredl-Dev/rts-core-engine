@@ -145,10 +145,19 @@ pub(crate) fn issue(lua: &Lua, units: &[EntityId], kind: CommandKind, target: Co
     // game's `AIBrain:BuildStructure` returns false for one and the game
     // carries on (dev/probes probe_ai_misc); queued, it would only fail when
     // the builder got there.
+    let buildable: Vec<EntityId>;
     let units = match (&blueprint, kind) {
         (Some(bp), CommandKind::BuildMobile | CommandKind::BuildFactory | CommandKind::Upgrade) if !unit_blueprint_known(lua, bp) => {
             tracing::warn!(target: "lua", blueprint = %bp, ?kind, "build order for an unknown unit blueprint; not queued");
             &[][..]
+        }
+        // A mobile build of something the builder can't build (a T1
+        // engineer told to build a T3 generator) is queued to nobody: the
+        // real game's queue stays empty (dev/probes probe_rf_place, `Extra`);
+        // queued, the builder walked to the site and failed there.
+        (Some(bp), CommandKind::BuildMobile) => {
+            buildable = units.iter().copied().filter(|&u| crate::engine::api::build::can_build(lua, u, bp).unwrap_or(false)).collect();
+            &buildable[..]
         }
         _ => units,
     };
@@ -905,8 +914,12 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             }
             let builder = match target {
                 CommandTarget::Ground(p) => {
+                    // (Among the units that can build it: `issue` drops the
+                    // rest. Which one moho picks from a mixed group isn't
+                    // probed.)
+                    let able: Vec<EntityId> = units.iter().copied().filter(|&u| crate::engine::api::build::can_build(lua, u, &bp).unwrap_or(false)).collect();
                     let w = entity::world(lua);
-                    units.iter().copied().min_by_key(|&u| {
+                    able.into_iter().min_by_key(|&u| {
                         let q = w.get(u).map(|e| e.position()).unwrap_or_default();
                         let (dx, dz) = (q.x - p.x, q.z - p.z);
                         (dx.saturating_mul(dx).saturating_add(dz.saturating_mul(dz)), u)

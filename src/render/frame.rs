@@ -508,6 +508,27 @@ fn deposit_spot(s: &RenderState, vm: &rts_core_engine::ui::UserVm, bp: &str, gro
     Some(glam::Vec3::new(x, s.world.height_at(x, z), z))
 }
 
+/// Whether `bp` is deposit-bound and `at` puts it on no deposit of its
+/// kind: the sim's deposit rule (`Placement::allows`: its footprint's cells
+/// and the deposit's, each from round(position - size / 2) halves to even,
+/// hold one another), tested here from the map's deposits so a click off a
+/// deposit is refused at once rather than after the sim's answer for that
+/// spot arrives (an answer for another spot was being reused).
+fn off_deposit(s: &RenderState, vm: &rts_core_engine::ui::UserVm, bp: &str, at: glam::Vec3) -> bool {
+    let Some(kind) = vm.deposit_restriction(bp).ok().flatten() else { return false };
+    let (fx, fz) = vm.footprint(bp).unwrap_or((1.0, 1.0));
+    let (x0, z0) = ((at.x - fx / 2.0).round_ties_even(), (at.z - fz / 2.0).round_ties_even());
+    let (x1, z1) = (x0 + fx.round(), z0 + fz.round());
+    !s.world.deposits.as_ref().is_some_and(|deposits| {
+        deposits.iter().filter(|d| d.0 == kind).any(|&(_, x, z, size)| {
+            let (x, z, size) = (x as f32, z as f32, size as f32);
+            let (dx0, dz0) = ((x - size / 2.0).round_ties_even(), (z - size / 2.0).round_ties_even());
+            let (dx1, dz1) = (dx0 + size.round(), dz0 + size.round());
+            (x0 <= dx0 && dx1 <= x1 && z0 <= dz0 && dz1 <= z1) || (dx0 <= x0 && x1 <= dx1 && dz0 <= z0 && z1 <= dz1)
+        })
+    })
+}
+
 /// A waypoint being dragged follows the cursor: over the ground (a build's
 /// site snapped as build mode places it), or, for an order on a unit, onto
 /// a unit of that unit's army (`commandgraph.lua`: "its node will snap to
@@ -574,7 +595,7 @@ fn ground_target(p: glam::Vec3) -> CommandTarget {
 fn end_command_drag(s: &mut RenderState, at: (f64, f64)) {
     let Some(drag) = s.command_drag.take() else { return };
     s.frame_input.command_drag = None;
-    let allowed = |bp: &str, p: glam::Vec3| placement_answer(&s.world.placement, 0, bp, p).0;
+    let allowed = |bp: &str, p: glam::Vec3| placement_answer(&s.world.placement, 0, bp, p).0 && !s.ui.as_ref().is_some_and(|vm| off_deposit(s, vm, bp, p));
     if let Some((target, p)) = drag.to.filter(|_| drag.moved)
         && drag.marker.blueprint.as_deref().is_none_or(|bp| allowed(bp, p)) {
         s.player.retarget(&s.world, drag.owner, drag.marker.command, target);
@@ -626,6 +647,7 @@ fn update_build_ghost(s: &mut RenderState) {
         .filter_map(|(i, (bp, position))| {
             let blueprint = s.world.blueprints.as_ref()?.iter().position(|b| b == bp)? as u32;
             let (ok, site) = placement_answer(&s.world.placement, i, bp, *position);
+            let ok = ok && !s.ui.as_ref().is_some_and(|vm| off_deposit(s, vm, bp, *position));
             Some(crate::render::scene::Ghost { blueprint, position: *position, color: if ok { GHOST_OK } else { GHOST_BLOCKED }, site })
         })
         .collect();
@@ -650,9 +672,15 @@ fn placement_answer(answers: &[(String, [f32; 3], Option<[f32; 4]>, bool)], i: u
 }
 
 /// The structures of `builds` the sim allows where they are (red ghosts
-/// are left out: the rest are still ordered).
+/// are left out: the rest are still ordered), less deposit-bound ones off a
+/// deposit ([`off_deposit`]).
 fn placeable(s: &RenderState, builds: Vec<(String, glam::Vec3)>) -> Vec<(String, glam::Vec3)> {
-    builds.into_iter().enumerate().filter(|(i, (bp, p))| placement_answer(&s.world.placement, *i, bp, *p).0).map(|(_, b)| b).collect()
+    builds
+        .into_iter()
+        .enumerate()
+        .filter(|(i, (bp, p))| placement_answer(&s.world.placement, *i, bp, *p).0 && !s.ui.as_ref().is_some_and(|vm| off_deposit(s, vm, bp, *p)))
+        .map(|(_, b)| b)
+        .collect()
 }
 
 /// The structures build mode would order now: a drag build's line from
@@ -1954,10 +1982,12 @@ pub fn render_frame(s: &mut RenderState) {
                         if mode == "build" && s.frame_input.ghost.is_some_and(|g| g.color == GHOST_BLOCKED) {
                             continue;
                         }
-                        // An extractor goes on the deposit its ghost snapped to.
-                        if mode == "build"
-                            && let Some(at) = s.world.ground_at(x as f32, y as f32).and_then(|g| deposit_spot(s, vm, &name, g)) {
-                            s.player.issue_builds(&s.world, &[(name.to_lowercase(), at)], mods.shift);
+                        // An extractor goes on the deposit its ghost snapped
+                        // to; off every deposit it isn't ordered at all.
+                        if mode == "build" && vm.deposit_restriction(&name).ok().flatten().is_some() {
+                            if let Some(at) = s.world.ground_at(x as f32, y as f32).and_then(|g| deposit_spot(s, vm, &name, g)) {
+                                s.player.issue_builds(&s.world, &[(name.to_lowercase(), at)], mods.shift);
+                            }
                             continue;
                         }
                         // A unit ability aimed at a spot: FAF says whether

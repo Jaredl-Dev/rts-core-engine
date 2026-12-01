@@ -1638,6 +1638,16 @@ fn build_site_snap() {
 }
 
 #[test]
+fn build_site_ground() {
+    scenario("build_site_ground", 20);
+}
+
+#[test]
+fn build_order_checks() {
+    scenario("build_order_checks", 260);
+}
+
+#[test]
 fn mobile_placement() {
     scenario("mobile_placement", 100);
 }
