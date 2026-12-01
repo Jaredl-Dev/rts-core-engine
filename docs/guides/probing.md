@@ -98,8 +98,12 @@ left button (the runner reads the log four times a second: wait a second or two 
 result). In ours the same script calls `ConExecute('dev_click X Y')` instead; `__engine_controls`
 exists only in ours, which tells the two apart. Example: `maps/probe_script_click`.
 
-At the same `SnapTo` zoom, moho's camera shows about 0.81x the ground ours does (unexplained).
-Comparisons scale ours with `PROBE_ZOOM_SCALE`.
+At the same `SnapTo` zoom and pitch, moho's camera frames the same ground as ours: in
+`probe_rf_visual` (2026-12-01, zooms 150-430, pitch 1.0) every unit's strategic icon lands on the same
+pixel column in both and 5-8 px apart vertically, with the same spacing near and far (so the same eye
+distance and field of view). Compare at the same zoom. (An earlier note put moho at 0.81x the ground;
+that scale made ours sit 0.81x as deep, which alone made ours look 1.23x late to switch levels of
+detail. The runner captures the top-left 2048 of 2560 pixels: crop ours the same way, don't rescale.)
 
 ## After a probe
 

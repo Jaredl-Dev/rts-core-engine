@@ -102,12 +102,13 @@ pub struct CamView {
     pub view_proj: Mat4,
     /// The zoom, which strategic icons show by.
     pub zoom: f32,
-    pub lod_scale: f32,
+    /// [`Camera::lod_factor`].
+    pub lod_factor: f32,
 }
 
 impl CamView {
     pub fn of(c: &Camera) -> Self {
-        Self { eye: c.eye(), target: c.target, view_proj: c.view_proj(), zoom: c.zoom, lod_scale: c.lod_scale }
+        Self { eye: c.eye(), target: c.target, view_proj: c.view_proj(), zoom: c.zoom, lod_factor: c.lod_factor() }
     }
 
     pub fn view_proj(&self) -> Mat4 {
@@ -115,7 +116,7 @@ impl CamView {
     }
 
     pub fn lod_plane(&self) -> LodPlane {
-        LodPlane::new(self.eye, self.target, self.lod_scale)
+        LodPlane::new(self.eye, self.target, self.lod_factor)
     }
 }
 
@@ -1921,7 +1922,7 @@ impl Scene {
             // Units are lit from the map's sun once it is known.
             let light = self.map.sun_direction().map_or(Vec3::new(-0.4, -1.0, -0.3), |s| -Vec3::from_array(s)).normalize();
             // Sun shadow cascades around what the camera sees.
-            let cascades = super::shadows::fit(c, -light, self.height_range, self.shadows.size, self.input.settings.shadow_lod / c.lod_scale.max(1e-3), self.shadow_cascades());
+            let cascades = super::shadows::fit(c, -light, self.height_range, self.shadows.size, self.input.settings.shadow_lod / c.lod_factor().max(1e-3), self.shadow_cascades());
             v.lights.write(queue, &cascades, self.frame_game_seconds / TICK_SECONDS);
             v.cascades = Some(cascades);
             // Casters per cascade: only those in its column along the sun.
@@ -1979,8 +1980,9 @@ impl Scene {
                     Some((_, mode, ext)) => [1.0, mode, ext[0], ext[1]],
                     None => [0.0, 0.0, 1.0, 1.0],
                 },
-                // w: the LOD scale, for the shaders' cutoffs.
-                forward: (c.target - c.eye()).normalize().extend(c.lod_scale).to_array(),
+                // w: the LOD factor (depth to LOD metric), for the
+                // shaders' cutoffs.
+                forward: (c.target - c.eye()).normalize().extend(c.lod_factor()).to_array(),
                 light_vp: cascades.view_proj.map(|m| m.to_cols_array_2d()),
                 shadow: [cascades.ends[0], cascades.ends[1], if self.shadows_on() { cascades.count as f32 } else { 0.0 }, 1.0 / self.shadows.size as f32],
                 horizon: [1.0 / mw, 1.0 / mh, self.horizon_bound as u32 as f32, 0.0],
