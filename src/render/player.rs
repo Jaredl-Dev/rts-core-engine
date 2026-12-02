@@ -1119,13 +1119,13 @@ mod tests {
         let (tank, fac, tree) = (view(1, ViewKind::Unit, 0.0, 0), view(2, ViewKind::Structure, 10.0, 1), EntityView { army: 0, ..view(3, ViewKind::Prop, 20.0, 2) });
         w.frame.entities = std::sync::Arc::new(vec![tank, fac, tree]);
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut p = PlayerControl::new(Some(1), vec![1, 2], Some(tx));
+        let mut p = PlayerControl::new(Some(1), vec![1, 2], Some(tx.into()));
         let ground = Vec3::new(20.0, 0.0, 0.0);
         p.attack_mode(&w, &[tank, fac], Some(tree), ground, false, None, None);
         let sent: Vec<(CommandKind, CommandTarget, Vec<u32>)> = rx.try_iter().map(|c| (c.kind, c.target, c.units)).collect();
         assert_eq!(sent, vec![(CommandKind::AggressiveMove, CommandTarget::Ground(FxVec3::from_f64(20.0, 0.0, 0.0)), vec![1, 2])]);
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut p = PlayerControl::new(Some(1), vec![1], Some(tx));
+        let mut p = PlayerControl::new(Some(1), vec![1], Some(tx.into()));
         let enemy = EntityView { army: 2, ..view(4, ViewKind::Unit, 30.0, 0) };
         p.attack_mode(&w, &[tank], Some(enemy), ground, false, None, None);
         assert_eq!(rx.try_iter().map(|c| (c.kind, c.target)).collect::<Vec<_>>(), vec![(CommandKind::Attack, CommandTarget::Entity(4))]);
