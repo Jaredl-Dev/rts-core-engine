@@ -1891,14 +1891,20 @@ fn emit_tick(ctx: &EmitContext, st: &mut State, count: f32, f0: f32, f1: f32, ou
             let flat = Vec3::new(rand(&mut rng) - 0.5, 0.0, rand(&mut rng) - 0.5).normalize_or_zero();
             pos += flat * ((rand(&mut rng) - 0.5) * size * scale);
         }
-        if bp.only_emit_on_water && ctx.water.is_none_or(|w| (ctx.ground)(pos.x, pos.z) > w) {
-            continue;
-        }
         if bp.snap_to_waterline {
             // Above the surface for batches sorted above it, below for the
             // rest (`efx_ParticleWaterSurface`).
             let w = ctx.water.unwrap_or(-10_000.0);
             pos.y = if bp.sort_order >= WATER_SURFACE_SORT { pos.y.max(w + WATER_OFFSET) } else { pos.y.min(w - WATER_OFFSET) };
+        }
+        // `OnlyEmitOnWater`: dropped over land, else born on the surface
+        // whatever the height of the bone (a ship's idle ripples, attached
+        // to a root bone above the water, would float over its deck).
+        if bp.only_emit_on_water {
+            match ctx.water.filter(|&w| (ctx.ground)(pos.x, pos.z) <= w) {
+                Some(w) => pos.y = w + WATER_OFFSET,
+                None => continue,
+            }
         }
         let dir = Vec3::new(c(CurveId::XDir, &mut rng), c(CurveId::YDir, &mut rng), c(CurveId::ZDir, &mut rng)) * scale;
         let dir = if bp.local_velocity { rotation * dir } else { dir };
