@@ -16,7 +16,9 @@
 //!    spawns the target as a fresh construction (fraction 0,
 //!    health 1, `OnStartBeingBuilt`) and gets `OnStartBuild(target, order)`;
 //!    FAF's script then sets the builder's consumption. A site with props
-//!    to reclaim or units standing in the footprint is cleared first: every
+//!    to reclaim or units standing in the footprint is cleared first: the
+//!    builder reclaims the props from where it stands, under the build
+//!    order (dev/probes probe_rf_site); every
 //!    unit in the footprint is ordered out and the start holds until the
 //!    units are clear (but not past [`WALK_OUT_PATIENCE`] ticks of a unit
 //!    that cannot move: the build starts around it).
@@ -620,23 +622,22 @@ fn clear_units(lua: &Lua, builder: EntityId, bp: &str, site: FxVec3) -> LuaResul
     Ok(held)
 }
 
-/// A builder at its site with props in the way gets an order to reclaim
-/// each ahead of the build (as moho's engineers clear the site), and units
-/// standing in the footprint are ordered out; the build waits until the site
-/// is clear. True if it did any clearing.
-fn clear_site(lua: &Lua, builder: EntityId, bp: &str, site: FxVec3) -> LuaResult<bool> {
+/// A builder in range of its site with props in the way reclaims them from
+/// where it stands, one after another, under the build order (no orders
+/// queued, no walking: `reclaim::clear_site_prop`), and units standing in
+/// the footprint are ordered out; the build waits until the site is clear.
+/// True if it did any clearing.
+fn clear_site(lua: &Lua, builder: EntityId, command: CommandId, bp: &str, site: FxVec3) -> LuaResult<bool> {
     let units = clear_units(lua, builder, bp, site)?;
     let mut props = site_obstructions(lua, bp, site)?;
     // A wreck it rebuilds (`RebuildBonusIds`) right there isn't reclaimed.
     if let Some(wreck) = rebuild_wreck(lua, bp, site)? {
         props.retain(|&p| p != wreck);
     }
-    if !props.is_empty() {
-        let mut c = lua.app_data_mut::<Commands>().expect("Commands");
-        // Front of the queue, so the first prop goes last.
-        for &p in props.iter().rev() {
-            c.issue_front(builder, CommandKind::Reclaim, CommandTarget::Entity(p), None, 0);
-        }
+    // Reclaimed in place under the build order, one at a time
+    // (`reclaim::clear_site_prop`).
+    if let Some(&first) = props.first() {
+        crate::engine::api::reclaim::clear_site_prop(lua, builder, first, command)?;
     }
     Ok(units || !props.is_empty())
 }
@@ -1292,7 +1293,7 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
                 // Props in the way (tree groups, rocks): reclaim them first;
                 // units standing in the footprint: order them out (the
                 // builder itself walks clear before starting).
-                if order == BuildOrder::Mobile && (clear_site(lua, builder, &bp, site)? || !settled(lua, builder)) {
+                if order == BuildOrder::Mobile && (clear_site(lua, builder, command, &bp, site)? || !settled(lua, builder)) {
                     continue;
                 }
                 if under_cap(lua, builder, order, command, &bp, &mut caps)? {

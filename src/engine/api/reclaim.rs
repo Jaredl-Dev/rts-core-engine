@@ -66,6 +66,10 @@ struct Job {
     command: CommandId,
     /// Started by a Reclaim order (pops when done) rather than automatically.
     ordered: bool,
+    /// A prop on the site of the builder's mobile build (`command`), cleared
+    /// from where the builder stands ([`clear_site_prop`]): no reach test.
+    #[serde(default)]
+    site: bool,
 }
 
 /// Reclaimers and what each is reclaiming.
@@ -241,7 +245,7 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
                 stop(lua, reclaimer, false)?;
             }
             if in_reach(&entity::world(lua), reclaimer, target) {
-                start(lua, reclaimer, Job { target, command, ordered: true })?;
+                start(lua, reclaimer, Job { target, command, ordered: true, site: false })?;
             }
         }
     }
@@ -250,14 +254,14 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
     let mut buf = Vec::new();
     for (unit, command) in auto_candidates(lua, tick, &busy) {
         if let Some(target) = pick_prop(lua, unit, &mut buf)? {
-            start(lua, unit, Job { target, command, ordered: false })?;
+            start(lua, unit, Job { target, command, ordered: false, site: false })?;
         }
     }
     // Progress every running job.
     let dt = Fx::ONE / Fx::from_num(10);
     let jobs: Vec<(EntityId, Job)> = lua.app_data_ref::<Reclaims>().map(|r| r.0.iter().map(|(&k, &v)| (k, v)).collect()).unwrap_or_default();
     for (reclaimer, job) in jobs {
-        if !in_reach(&entity::world(lua), reclaimer, job.target) {
+        if !job.site && !in_reach(&entity::world(lua), reclaimer, job.target) {
             stop(lua, reclaimer, false)?;
             continue;
         }
@@ -310,6 +314,21 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
         }
     }
     Ok(())
+}
+
+/// A builder in range of its mobile build (order `command`) reclaims prop
+/// `prop` on the site, unless it is already reclaiming one. The real game
+/// does this inside the build order, from where the builder stands: the
+/// queue doesn't change, the builder doesn't walk (it brakes as it would
+/// to build), and it gets `OnStartReclaim` / `OnStopReclaim`, the prop
+/// `OnReclaimed` and `OnDestroy`, and the army the prop's mass, one prop
+/// after another, then `OnStartBuild` (dev/probes probe_rf_site: a tree
+/// group, a wreck, rocks). The job ends with the order like any other.
+pub(crate) fn clear_site_prop(lua: &Lua, builder: EntityId, prop: EntityId, command: CommandId) -> LuaResult<()> {
+    if lua.app_data_ref::<Reclaims>().is_some_and(|r| r.0.contains_key(&builder)) {
+        return Ok(());
+    }
+    start(lua, builder, Job { target: prop, command, ordered: false, site: true })
 }
 
 /// A finished unit: reclaiming drains its health and pays nothing.
