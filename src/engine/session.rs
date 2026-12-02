@@ -61,6 +61,11 @@ pub struct SessionConfig {
     /// `/lua/factions.lua` (so a mod's faction too), instead of one of each
     /// in turn. Unused with a lobby launch (its slots name their faction).
     pub factions: AiChoice,
+    /// The AI armies' cheat multiplier (`--ai-cheat`): LOUD's slot `Mult`
+    /// (`'1.0'`, its lobby's default, is no cheating). `None` keeps the
+    /// default. Other game code has no such slot field (FAF's cheating AIs
+    /// are their own AI keys). Unused with a lobby launch.
+    pub ai_cheat: Option<String>,
 }
 
 /// Which AI (a lobby AI key, e.g. `adaptive`, `RNGStandard`) the armies
@@ -178,6 +183,7 @@ impl Default for SessionConfig {
             mods: Vec::new(),
             ai_choice: AiChoice::default(),
             factions: AiChoice::default(),
+            ai_cheat: None,
         }
     }
 }
@@ -218,7 +224,7 @@ pub fn setup(lua: &Lua, cfg: &SessionConfig) -> LuaResult<()> {
         let lobby_army: Option<u32> = lua
             .load(include_str!("lua/session_launch.lua"))
             .set_name("=[engine session_launch]")
-            .call((scenario.as_str(), cfg.ai_armies, cfg.ai, cfg.human_army.unwrap_or(0), cfg.teams, cfg.prebuilt, launch, game_code(lua).name(), cfg.ai_choice.to_lua(lua)?, cfg.factions.to_lua(lua)?))?;
+            .call((scenario.as_str(), cfg.ai_armies, cfg.ai, cfg.human_army.unwrap_or(0), cfg.teams, cfg.prebuilt, launch, game_code(lua).name(), cfg.ai_choice.to_lua(lua)?, cfg.factions.to_lua(lua)?, cfg.ai_cheat.as_deref()))?;
         cfg.human_army.or(lobby_army)
     };
     if let Some(fog) = &cfg.fog_of_war {

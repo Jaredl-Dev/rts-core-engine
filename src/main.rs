@@ -149,7 +149,7 @@ fn main() -> std::process::ExitCode {
     let bench = match cli.bench {
         Some(bench::BenchCase::All) => return bench::run_all(cli.bench_out.as_deref(), cli.bench_graph.as_deref()),
         Some(case) => match bench::apply(&mut cli, case) {
-            Ok((warmup, ticks)) => Some((case, warmup, ticks)),
+            Ok((name, warmup, ticks)) => Some((name, warmup, ticks)),
             Err(e) => {
                 eprintln!("--bench: {e}");
                 return std::process::ExitCode::FAILURE;
@@ -367,8 +367,8 @@ fn main() -> std::process::ExitCode {
                 }
             };
             engine.profile_stages();
-            if let Some((case, warmup, ticks)) = bench {
-                engine.set_bench(engine::bench::Recorder::new(bench::name(case), warmup, ticks, process_start, bench_out.clone(), bench_graph.clone()));
+            if let Some((name, warmup, ticks)) = &bench {
+                engine.set_bench(engine::bench::Recorder::new(name, *warmup, *ticks, process_start, bench_out.clone(), bench_graph.clone()));
             }
             if let Some(config) = watchdog
                 && let Err(e) = engine.start_watchdog(config) {

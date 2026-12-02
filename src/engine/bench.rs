@@ -23,7 +23,7 @@ use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use mlua::Lua;
+use mlua::prelude::*;
 use serde::Serialize;
 
 use super::sim::entity::{EntityKind, EntityWorld};
@@ -116,6 +116,71 @@ pub struct Recorder {
     progress: bool,
 }
 
+/// The map and the armies a run played (read from the sim's `ScenarioInfo`
+/// when it ends).
+#[derive(Serialize, Default)]
+pub struct Game {
+    /// The scenario's `name`, without a `<LOC ...>` tag ("Frostmill Ruins").
+    pub map: String,
+    /// The `.scmap` it plays on (`ScenarioInfo.map`).
+    pub map_file: String,
+    /// The players' armies (`ArmySetup`'s slots, civilians left out), and
+    /// how many are AIs.
+    pub armies: u32,
+    pub ais: u32,
+    /// The AIs' lobby keys, each once in army order ("loud").
+    pub ai: Vec<String>,
+    /// LOUD's AI cheat multipliers (the slots' `Mult`), each once.
+    pub ai_cheat: Vec<String>,
+}
+
+impl Game {
+    fn read(lua: &Lua) -> Self {
+        Self::try_read(lua).unwrap_or_default()
+    }
+
+    fn try_read(lua: &Lua) -> LuaResult<Self> {
+        let info: LuaTable = lua.globals().raw_get("ScenarioInfo")?;
+        let name: String = info.get::<Option<String>>("name")?.unwrap_or_default();
+        // `<LOC SCMP_030_Name>Frostmill Ruins`: the text after the tag.
+        let map = match name.strip_prefix("<LOC").and_then(|r| r.split_once('>')) {
+            Some((_, text)) => text.to_string(),
+            None => name,
+        };
+        let mut game = Self { map, map_file: info.get::<Option<String>>("map")?.unwrap_or_default(), ..Self::default() };
+        let Some(setup) = info.get::<Option<LuaTable>>("ArmySetup")? else { return Ok(game) };
+        // In army order (`ArmyIndex`), not the table's.
+        let mut slots: Vec<(i64, LuaTable)> = setup.pairs::<LuaValue, LuaTable>().filter_map(Result::ok).map(|(_, t)| (t.get::<Option<i64>>("ArmyIndex").ok().flatten().unwrap_or(0), t)).collect();
+        slots.sort_by_key(|(i, _)| *i);
+        let once = |v: &mut Vec<String>, s: String| if !s.is_empty() && !v.contains(&s) { v.push(s) };
+        for (_, slot) in slots {
+            // The map's civilian armies (neutral buildings) aren't players.
+            if slot.get::<Option<bool>>("Civilian")?.unwrap_or(false) {
+                continue;
+            }
+            game.armies += 1;
+            if slot.get::<Option<bool>>("Human")?.unwrap_or(false) {
+                continue;
+            }
+            game.ais += 1;
+            once(&mut game.ai, slot.get::<Option<String>>("AIPersonality")?.unwrap_or_default());
+            once(&mut game.ai_cheat, slot.get::<Option<LuaValue>>("Mult")?.map(|v| v.to_string().unwrap_or_default()).unwrap_or_default());
+        }
+        Ok(game)
+    }
+
+    /// "Frostmill Ruins (/maps/SCMP_030/SCMP_030.scmap), 8 armies, 8 AIs (loud, cheat 1.5)"
+    fn text(&self) -> String {
+        let mut what = self.ai.clone();
+        if !self.ai_cheat.is_empty() {
+            what.push(format!("cheat {}", self.ai_cheat.join("/")));
+        }
+        let what = if what.is_empty() { String::new() } else { format!(" ({})", what.join(", ")) };
+        let file = if self.map_file.is_empty() { String::new() } else { format!(" ({})", self.map_file) };
+        format!("{}{file}, {} armies, {} AIs{what}", self.map, self.armies, self.ais)
+    }
+}
+
 /// The summary, as printed and as `--bench-out` writes it.
 #[derive(Serialize)]
 pub struct Report {
@@ -143,6 +208,8 @@ pub struct Report {
     pub rss_peak_mb: f64,
     pub lua_peak_mb: f64,
     pub machine: Machine,
+    /// The map and who played it.
+    pub game: Game,
     /// Every tick's ms, warmup first (JSON only: for plotting a run).
     pub tick_ms: Vec<f32>,
     /// The entity count after every tick, warmup first (as `tick_ms`).
@@ -316,6 +383,7 @@ impl Recorder {
             rss_peak_mb: peak(&self.rss_mb),
             lua_peak_mb: peak(&self.lua_mb),
             machine: Machine::this(),
+            game: Game::read(lua),
             tick_ms: self.warmup_samples.iter().chain(&self.samples).map(|d| to_us(ms(*d))).collect(),
             entities: self.entities,
             entity_kinds: ENTITY_KINDS.iter().zip(self.entity_kinds).map(|(k, s)| (k.to_string(), s)).collect(),
@@ -382,12 +450,14 @@ impl Report {
         };
         format!(
             "bench {}: {} ticks after {} warmup{short}, {} entities at most\n\
+             \x20 game      {}\n\
              \x20 ms/tick   mean {:.2}  p50 {:.2}  p95 {:.2}  p99 {:.2}  worst {:.2} (tick {}){warmup}\n\
              \x20 stages    {stages}{process}\n\
              \x20 time      startup {:.1} s, whole run {:.1} s\n\
              \x20 checksum  {}  (runs only compare when this matches)\n\
              \x20 machine   {}, {} threads, {} {}, build {}",
             self.case, self.ticks, self.warmup_ticks, self.entities_peak,
+            self.game.text(),
             self.mean_ms, self.p50_ms, self.p95_ms, self.p99_ms, self.worst_ms, self.worst_tick,
             self.startup_s, self.wall_s,
             self.checksum,

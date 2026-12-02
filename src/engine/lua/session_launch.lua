@@ -11,7 +11,7 @@
 -- game code (`GameCode::name`: 'faf', 'loud' or 'other'). Last, the AI chosen
 -- with `--ai` (`{default = key, [army] = key}`, or nil: the default below),
 -- and the factions chosen with `--faction` (the same shape, or nil).
-local scenarioPath, aiArmies, withAI, humanArmy, teamCount, prebuilt, launch, gameCode, aiChoice, factionChoice = ...
+local scenarioPath, aiArmies, withAI, humanArmy, teamCount, prebuilt, launch, gameCode, aiChoice, factionChoice, aiCheat = ...
 local isFaf, isLoud = gameCode == 'faf', gameCode == 'loud'
 teamCount = teamCount or 0
 
@@ -299,9 +299,10 @@ for i = 1, count do
     -- LOUD's lobby gives each player an RGB colour its sim sets
     -- (`SetArmyColor` in `InitializeTeams`): the palette's; and an AI
     -- cheat multiplier and adaptive-cheat mode (its `HostTryAddPlayer`:
-    -- `Mult = '1.0'`, `ACT = 1`, no adaptive cheat).
+    -- `Mult = '1.0'`, `ACT = 1`, no adaptive cheat). `--ai-cheat` sets an
+    -- AI's `Mult` (the brain's `CheatValue`, `aibrain.lua`).
     if isLoud then
-        opts.Mult, opts.ACT = '1.0', 1
+        opts.Mult, opts.ACT = (not opts.Human and aiCheat) or '1.0', 1
         local hex = gameColors and gameColors.PlayerColors and gameColors.PlayerColors[color]
         if type(hex) == 'string' then
             hex = string.sub(hex, -6)

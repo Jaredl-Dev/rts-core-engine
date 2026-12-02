@@ -792,6 +792,11 @@ fn footfall() {
 }
 
 #[test]
+fn no_army_marks() {
+    scenario("no_army_marks", 10);
+}
+
+#[test]
 fn adjacency() {
     scenario("adjacency", 100);
 }

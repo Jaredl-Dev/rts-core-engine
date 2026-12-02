@@ -18,8 +18,10 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     lua.set_app_data(Presentation::default());
     lua_fn!(lua, global,
         /// Paints a decal at `pos` (an `{x, y, z}` table). `duration` seconds
-        /// (<= 0 is permanent: it lives until `Destroy`); `army` < 0 means no army. Returns the decal handle.
-        CreateDecal = |lua, (pos, heading, tex1, tex2, kind, sx, sz, lod, duration, army, _fidelity): (shapes::Vector, f64, String, String, String, f64, f64, f64, f64, i64, Option<f64>)| {
+        /// (<= 0 is permanent: it lives until `Destroy`); `army` < 0, nil or
+        /// left out means no army (as moho: probe_noarmy; LOUD's
+        /// `CreateScorchMarkDecal` passes none). Returns the decal handle.
+        CreateDecal = |lua, (pos, heading, tex1, tex2, kind, sx, sz, lod, duration, army, _fidelity): (shapes::Vector, f64, String, String, String, f64, f64, f64, f64, Option<i64>, Option<f64>)| {
                 let decal = Decal {
                     position: [pos.raw_get(1)?, pos.raw_get(2)?, pos.raw_get(3)?],
                     heading,
@@ -28,7 +30,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                     size: [sx, sz],
                     lod,
                     duration,
-                    army: (army >= 0).then_some(army as u32),
+                    army: army.filter(|&a| a >= 0).map(|a| a as u32),
                     created: crate::engine::api::sim_time::current_tick(lua),
                 };
                 let permanent = decal.duration <= 0.0;
@@ -50,8 +52,9 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     })?;
     lua_fn!(lua, global,
         /// Paints a splat (a ground texture) at `pos` (an `{x, y, z}` table);
-        /// `army` < 0 means no army.
-        CreateSplat = |lua, (pos, heading, texture, sx, sz, lod, duration, army, _fidelity): (shapes::Vector, f64, String, f64, f64, f64, f64, i64, Option<f64>)| {
+        /// `army` < 0 or nil means no army (as moho: probe_noarmy; LOUD's
+        /// `CreateScorchMarkSplat` passes nil).
+        CreateSplat = |lua, (pos, heading, texture, sx, sz, lod, duration, army, _fidelity): (shapes::Vector, f64, String, f64, f64, f64, f64, Option<i64>, Option<f64>)| {
                 let splat = Splat {
                     position: [pos.raw_get(1)?, pos.raw_get(2)?, pos.raw_get(3)?],
                     heading,
@@ -59,7 +62,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                     size: [sx, sz],
                     lod,
                     duration,
-                    army: (army >= 0).then_some(army as u32),
+                    army: army.filter(|&a| a >= 0).map(|a| a as u32),
                     created: crate::engine::api::sim_time::current_tick(lua),
                 };
                 lua.app_data_mut::<Presentation>().expect("Presentation").add_splat(splat);

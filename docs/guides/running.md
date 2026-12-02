@@ -458,6 +458,10 @@ What runs differently on game code that isn't FAF's (`engine::game_code::GameCod
 | `--session`: the AI, when the code's lobby list has no 'adaptive' | - | its first ('loud') | its first |
 | `--session`: LOUD's slot fields (`PlayerCount`, `WheelColor`, `Mult`, `ACT`) | no | yes | no |
 
+LOUD's AI cheats by a multiplier per slot (its lobby's AI Cheat Multiplier, the slot's `Mult`: 1.0 doesn't
+cheat, higher values give more resources, build rate and vision). `--ai-cheat 1.5` sets it for every AI
+slot; it's saved with the replay.
+
 LOUD's AI logs a lot when asked: set `ScenarioInfo.EngineerDialog`, `PriorityDialog`,
 `DisplayFactoryBuilds`, `PlatoonDialog` or `InstanceDialog` to `true` in a `--script`.
 

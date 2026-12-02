@@ -49,6 +49,7 @@ body { margin: 0; }
 h1 { font-size: 20px; margin: 0 0 16px; }
 section { background: var(--surface-1); border-radius: 8px; padding: 16px 20px 12px; margin: 0 0 20px; max-width: 1100px; }
 h2 { font-size: 16px; margin: 0; }
+.game { font-size: 14px; margin: 2px 0 2px; }
 .meta { color: var(--text-secondary); font-size: 12px; margin: 2px 0 12px; }
 .stats { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 0 0 12px; }
 .stat .v { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -191,6 +192,11 @@ function renderCase(r) {
   sec.append(el("h2", {}, `${r.case}`));
   const m = r.machine || {};
   const short = r.ticks < r.ticks_asked ? ` (the game ended after ${r.ticks} of ${r.ticks_asked})` : "";
+  const g = r.game;
+  if (g && g.map) {
+    const ai = [...(g.ai || []), ...((g.ai_cheat || []).length ? [`cheat ${g.ai_cheat.join("/")}`] : [])];
+    sec.append(el("p", { class: "game" }, `${g.map} · ${int(g.armies)} armies, ${int(g.ais)} AIs${ai.length ? ` (${ai.join(", ")})` : ""}${g.map_file ? ` · ${g.map_file}` : ""}`));
+  }
   sec.append(el("p", { class: "meta" },
     `${int(r.ticks)} measured ticks after ${int(warmup)} warmup${short} · checksum ${r.checksum} · ${m.cpu}, ${m.threads} threads, ${m.os} ${m.arch} · build ${m.build}`));
 

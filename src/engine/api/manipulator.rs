@@ -2,6 +2,7 @@
 
 use crate::lua_api::shapes;
 use mlua::prelude::*;
+use std::collections::BTreeMap;
 
 use crate::engine::api::weapon::WeaponHandle;
 use crate::engine::api::callbacks::UnitCallbacks;
@@ -862,39 +863,61 @@ pub fn collision_detectors_tick(lua: &Lua) -> LuaResult<()> {
     if detectors.is_empty() {
         return Ok(());
     }
-    // (unit, bone name, contact point in the unit's frame, terrain check).
-    let mut hits: Vec<(EntityId, String, FxVec3, bool)> = Vec::new();
-    for (id, owner, watched, terrain_check) in detectors {
-        // (bone name, position in the unit's frame, height above the
-        // ground) per watched bone.
-        let contacts: Vec<(String, FxVec3, Fx)> = {
-            let w = entity::world(lua);
-            let Some(e) = w.get(owner).filter(|e| !e.destroyed) else { continue };
-            let terrain = lua.app_data_ref::<crate::engine::sim::terrain::Terrain>();
+    // Each watched bone's contact (position in the unit's frame, height
+    // above the ground), posed once per unit and bone: a unit can carry
+    // several detectors on the same feet (LOUD makes a new one on every
+    // layer change and never destroys the old: an amphibious walker
+    // collects one per shore crossing), and posing walks every manipulator
+    // the unit has, so posing per detector grew with the square of them.
+    // Nothing moves while the contacts are read (the callbacks run after),
+    // so a shared contact is the same one each detector would read.
+    let contacts: BTreeMap<(EntityId, u32), (FxVec3, Fx)> = {
+        let w = entity::world(lua);
+        let terrain = lua.app_data_ref::<crate::engine::sim::terrain::Terrain>();
+        let mut contacts = BTreeMap::new();
+        for (_, owner, watched, _) in &detectors {
+            let Some(e) = w.get(*owner).filter(|e| !e.destroyed) else { continue };
             let to_local = e.orientation.conjugate();
-            watched
-                .iter()
-                .map(|&b| {
+            for &b in watched {
+                contacts.entry((*owner, b)).or_insert_with(|| {
                     let (p, _) = entity::posed_bone(lua, e, Some(b));
                     let ground = terrain.as_deref().map_or(Fx::ZERO, |t| t.height_at(p.x, p.z));
-                    let name = e.cold.skeleton.as_ref().and_then(|s| s.bones.get(b as usize)).map(|b| b.name.clone()).unwrap_or_default();
-                    (name, to_local.rotate(p - e.position()), p.y - ground)
-                })
-                .collect()
-        };
+                    (to_local.rotate(p - e.position()), p.y - ground)
+                });
+            }
+        }
+        contacts
+    };
+    // (unit, bone, contact point in the unit's frame, terrain check).
+    let mut hits: Vec<(EntityId, u32, FxVec3, bool)> = Vec::new();
+    {
         let mut m = manips(lua);
-        let Some(ManipulatorKind::CollisionDetector(c)) = m.get_mut(id).map(|m| &mut m.kind) else { continue };
-        c.grounded.resize(watched.len(), true);
-        for (i, (name, local, height)) in contacts.iter().enumerate() {
-            let height = *height;
-            if height <= GROUND_CONTACT && !c.grounded[i] {
-                hits.push((owner, name.clone(), *local, terrain_check));
-                c.grounded[i] = true;
-            } else if height > GROUND_LIFT {
-                c.grounded[i] = false;
+        for (id, owner, watched, terrain_check) in detectors {
+            if !contacts.contains_key(&(owner, watched[0])) {
+                continue;
+            }
+            let Some(ManipulatorKind::CollisionDetector(c)) = m.get_mut(id).map(|m| &mut m.kind) else { continue };
+            c.grounded.resize(watched.len(), true);
+            for (i, &b) in watched.iter().enumerate() {
+                let (local, height) = contacts[&(owner, b)];
+                if height <= GROUND_CONTACT && !c.grounded[i] {
+                    hits.push((owner, b, local, terrain_check));
+                    c.grounded[i] = true;
+                } else if height > GROUND_LIFT {
+                    c.grounded[i] = false;
+                }
             }
         }
     }
+    let hits: Vec<(EntityId, String, FxVec3, bool)> = {
+        let w = entity::world(lua);
+        hits.into_iter()
+            .map(|(owner, b, p, t)| {
+                let name = w.get(owner).and_then(|e| e.cold.skeleton.as_ref()).and_then(|s| s.bones.get(b as usize)).map(|b| b.name.clone()).unwrap_or_default();
+                (owner, name, p, t)
+            })
+            .collect()
+    };
     for (owner, bone, p, terrain_check) in hits {
         if let Some(obj) = entity::object(lua, owner)? {
             let (x, y, z) = p.to_f64();
