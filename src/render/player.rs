@@ -17,7 +17,7 @@
 //! - H stops; T and P arm attack-move and patrol for the next click (Alt+right
 //!   click is attack-move too); Esc cancels or clears.
 
-use std::sync::mpsc::Sender;
+use crate::engine::sim::input::OrderSender;
 use std::time::{Duration, Instant};
 
 use glam::Vec3;
@@ -160,7 +160,7 @@ pub struct PlayerControl {
     pub switch_right_click: bool,
     last_click: Option<(Instant, u32)>,
     last_group: Option<(Instant, usize)>,
-    orders: Option<Sender<PlayerCommand>>,
+    orders: Option<OrderSender>,
     pub markers: Vec<Marker>,
     /// Camera centre requested by a double-tapped group (x, z).
     pub focus: Option<(f32, f32)>,
@@ -180,6 +180,9 @@ pub struct Issued {
     pub units: Vec<u32>,
     /// A script order's `LuaParams` (`TaskName`, `Enhancement`, ...).
     pub script: Option<LuaData>,
+    /// Commands sent by then, this one's included (`OrderSender::sent`): a
+    /// snapshot whose `local_acked` reaches it has had its tick run.
+    pub sent: u64,
 }
 
 fn sorted(mut v: Vec<u32>) -> Vec<u32> {
@@ -274,7 +277,7 @@ pub enum SessionEnd {
 }
 
 impl PlayerControl {
-    pub fn new(player: Option<u32>, select: Vec<u32>, orders: Option<Sender<PlayerCommand>>) -> Self {
+    pub fn new(player: Option<u32>, select: Vec<u32>, orders: Option<OrderSender>) -> Self {
         Self {
             player,
             view_only: false,
@@ -900,7 +903,8 @@ impl PlayerControl {
         // construction panel's progress there (`OnScriptIssued`).
         if !sent.is_empty() {
             sent.sort_unstable();
-            self.issued.push(Issued { kind: CommandKind::Script, target, queue, blueprint: None, units: sent, script: Some(script) });
+            let count = self.orders.as_ref().map_or(0, OrderSender::sent);
+            self.issued.push(Issued { kind: CommandKind::Script, target, queue, blueprint: None, units: sent, script: Some(script), sent: count });
         }
     }
 
@@ -1025,7 +1029,8 @@ impl PlayerControl {
         // there (`OnCommandIssued` -> `SimCallback CheatSpawnUnit`).
         if !sent.is_empty() || kind == CommandKind::BuildMobile {
             sent.sort_unstable();
-            self.issued.push(Issued { kind, target, queue, blueprint: blueprint.map(String::from), units: sent, script: None });
+            let count = self.orders.as_ref().map_or(0, OrderSender::sent);
+            self.issued.push(Issued { kind, target, queue, blueprint: blueprint.map(String::from), units: sent, script: None, sent: count });
         }
     }
 }
@@ -1079,7 +1084,7 @@ mod tests {
             view(7, 1, -30.0, 2, 1.0),
         ]);
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut p = PlayerControl::new(Some(1), vec![1, 2, 3], Some(tx));
+        let mut p = PlayerControl::new(Some(1), vec![1, 2, 3], Some(tx.into()));
         p.issue_dock(&w, None, false);
         let sent: Vec<PlayerCommand> = rx.try_iter().collect();
         assert_eq!(sent.len(), 1);

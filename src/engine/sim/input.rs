@@ -172,37 +172,111 @@ impl CommandStream {
     }
 }
 
-/// The sim's end of the local client's input channel (app data).
+/// The sim's end of the local client's input channel (app data). Not sim
+/// state: never saved or checksummed.
+///
+/// It also counts what it has taken off the channel, and the tick each lot
+/// was scheduled for, so snapshots can tell the renderer how many of the
+/// commands it sent have had their tick run ([`Self::acked`]): applied, or
+/// refused, or dropped (a replay's viewer). The renderer counts its sends
+/// the same way ([`OrderSender::sent`]), so it knows exactly when a command
+/// it is drawing ahead of the sim is in a snapshot (or never will be).
 pub struct InputLink {
     rx: Receiver<PlayerCommand>,
     next_seq: u32,
+    /// Commands taken off the channel so far.
+    received: u64,
+    /// (tick, commands taken by then): the first `count` commands run on
+    /// `tick` or before, oldest first.
+    scheduled: std::collections::VecDeque<(u64, u64)>,
+    /// Commands whose tick has run.
+    acked: u64,
 }
 
 impl InputLink {
     /// Everything received since the last call (a networked game stamps
-    /// them itself: `net::lockstep`).
+    /// them itself: `net::lockstep`, then [`Self::mark_scheduled`]).
     pub fn drain(&mut self) -> Vec<PlayerCommand> {
-        self.rx.try_iter().collect()
+        let out: Vec<PlayerCommand> = self.rx.try_iter().collect();
+        self.received += out.len() as u64;
+        out
+    }
+
+    /// Everything taken so far runs on `tick` (lockstep sent it as that
+    /// tick's turn).
+    pub fn mark_scheduled(&mut self, tick: u64) {
+        if self.scheduled.back().is_none_or(|&(_, n)| n < self.received) {
+            self.scheduled.push_back((tick, self.received));
+        }
+    }
+
+    /// How many commands have had their tick run once tick `done` has
+    /// (input numbering: `player_input::tick`'s `now`).
+    pub fn acked(&mut self, done: u64) -> u64 {
+        while let Some(&(tick, n)) = self.scheduled.front() {
+            if tick > done {
+                break;
+            }
+            self.acked = n;
+            self.scheduled.pop_front();
+        }
+        self.acked
     }
 
     /// Stamps everything received since the last tick for `now + delay`, as
     /// sent by command source `client`, into `stream`: those `keep` passes
-    /// (the rest are dropped).
+    /// (the rest are dropped, and count as run on that tick).
     pub fn drain_into(&mut self, stream: &mut CommandStream, now: u64, client: u32, keep: impl Fn(&PlayerCommand) -> bool) {
         while let Ok(command) = self.rx.try_recv() {
+            self.received += 1;
             if !keep(&command) {
                 continue;
             }
             stream.schedule(Scheduled { tick: now + INPUT_DELAY, client, seq: self.next_seq, command });
             self.next_seq = self.next_seq.wrapping_add(1);
         }
+        self.mark_scheduled(now + INPUT_DELAY);
     }
 }
 
+/// The renderer's end of the local client's input channel: counts what it
+/// sends (the [`InputLink`] counts what it takes, in the same order).
+#[derive(Clone, Debug)]
+pub struct OrderSender {
+    tx: Sender<PlayerCommand>,
+    sent: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl OrderSender {
+    /// Sends `command`; `Err` when the sim's end is gone (the command with
+    /// it, uncounted).
+    pub fn send(&self, command: PlayerCommand) -> Result<(), Disconnected> {
+        self.tx.send(command).map_err(|_| Disconnected)?;
+        self.sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Commands sent so far: a command is acknowledged by a snapshot once
+    /// its `local_acked` reaches this count taken just after sending it.
+    pub fn sent(&self) -> u64 {
+        self.sent.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl From<Sender<PlayerCommand>> for OrderSender {
+    fn from(tx: Sender<PlayerCommand>) -> Self {
+        Self { tx, sent: Default::default() }
+    }
+}
+
+/// The sim's end of the input channel is gone.
+#[derive(Debug)]
+pub struct Disconnected;
+
 /// A connected (sender for the renderer, link for the sim) pair.
-pub fn channel() -> (Sender<PlayerCommand>, InputLink) {
+pub fn channel() -> (OrderSender, InputLink) {
     let (tx, rx) = std::sync::mpsc::channel();
-    (tx, InputLink { rx, next_seq: 0 })
+    (OrderSender { tx, sent: Default::default() }, InputLink { rx, next_seq: 0, received: 0, scheduled: Default::default(), acked: 0 })
 }
 
 /// Records applied commands as replay lines (`--record`).
@@ -418,6 +492,33 @@ mod tests {
     /// A script order's table of text fields (given in key order).
     fn strings(fields: &[(&str, &str)]) -> LuaData {
         LuaData::Table(fields.iter().map(|(k, v)| (LuaData::string(k), LuaData::string(v))).collect())
+    }
+
+    /// The renderer's sends and the link's takes count alike: a command
+    /// sent before tick `now` is drained into `now + INPUT_DELAY`, and only
+    /// once that tick has run is it acknowledged, kept or (a replay's
+    /// viewer's) dropped. Nothing ticks while paused: nothing is acked.
+    #[test]
+    fn local_commands_are_acked_once_their_tick_runs() {
+        let (tx, mut link) = channel();
+        let mut stream = CommandStream::default();
+        tx.send(cmd(1)).unwrap();
+        tx.send(cmd(1)).unwrap();
+        assert_eq!(tx.sent(), 2);
+        assert_eq!(link.acked(100), 0, "not taken yet (a paused game)");
+        link.drain_into(&mut stream, 5, 0, |_| true);
+        assert_eq!(link.acked(5), 0, "runs on 6");
+        assert_eq!(link.acked(6), 2);
+        // A replay drops the viewer's: acked on the tick they'd have run.
+        tx.send(cmd(1)).unwrap();
+        link.drain_into(&mut stream, 6, 0, |_| false);
+        assert_eq!((link.acked(6), link.acked(7)), (2, 3));
+        // Networked: held, then sent as tick 12's turn.
+        tx.send(cmd(1)).unwrap();
+        assert_eq!(link.drain().len(), 1);
+        assert_eq!(link.acked(11), 3, "held back: not scheduled yet");
+        link.mark_scheduled(12);
+        assert_eq!((link.acked(11), link.acked(12)), (3, 4));
     }
 
     fn cmd(army: u32) -> PlayerCommand {

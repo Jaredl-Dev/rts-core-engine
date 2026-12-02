@@ -582,7 +582,7 @@ fn box_select_and_right_click_orders() {
     h.frame();
     let screen = [640.0, 480.0];
     let (tx, rx) = std::sync::mpsc::channel();
-    let mut p = PlayerControl::new(None, Vec::new(), Some(tx));
+    let mut p = PlayerControl::new(None, Vec::new(), Some(tx.into()));
     let none = Mods::default();
     p.handle(&mut h.world, Event::LeftDown(1.0, 1.0), none, None);
     p.handle(&mut h.world, Event::LeftUp(639.0, 479.0), none, None);
@@ -723,7 +723,7 @@ fn friendly_commander_offers_guard_not_attack() {
     }
     h.frame();
     let (tx, _rx) = std::sync::mpsc::channel();
-    let p = PlayerControl::new(Some(1), vec![tank], Some(tx));
+    let p = PlayerControl::new(Some(1), vec![tank], Some(tx.into()));
     let screen = [640.0, 480.0];
     let at = |h: &Harness, x: f32, z: f32| -> (f64, f64) {
         let [sx, sy] = h.world.camera().unwrap().project(Vec3::new(x, h.scene.height_at(x, z), z), screen).expect("on screen");
@@ -783,14 +783,14 @@ fn transport_hover_offers_load_both_ways() {
     };
     let (tx, _rx) = std::sync::mpsc::channel();
     // A tank ordered onto a transport walks aboard.
-    let p = PlayerControl::new(Some(1), vec![tank], Some(tx));
+    let p = PlayerControl::new(Some(1), vec![tank], Some(tx.into()));
     let e = h.scene.frame_entities.iter().find(|e| e.id == transport).unwrap().position;
     let (ex, ey) = at(&h, e[0], e[2]);
     assert_eq!(h.world.pick(ex as f32, ey as f32), Some(transport), "cursor is over the transport");
     assert_eq!(p.right_click_order(&h.world, (ex, ey)), Some(CommandKind::TransportLoadUnits), "tank onto transport offers load");
     // A transport ordered onto a tank flies out to pick it up.
     let (tx, _rx) = std::sync::mpsc::channel();
-    let p = PlayerControl::new(Some(1), vec![transport], Some(tx));
+    let p = PlayerControl::new(Some(1), vec![transport], Some(tx.into()));
     let e = h.scene.frame_entities.iter().find(|e| e.id == tank).unwrap().position;
     let (ex, ey) = at(&h, e[0], e[2]);
     assert_eq!(h.world.pick(ex as f32, ey as f32), Some(tank), "cursor is over the tank");
@@ -798,12 +798,12 @@ fn transport_hover_offers_load_both_ways() {
     // Not an aircraft either way (the shared carry rule, `sim::carry`: a
     // transport that isn't air staging takes no air unit).
     let (tx, _rx) = std::sync::mpsc::channel();
-    let p = PlayerControl::new(Some(1), vec![scout], Some(tx));
+    let p = PlayerControl::new(Some(1), vec![scout], Some(tx.into()));
     let e = h.scene.frame_entities.iter().find(|e| e.id == transport).unwrap().position;
     let (ex, ey) = at(&h, e[0], e[2]);
     assert_eq!(p.right_click_order(&h.world, (ex, ey)), Some(CommandKind::Guard), "an aircraft onto a transport guards it");
     let (tx, _rx) = std::sync::mpsc::channel();
-    let p = PlayerControl::new(Some(1), vec![transport], Some(tx));
+    let p = PlayerControl::new(Some(1), vec![transport], Some(tx.into()));
     let e = h.scene.frame_entities.iter().find(|e| e.id == scout).unwrap().position;
     let (ex, ey) = at(&h, e[0], e[2]);
     assert_eq!(h.world.pick(ex as f32, ey as f32), Some(scout), "cursor is over the scout");
@@ -856,7 +856,7 @@ fn ferry_beacon_offers_load() {
     assert_eq!(h.world.pick(at.0 as f32, at.1 as f32), Some(beacon), "cursor is over the beacon");
     let order = |selection: Vec<u32>| {
         let (tx, _rx) = std::sync::mpsc::channel();
-        PlayerControl::new(Some(1), selection, Some(tx)).right_click_order(&h.world, at)
+        PlayerControl::new(Some(1), selection, Some(tx.into())).right_click_order(&h.world, at)
     };
     assert_eq!(order(vec![tank]), Some(CommandKind::TransportLoadUnits), "a tank waits for the ferry");
     assert_eq!(order(vec![factory]), Some(CommandKind::TransportLoadUnits), "a factory sends its units there");
@@ -910,7 +910,7 @@ fn engineer_onto_half_built_fatboy_offers_repair() {
         (sx as f64, sy as f64)
     };
     let (tx, _rx) = std::sync::mpsc::channel();
-    let p = PlayerControl::new(Some(1), vec![engineer], Some(tx));
+    let p = PlayerControl::new(Some(1), vec![engineer], Some(tx.into()));
     let e = h.scene.frame_entities.iter().find(|e| e.id == fatboy).unwrap().position;
     let (ex, ey) = at(&h, e[0], e[2]);
     assert_eq!(h.world.pick(ex as f32, ey as f32), Some(fatboy), "cursor is over the half-built Fatboy");
@@ -982,7 +982,7 @@ fn engineers_assisting_one_of_themselves_leave_its_build_alone() {
     assert_eq!(h.world.pick(ex as f32, ey as f32), Some(builder), "cursor is over the building engineer");
 
     let (tx, rx) = std::sync::mpsc::channel();
-    let mut p = PlayerControl::new(Some(1), ids.clone(), Some(tx));
+    let mut p = PlayerControl::new(Some(1), ids.clone(), Some(tx.into()));
     assert_eq!(p.right_click_order(&h.world, (ex, ey)), Some(CommandKind::Guard), "the selection over one of its own offers assist");
     p.handle(&mut h.world, Event::RightDown(ex, ey), Mods::default(), None);
     p.handle(&mut h.world, Event::RightUp(ex, ey), Mods::default(), None);
@@ -1051,7 +1051,7 @@ fn the_unit_under_the_cursor_with_no_order_on_it_from_the_rest() {
     assert_eq!(h.world.pick(ex as f32, ey as f32), Some(engineer), "cursor is over the engineer");
     let click = |h: &mut Harness, selection: Vec<u32>| {
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut p = PlayerControl::new(Some(1), selection, Some(tx));
+        let mut p = PlayerControl::new(Some(1), selection, Some(tx.into()));
         p.handle(&mut h.world, Event::RightDown(ex, ey), Mods::default(), None);
         p.handle(&mut h.world, Event::RightUp(ex, ey), Mods::default(), None);
         rx.try_iter().map(|c| (c.kind, c.units, matches!(c.target, CommandTarget::Ground(_)))).collect::<Vec<_>>()
@@ -1133,7 +1133,7 @@ fn a_mixed_selection_gets_one_order() {
     // applied to the sim.
     let click = |h: &mut Harness, (x, y): (f64, f64), switch: bool, hold: bool| -> Vec<PlayerCommand> {
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut p = PlayerControl::new(Some(1), selection.clone(), Some(tx));
+        let mut p = PlayerControl::new(Some(1), selection.clone(), Some(tx.into()));
         p.switch_right_click = switch;
         p.handle(&mut h.world, Event::RightDown(x, y), Mods::default(), None);
         if hold {
@@ -1275,7 +1275,7 @@ fn attack_move_and_patrol_go_to_the_whole_selection() {
     let alt = Mods { alt: true, ..Mods::default() };
     let right = |h: &mut Harness, (x, y): (f64, f64), mods: Mods| -> Vec<PlayerCommand> {
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut p = PlayerControl::new(Some(1), selection.clone(), Some(tx));
+        let mut p = PlayerControl::new(Some(1), selection.clone(), Some(tx.into()));
         p.handle(&mut h.world, Event::RightDown(x, y), mods, None);
         p.handle(&mut h.world, Event::RightUp(x, y), mods, None);
         rx.try_iter().collect()
@@ -1294,7 +1294,7 @@ fn attack_move_and_patrol_go_to_the_whole_selection() {
 
     // The interface's attack mode on the ground: the same split.
     let (tx, rx) = std::sync::mpsc::channel();
-    let mut p = PlayerControl::new(Some(1), selection.clone(), Some(tx));
+    let mut p = PlayerControl::new(Some(1), selection.clone(), Some(tx.into()));
     p.issue_mode(&h.world, ground, CommandKind::Attack, None, None, false);
     let mut got = summary(&rx.try_iter().collect::<Vec<_>>());
     got.sort_by_key(|c| c.0 as u8);
@@ -1318,7 +1318,7 @@ fn attack_move_and_patrol_go_to_the_whole_selection() {
 
     // Patrol: the whole selection.
     let (tx, rx) = std::sync::mpsc::channel();
-    let mut p = PlayerControl::new(Some(1), selection.clone(), Some(tx));
+    let mut p = PlayerControl::new(Some(1), selection.clone(), Some(tx.into()));
     p.mode = Mode::Patrol;
     p.handle(&mut h.world, Event::LeftDown(ground.0, ground.1), Mods::default(), None);
     assert_eq!(summary(&rx.try_iter().collect::<Vec<_>>()), vec![(CommandKind::Patrol, selection.clone(), true)]);
@@ -2447,12 +2447,12 @@ fn orders_draw_before_the_sim_has_them() {
     assert_eq!(h.scene.queued_ghosts(), 0);
     use crate::engine::sim::command::{CommandKind, CommandTarget};
     let at = |x: f64, z: f64| CommandTarget::Ground(crate::engine::sim::math::FxVec3::from_f64(x, 20.0, z));
-    let tick = h.world.latest.as_ref().map_or(0, |l| l.tick);
+    let sent = h.world.latest.as_ref().map_or(0, |l| l.local_acked) + 1;
     let (bps, skirts) = (h.world.blueprints.clone(), h.world.blueprint_skirts.clone());
     let entities = h.world.entities().to_vec();
     let mut pending = crate::render::pending_orders::PendingOrders::default();
-    pending.add(CommandKind::BuildMobile, at(400.0, 610.0), false, Some("ueb1101"), &[id], tick, bps.as_deref().map(|b| b.as_slice()), skirts.as_deref().map(|b| b.as_slice()), &entities);
-    pending.add(CommandKind::Move, at(420.0, 640.0), true, None, &[id], tick, None, None, &entities);
+    pending.add(CommandKind::BuildMobile, at(400.0, 610.0), false, Some("ueb1101"), &[id], sent, bps.as_deref().map(|b| b.as_slice()), skirts.as_deref().map(|b| b.as_slice()), &entities);
+    pending.add(CommandKind::Move, at(420.0, 640.0), true, None, &[id], sent, None, None, &entities);
     h.input.pending_orders = pending;
     // A frame, no sim tick: the ghost shows; the move's waypoint only with
     // the graph shown.
@@ -2465,6 +2465,35 @@ fn orders_draw_before_the_sim_has_them() {
     let mut kinds: Vec<u8> = h.scene.graph(0).expect("view prepared").waypoints.iter().map(|w| w.kind).collect();
     kinds.sort_unstable();
     assert_eq!(kinds, vec![CommandKind::Move as u8, CommandKind::BuildMobile as u8], "both waypoints, ahead of the sim");
+}
+
+/// The snapshot that first acknowledges a local command (`local_acked`) is
+/// the first whose sim has it: the renderer's drawn-ahead order hands over
+/// to the real one with no gap and no frame of both.
+#[test]
+fn a_local_command_is_acked_by_the_snapshot_that_has_it() {
+    let Some(mut h) = Harness::new(None, false, None) else { return };
+    let id: u32 = h.engine.sim_lua().load("return tonumber(CreateUnitHPR('uel0201', 'ARMY_1', 400, GetTerrainHeight(400, 580), 580, 0, 0, 0):GetEntityId())").eval().expect("spawn");
+    let (tx, link) = crate::engine::sim::input::channel();
+    h.engine.set_input_link(link);
+    h.request.lock().unwrap().selection = vec![id];
+    h.ticks(2);
+    use crate::engine::sim::command::{CommandKind, CommandTarget};
+    let target = CommandTarget::Ground(crate::engine::sim::math::FxVec3::from_f64(420.0, 20.0, 640.0));
+    tx.send(crate::engine::sim::input::PlayerCommand { army: 1, kind: CommandKind::Move, units: vec![id], target, queue: false, formation: None, facing: None, blueprint: None, count: 0, toggle: None, script: None, callback: None, category: None, retarget: None, spawn: None }).unwrap();
+    let sent = tx.sent();
+    let state = |h: &Harness| {
+        let l = h.world.latest.as_ref().expect("a snapshot");
+        (l.local_acked >= sent, l.debug.orders.iter().any(|(u, m)| *u == id && !m.is_empty()))
+    };
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        h.ticks(1);
+        seen.push(state(&h));
+    }
+    // Each snapshot: acked exactly when the order is in it.
+    assert!(seen.iter().all(|&(acked, has)| acked == has), "{seen:?}");
+    assert_eq!((seen[0], seen[3]), ((false, false), (true, true)), "drawn ahead first, then handed over: {seen:?}");
 }
 
 /// Holding Shift shows existing orders (issue #9): the command graph draws

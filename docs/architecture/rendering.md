@@ -152,13 +152,20 @@ brackets show regardless.
 
 Orders the player has just given draw at once, ahead of the sim
 (`render/pending_orders.rs`): a command runs a tick or more after the click
-(stamped for the next tick locally, the input delay later online), so each
-order sent (`player::Issued`) draws from the local command (its build's ghost
+(stamped for the next tick locally, the turn's tick online), so each order
+sent (`player::Issued`) draws from the local command (its build's ghost
 always, its line and waypoint while the graph shows, after the units' orders
-when shift-queued, in their place when not) until a snapshot shows it (the
-build queued at its site or its structure started there, or a unit of the
-order with a waypoint of its kind there), or for at most 30 sim ticks if the
-sim refuses it. Drawn ahead, a waypoint has no ETA label. Render-side only.
+when shift-queued, in their place when not) until a snapshot from the tick
+it runs on arrives. Exact, no timeout: the renderer's `OrderSender` counts
+the commands it sends; the sim's `InputLink` counts those it takes, notes the
+tick each lot is scheduled for (`now + INPUT_DELAY` locally; lockstep's turn
+tick, `Lockstep::tick`'s return, online; a replay viewer's dropped ones on
+the tick they'd have run) and each snapshot carries how many have had their
+tick run (`Snapshot::local_acked`). Once that reaches an order's count, the
+order is in that same snapshot (the real one draws that frame, no gap, no
+double) or the sim refused it (nothing draws). A paused game keeps it until
+the tick runs; a session ending clears it. Neither count is sim state (not
+saved, checksummed or recorded). Drawn ahead, a waypoint has no ETA label.
 Only the viewing player's side's orders show (allies included): a selected
 enemy has no command graph, inspector path or queue for the interface;
 observers see every army's.

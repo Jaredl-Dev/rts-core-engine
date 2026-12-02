@@ -732,6 +732,7 @@ fn close_session(s: &mut RenderState, end: crate::render::player::SessionEnd) {
     s.control.close();
     s.world.begin_session();
     s.player.end_session(end);
+    s.pending_orders.clear();
     s.ui_selection.clear();
     s.pending_select.clear();
     s.pending_ui_lua = None;
@@ -1743,7 +1744,7 @@ fn orders_shown(s: &RenderState) -> bool {
 
 fn fill_input(s: &mut RenderState) {
     let show_orders = orders_shown(s);
-    s.pending_orders.resolve(s.world.latest.as_deref(), s.world.entities());
+    s.pending_orders.resolve(s.world.latest.as_deref());
     s.frame_input.pending_orders.clone_from(&s.pending_orders);
     let input = &mut s.frame_input;
     s.world.fill_input(0, input);
@@ -2090,9 +2091,8 @@ pub fn render_frame(s: &mut RenderState) {
         // FAF ends command mode there unless the order was shift-queued.
         let issued = std::mem::take(&mut s.player.issued);
         // Drawn at once, ahead of the sim (`pending_orders`).
-        let tick = s.world.latest.as_ref().map_or(0, |l| l.tick);
         for o in &issued {
-            s.pending_orders.add(o.kind, o.target, o.queue, o.blueprint.as_deref(), &o.units, tick, s.world.blueprints.as_deref().map(|b| b.as_slice()), s.world.blueprint_skirts.as_deref().map(|b| b.as_slice()), s.world.entities());
+            s.pending_orders.add(o.kind, o.target, o.queue, o.blueprint.as_deref(), &o.units, o.sent, s.world.blueprints.as_deref().map(|b| b.as_slice()), s.world.blueprint_skirts.as_deref().map(|b| b.as_slice()), s.world.entities());
         }
         if let Some(vm) = &s.ui {
             for o in issued {

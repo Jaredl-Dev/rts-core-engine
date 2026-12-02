@@ -190,7 +190,10 @@ copy would show as a desync at the first checksum.
   by `ui/lobby.lua` as `__net_desync_poll`).
 - **Local input only through turns.** In a networked game the player's
   input is taken once per tick, by lockstep; input that arrives while the
-  tick waits for the peers goes in the next turn.
+  tick waits for the peers goes in the next turn. `Lockstep::tick` returns
+  the tick a turn was sent for, which the `InputLink` notes so snapshots
+  can tell the renderer when the player's orders have had their tick run
+  (its drawn-ahead orders: rendering.md, Command graph).
 - **Disconnect dialog and eject votes** (moho's behaviour, FAF's
   `/lua/ui/dialogs/disconnect.lua` unchanged). The interface calls
   `uimain.UpdateDisconnectDialog()` twice a second; FAF opens the

@@ -177,7 +177,7 @@ pub struct Options {
     /// `--second-head`: FAF's second head, whatever the profile says.
     pub second_head: Option<state::SecondHeadSpec>,
     /// Where player orders go (the sim's command stream).
-    pub orders: Option<std::sync::mpsc::Sender<crate::engine::sim::input::PlayerCommand>>,
+    pub orders: Option<crate::engine::sim::input::OrderSender>,
 }
 
 pub fn run(
