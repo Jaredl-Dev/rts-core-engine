@@ -235,11 +235,17 @@ pub fn read_header(text: &str) -> Result<Header, String> {
 /// (UTC; the map is its folder name, e.g. `scmp_009`, cut so the name fits
 /// [`MAX_NAME`]).
 pub fn default_path(dir: &Path, now: std::time::SystemTime, session: &SessionConfig) -> PathBuf {
+    dir.join(format!("{}.{EXTENSION}", stamped_name(now, &session_map(session), MAX_NAME)))
+}
+
+/// `YYYY-MM-DD_HH-MM-SS_<map>` for `now` (UTC), at most `max` characters:
+/// how default recordings and screenshots are named. The map's characters
+/// other than letters, digits, `_` and `-` become `_`.
+pub fn stamped_name(now: std::time::SystemTime, map: &str, max: usize) -> String {
     let secs = now.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let stamp = utc_stamp(secs);
-    let map = session_map(session);
-    let map: String = map.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).take(MAX_NAME - stamp.len() - 1).collect();
-    dir.join(format!("{stamp}_{map}.{EXTENSION}"))
+    let map: String = map.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).take(max.saturating_sub(stamp.len() + 1)).collect();
+    format!("{stamp}_{map}")
 }
 
 /// Removes the oldest default recordings in `dir` past the newest `keep`
@@ -281,7 +287,14 @@ fn session_map(session: &SessionConfig) -> String {
             _ => None,
         })
         .unwrap_or_else(|| session.scenario.clone());
-    let parts: Vec<&str> = scenario.split('/').filter(|p| !p.is_empty()).collect();
+    map_folder(&scenario)
+}
+
+/// The map folder a map file's path names, lowercased:
+/// `/maps/scmp_009/scmp_009_scenario.lua` or `.../scmp_009.scmap` is
+/// `scmp_009` (`game` for an empty path).
+pub fn map_folder(path: &str) -> String {
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
     parts.iter().rev().nth(1).or(parts.last()).map_or("game".to_string(), |s| s.to_lowercase())
 }
 
