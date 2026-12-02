@@ -488,6 +488,14 @@ fn novax() {
     scenario("novax", 1500);
 }
 
+/// A Novax fires on an ordered target (a cruiser too) about 8 s after the
+/// order when its army has the energy, and holds fire until its store reaches
+/// the shot's 72000 when it hasn't, as in the real game.
+#[test]
+fn novax_energy() {
+    scenario("novax_energy", 1000);
+}
+
 /// Every Fatboy weapon (artillery, riot guns, AA) engages dummy targets.
 #[test]
 fn fatboy() {
