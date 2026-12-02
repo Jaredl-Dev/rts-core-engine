@@ -1786,7 +1786,7 @@ pub fn second_frame(s: &mut RenderState) {
     let capture = match &h.capture {
         Some(path) if h.capture_requested && !h.capture_sent => {
             h.capture_sent = true;
-            Some(crate::render::present::Capture { path: path.clone(), exit: false })
+            Some(crate::render::present::Capture::Run { path: path.clone(), exit: false })
         }
         _ => None,
     };
@@ -2247,7 +2247,9 @@ pub fn render_frame(s: &mut RenderState) {
     if capture.is_some() {
         tracing::info!(effects = s.world.effect_count(), cpu_ms = s.cpu_frame_ms, "screenshot frame (main thread)");
     }
-    let capture = capture.map(|path| crate::render::present::Capture { path, exit: true });
+    use crate::render::present::Capture;
+    // Else `Dump_Frame` (Ctrl-F): this frame, written in the background.
+    let capture = capture.map(|path| Capture::Run { path, exit: true }).or_else(|| s.screenshot_request.take());
     // The second half: the interface's draw list, egui's output.
     let late = crate::render::present::Late {
         input: s.frame_input.clone(),

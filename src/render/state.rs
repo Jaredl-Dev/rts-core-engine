@@ -53,6 +53,8 @@ pub struct RenderState {
     /// `--screenshot <png> [--screenshot-tick <n>]`: save a frame once the
     /// sim reaches tick n, then exit (visual checks without screen access).
     pub screenshot: Option<(std::path::PathBuf, u64)>,
+    /// `Dump_Frame` (Ctrl-F): this frame is to be saved.
+    pub screenshot_request: Option<super::present::Capture>,
     /// See `Options::exit_when_sim_ends`.
     pub exit_when_sim_ends: bool,
     /// `--camera x,z,distance`: initial camera (applied once the map loads).
@@ -519,6 +521,7 @@ impl RenderState {
             tick_times: Percentiles::new(300),
             timed_tick: 0,
             screenshot: options.screenshot,
+            screenshot_request: None,
             exit_when_sim_ends: options.exit_when_sim_ends,
             camera_override: options.camera,
             request,

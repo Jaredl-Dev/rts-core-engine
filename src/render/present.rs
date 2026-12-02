@@ -7,6 +7,7 @@
 //! done. It hands back [`PresentOut`]: what the frame worked out (entities,
 //! icons' rectangles for picking) and its timings.
 
+use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -23,7 +24,7 @@ pub struct Early {
 
 /// The second half: the input with the interface's part (views, ghosts,
 /// its meshes), the interface's draw list, egui's output, and whether to
-/// save this frame (`--screenshot`).
+/// save this frame.
 pub struct Late {
     pub input: FrameInput,
     /// The interface's draw list (physical pixels) and its scale.
@@ -34,16 +35,28 @@ pub struct Late {
     pub egui: Vec<egui::ClippedPrimitive>,
     pub egui_textures: egui::TexturesDelta,
     pub pixels_per_point: f32,
-    /// Save this frame (`--screenshot`).
+    /// Save this frame (`--screenshot`, `Dump_Frame`).
     pub capture: Option<Capture>,
 }
 
-/// Where to save a frame, and whether the process exits once it's saved
-/// (the main head's, last; a second head's goes first and doesn't).
+/// A frame to save as a PNG.
 #[derive(Clone, Debug)]
-pub struct Capture {
-    pub path: std::path::PathBuf,
-    pub exit: bool,
+pub enum Capture {
+    /// `--screenshot`: the frame as shown (debug windows and all), written
+    /// to `path` before the next frame; then the process exits if `exit`
+    /// (the main head's, last; a second head's goes first and doesn't).
+    Run { path: PathBuf, exit: bool },
+    /// `Dump_Frame` (Ctrl-F): the game's picture (no debug windows or stats
+    /// bar), written in the background as `<dir>/<name>.png` (`<name>_2.png`
+    /// ... when taken).
+    Dump { dir: PathBuf, name: String },
+}
+
+impl Capture {
+    /// Taken after the debug windows are drawn.
+    fn with_debug_windows(&self) -> bool {
+        matches!(self, Self::Run { .. })
+    }
 }
 
 /// A frame copied out of its texture, being mapped for the CPU to read.
@@ -102,6 +115,35 @@ impl Readback {
     }
 }
 
+/// A `Dump_Frame` waiting for its readback; then written on a thread of its
+/// own (encoding a 4K PNG takes a few hundred milliseconds).
+struct PendingSave {
+    readback: Readback,
+    dir: PathBuf,
+    name: String,
+}
+
+impl PendingSave {
+    /// The file written: `<dir>/<name>.png`, or `<name>_2.png` ... when
+    /// taken (made with `create_new`, so it never replaces a file).
+    fn write(&self) -> Result<PathBuf, String> {
+        let rgba = self.readback.rgba()?;
+        std::fs::create_dir_all(&self.dir).map_err(|e| format!("couldn't make {}: {e}", self.dir.display()))?;
+        let (path, file) = (1u32..)
+            .map(|n| self.dir.join(if n == 1 { format!("{}.png", self.name) } else { format!("{}_{n}.png", self.name) }))
+            .find_map(|path| match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
+                file => Some(file.map(|f| (path.clone(), f)).map_err(|e| format!("couldn't write {}: {e}", path.display()))),
+            })
+            .expect("names never run out")?;
+        self.readback.write_png(file, &rgba).map_err(|e| {
+            let _ = std::fs::remove_file(&path);
+            format!("couldn't write {}: {e}", path.display())
+        })?;
+        Ok(path)
+    }
+}
+
 /// Changes outside the frame's flow.
 pub enum Command {
     /// The window's new size (physical pixels).
@@ -143,7 +185,7 @@ pub struct PresentOut {
     /// here (not waiting on the swapchain).
     pub gpu_ms: f32,
     pub cpu_ms: f32,
-    /// This frame was saved (`Late::capture`).
+    /// This frame was saved (`Capture::Run`).
     pub captured: bool,
 }
 
@@ -200,6 +242,8 @@ pub struct Presenter {
     /// A texture cache to share, applied at the next frame's start (the
     /// models are lent to the prepare between a frame's halves).
     share: Option<super::texture_load::Cache>,
+    /// `Dump_Frame`s whose readback hasn't finished.
+    saves: Vec<PendingSave>,
 }
 
 impl Presenter {
@@ -234,6 +278,7 @@ impl Presenter {
             hidden: None,
             screenshot_run,
             share: None,
+            saves: Vec::new(),
         }
     }
 
@@ -459,6 +504,8 @@ impl Presenter {
             let _s = rts_core_engine::prof_span!("encode interface");
             self.ui_renderer.draw(&mut encoder, frame_texture);
         }
+        // `Dump_Frame`: the game's picture, before the debug windows.
+        let mut readback = late.capture.as_ref().filter(|c| !c.with_debug_windows()).map(|_| self.copy_out(&mut encoder, frame_texture));
         let extra_cmd_bufs = self.egui_renderer.update_buffers(&self.device, &self.queue, &mut encoder, &late.egui, &screen_descriptor);
         {
             let mut pass = encoder
@@ -478,7 +525,9 @@ impl Presenter {
             self.egui_renderer.free_texture(id);
         }
         // `--screenshot`: the frame as shown.
-        let readback = late.capture.as_ref().map(|_| self.copy_out(&mut encoder, frame_texture));
+        if late.capture.as_ref().is_some_and(Capture::with_debug_windows) {
+            readback = Some(self.copy_out(&mut encoder, frame_texture));
+        }
         if let Some(g) = self.gpu_prof.as_mut() {
             g.end_bracket(&mut encoder);
             g.resolve(&mut encoder);
@@ -518,20 +567,26 @@ impl Presenter {
         let mut captured = false;
         if let (Some(capture), Some(readback)) = (late.capture, readback) {
             readback.map();
-            let r = results.clone().unwrap_or_default();
-            tracing::info!(draws_models = r.model_draws, draws_particles = r.particle_draws, draws_ui = self.ui_renderer.draw_count(), particles = r.particles, entities = r.entities.len(), gpu_ms = self.gpu_ms, "screenshot frame");
-            // A run waits for its file: the process may exit next.
-            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-            let saved = readback.rgba().and_then(|rgba| std::fs::File::create(&capture.path).map_err(|e| e.to_string()).and_then(|f| readback.write_png(f, &rgba)));
-            match &saved {
-                Ok(()) => tracing::info!(path = %capture.path.display(), "screenshot saved"),
-                Err(e) => tracing::error!(path = %capture.path.display(), "screenshot not saved: {e}"),
+            match capture {
+                // A run waits for its file: the process may exit next.
+                Capture::Run { path, exit } => {
+                    let r = results.clone().unwrap_or_default();
+                    tracing::info!(draws_models = r.model_draws, draws_particles = r.particle_draws, draws_ui = self.ui_renderer.draw_count(), particles = r.particles, entities = r.entities.len(), gpu_ms = self.gpu_ms, "screenshot frame");
+                    let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+                    let saved = readback.rgba().and_then(|rgba| std::fs::File::create(&path).map_err(|e| e.to_string()).and_then(|f| readback.write_png(f, &rgba)));
+                    match &saved {
+                        Ok(()) => tracing::info!(path = %path.display(), "screenshot saved"),
+                        Err(e) => tracing::error!(path = %path.display(), "screenshot not saved: {e}"),
+                    }
+                    if exit {
+                        std::process::exit(if saved.is_ok() { 0 } else { 1 });
+                    }
+                    captured = true;
+                }
+                Capture::Dump { dir, name } => self.saves.push(PendingSave { readback, dir, name }),
             }
-            if capture.exit {
-                std::process::exit(if saved.is_ok() { 0 } else { 1 });
-            }
-            captured = true;
         }
+        self.start_saves();
         let _ = submit_span;
         let presented = surface_texture.is_some();
         if let Some(t) = surface_texture {
@@ -617,6 +672,26 @@ impl Presenter {
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
         Readback { buffer, format: self.config.format, w, h, row, mapped: Arc::default() }
+    }
+
+    /// Hands each `Dump_Frame` whose readback finished to a thread that
+    /// writes it, never waiting on the GPU (a poll only runs what's done).
+    fn start_saves(&mut self) {
+        if self.saves.is_empty() {
+            return;
+        }
+        let _ = self.device.poll(wgpu::PollType::Poll);
+        let (ready, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.saves).into_iter().partition(|s| s.readback.mapped.get().is_some());
+        self.saves = waiting;
+        for save in ready {
+            let spawned = std::thread::Builder::new().name("screenshot".into()).spawn(move || match save.write() {
+                Ok(path) => tracing::info!(path = %path.display(), "screenshot saved"),
+                Err(e) => tracing::warn!("screenshot not saved: {e}"),
+            });
+            if let Err(e) = spawned {
+                tracing::warn!("screenshot not saved: no thread to write it: {e}");
+            }
+        }
     }
 }
 

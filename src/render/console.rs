@@ -28,6 +28,11 @@ pub fn run(s: &mut RenderState, line: &str) {
                 }
             }
         }
+        // Ctrl-F (FAF's `cap_frame`): moho's `dump_Frame [folder]`, "Dump a
+        // single video frame" (ForgedAlliance.exe's help text). Moho wrote a
+        // .bmp and asked for a folder when given none; ours writes a .png in
+        // the background, into `install::screenshots_dir` by default.
+        "dump_frame" => dump_frame(s, rest),
         // Follow the (first) selected unit until the camera is moved.
         "ui_trackunit" => {
             if let Some(&id) = s.player.selection.first() {
@@ -459,6 +464,24 @@ fn console_bool(v: &str) -> Option<bool> {
         "false" | "0" | "off" => Some(false),
         _ => None,
     }
+}
+
+/// The longest screenshot name (before `.png`): the map's part is cut to fit.
+const SCREENSHOT_NAME: usize = 64;
+
+/// `Dump_Frame [folder]`: this frame is saved into `folder` (else the
+/// screenshots folder), named now, as it's taken: `<UTC time>_<map>`.
+fn dump_frame(s: &mut RenderState, folder: &str) {
+    use rts_core_engine::engine::replay;
+    let folder = folder.trim_matches('"');
+    let dir = if folder.is_empty() { rts_core_engine::install::screenshots_dir() } else { Some(folder.into()) };
+    let Some(dir) = dir else {
+        tracing::warn!("Dump_Frame: no screenshots folder");
+        return;
+    };
+    let map = s.world.terrain_view.as_ref().and_then(|t| t.map.as_deref()).map_or_else(|| "menu".to_owned(), replay::map_folder);
+    let name = replay::stamped_name(std::time::SystemTime::now(), &map, SCREENSHOT_NAME);
+    s.screenshot_request = Some(crate::render::present::Capture::Dump { dir, name });
 }
 
 /// The player's units (any army's when observing), with their blueprints.

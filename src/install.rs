@@ -351,6 +351,11 @@ pub fn keyframes_dir() -> Option<PathBuf> {
     player_files("replays/.keyframes", "keyframes")
 }
 
+/// Where `Dump_Frame` (Ctrl-F) saves screenshots: `screenshots/`.
+pub fn screenshots_dir() -> Option<PathBuf> {
+    player_files("screenshots", "screenshots")
+}
+
 /// The engine's own `Game.prefs` (the interface's options and key
 /// bindings), in [`config_dir`].
 pub fn prefs_path() -> Option<PathBuf> {
