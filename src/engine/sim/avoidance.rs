@@ -153,34 +153,83 @@ pub struct Index {
 
 impl Index {
     fn build(&mut self, world: &EntityWorld, commands: &Commands, active: &[EntityId]) {
+        use rayon::prelude::*;
         self.cells.clear();
         self.bodies.clear();
         self.squads.clear();
         self.max_r = Fx::ZERO;
         let reach = max_radius() + max_radius() + Fx::ONE;
-        for &m in active {
+        // Big crowds gather in parallel: everything is sorted (or a max)
+        // afterwards, so the index is the same whatever order parts land in.
+        let parallel = active.len() >= PARALLEL_MIN;
+        let cells_near = |m: EntityId, out: &mut Vec<u32>| {
             if let Some(e) = world.get(m) {
                 let p = e.position();
-                world.unit_cells_in(p.x - reach, p.z - reach, p.x + reach, p.z + reach, &mut self.cells);
+                world.unit_cells_in(p.x - reach, p.z - reach, p.x + reach, p.z + reach, out);
             }
+        };
+        if parallel {
+            let parts: Vec<Vec<u32>> = active
+                .par_chunks(256)
+                .map(|chunk| {
+                    let mut v = Vec::new();
+                    for &m in chunk {
+                        cells_near(m, &mut v);
+                    }
+                    v.sort_unstable();
+                    v.dedup();
+                    v
+                })
+                .collect();
+            for v in parts {
+                self.cells.extend(v);
+            }
+            self.cells.par_sort_unstable();
+        } else {
+            for &m in active {
+                cells_near(m, &mut self.cells);
+            }
+            self.cells.sort_unstable();
         }
-        self.cells.sort_unstable();
         self.cells.dedup();
-        for &c in &self.cells {
+        // The bodies in a cell, and the travel orders among them.
+        let bodies_in = |c: u32, bodies: &mut Vec<Body>, squads: &mut Vec<CommandId>| {
             for &id in world.unit_cell(c) {
                 if let Some((p, r, fixed)) = body(world, id) {
-                    self.max_r = self.max_r.max(r);
                     let current = commands.current(id);
                     let cmd = current.map_or(NO_COMMAND, |c| c.id);
                     if current.is_some_and(|c| is_travel(c.kind)) {
-                        self.squads.push(cmd);
+                        squads.push(cmd);
                     }
                     let moving = world.get(id).and_then(|e| e.unit.as_deref()).is_some_and(|u| u.motion_state.speed != Fx::ZERO || u.motion_state.push != (Fx::ZERO, Fx::ZERO));
-                    self.bodies.push(Body { key: (fine(p.z) << 16) | fine(p.x), id, x: p.x, z: p.z, r, fixed, mass: mass_of(world, id), cmd, moving });
+                    bodies.push(Body { key: (fine(p.z) << 16) | fine(p.x), id, x: p.x, z: p.z, r, fixed, mass: mass_of(world, id), cmd, moving });
                 }
             }
+        };
+        if parallel {
+            let parts: Vec<(Vec<Body>, Vec<CommandId>)> = self
+                .cells
+                .par_chunks(64)
+                .map(|chunk| {
+                    let (mut b, mut q) = (Vec::new(), Vec::new());
+                    for &c in chunk {
+                        bodies_in(c, &mut b, &mut q);
+                    }
+                    (b, q)
+                })
+                .collect();
+            for (b, q) in parts {
+                self.bodies.extend(b);
+                self.squads.extend(q);
+            }
+            self.bodies.par_sort_unstable_by_key(|b| (b.key, b.id));
+        } else {
+            for &c in &self.cells {
+                bodies_in(c, &mut self.bodies, &mut self.squads);
+            }
+            self.bodies.sort_unstable_by_key(|b| (b.key, b.id));
         }
-        self.bodies.sort_unstable_by_key(|b| (b.key, b.id));
+        self.max_r = self.bodies.iter().fold(Fx::ZERO, |m, b| m.max(b.r));
         self.squads.sort_unstable();
         self.squads.dedup();
     }
@@ -513,7 +562,9 @@ pub fn step(world: &EntityWorld, commands: &Commands, movers: &[EntityId], arriv
     active.sort_unstable();
     active.dedup();
     let movers: &[EntityId] = active;
+    let _s = crate::prof_span!("avoidance index");
     index.build(world, commands, movers);
+    drop(_s);
     let index: &Index = index;
     per_mover.resize_with(movers.len(), Vec::new);
     if movers.len() >= parallel_min {
@@ -527,6 +578,7 @@ pub fn step(world: &EntityWorld, commands: &Commands, movers: &[EntityId], arriv
             resolve(world, index, m, m >= fresh_from || arrived.binary_search(&m).is_ok(), out);
         }
     }
+    let _s = crate::prof_span!("avoidance merge");
     pushes.clear();
     for v in &per_mover[..movers.len()] {
         pushes.extend_from_slice(v);
@@ -556,6 +608,7 @@ pub fn step(world: &EntityWorld, commands: &Commands, movers: &[EntityId], arriv
 /// kept at its height over its surface) and keeps it faded for the next
 /// tick ([`fade`]).
 pub fn apply(world: &mut EntityWorld, scratch: &mut Scratch, terrain: Option<&Terrain>, nav: Option<&NavGrid>) {
+    let _s = crate::prof_span!("avoidance apply");
     let Scratch { pushes, settling, active, .. } = scratch;
     // Last tick's sliders (sorted) and this tick's impulses (sorted by id),
     // merged in id order; `active` is free again after the step.
@@ -565,11 +618,12 @@ pub fn apply(world: &mut EntityWorld, scratch: &mut Scratch, terrain: Option<&Te
     active.extend(pushes.iter().map(|p| p.0));
     active.sort_unstable();
     active.dedup();
-    let mut next = Vec::with_capacity(active.len());
-    for &id in active.iter() {
+    // Each unit's slide reads only itself (and the grid and terrain): worked
+    // out in parallel, then written back in id order.
+    let slide = |id: EntityId| -> Option<(EntityId, (Fx, Fx), Option<FxVec3>)> {
         let impulse = pushes.binary_search_by_key(&id, |p| p.0).ok().map(|i| (pushes[i].1, pushes[i].2));
-        let Some(e) = world.get(id) else { continue };
-        let Some(u) = e.unit.as_deref() else { continue };
+        let e = world.get(id)?;
+        let u = e.unit.as_deref()?;
         let kind = u.motion_params.kind;
         let class = nav.and_then(|nav| crate::engine::sim::movement::nav_class(u, nav));
         let p = e.position();
@@ -602,14 +656,8 @@ pub fn apply(world: &mut EntityWorld, scratch: &mut Scratch, terrain: Option<&Te
         let len = sqrt(dx.saturating_mul(dx).saturating_add(dz.saturating_mul(dz)));
         let faded = fade(len);
         let push = if faded == Fx::ZERO || len == Fx::ZERO { (Fx::ZERO, Fx::ZERO) } else { (dx * faded / len, dz * faded / len) };
-        if let Some(u) = world.get_mut(id).and_then(|e| e.unit.as_deref_mut()) {
-            u.motion_state.push = push;
-        }
-        if push != (Fx::ZERO, Fx::ZERO) {
-            next.push(id);
-        }
         if x == p.x && z == p.z {
-            continue;
+            return Some((id, push, None));
         }
         // Keeps its height over what it rides on: a submerged sub stays
         // under, a hovercraft at its `Elevation` (snapping to the surface
@@ -624,7 +672,25 @@ pub fn apply(world: &mut EntityWorld, scratch: &mut Scratch, terrain: Option<&Te
             }
             None => p.y,
         };
-        world.set_position(id, FxVec3 { x, y, z });
+        Some((id, push, Some(FxVec3 { x, y, z })))
+    };
+    let slides: Vec<(EntityId, (Fx, Fx), Option<FxVec3>)> = if active.len() >= PARALLEL_MIN {
+        use rayon::prelude::*;
+        active.par_iter().with_min_len(64).filter_map(|&id| slide(id)).collect()
+    } else {
+        active.iter().filter_map(|&id| slide(id)).collect()
+    };
+    let mut next = Vec::with_capacity(slides.len());
+    for (id, push, at) in slides {
+        if let Some(u) = world.get_mut(id).and_then(|e| e.unit.as_deref_mut()) {
+            u.motion_state.push = push;
+        }
+        if push != (Fx::ZERO, Fx::ZERO) {
+            next.push(id);
+        }
+        if let Some(at) = at {
+            world.set_position(id, at);
+        }
     }
     *settling = next;
 }

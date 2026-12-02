@@ -338,7 +338,17 @@ fn dive_tick(world: &mut EntityWorld, candidates: &[u32], terrain: Option<&crate
     let Some(t) = terrain else { return };
     let (diving_state, surfacing_state) = dive_states();
     let mut moved = Vec::new();
-    for &id in candidates {
+    // The few units diving or levelling off, found read-only (in parallel
+    // on big games, in id order).
+    let w: &EntityWorld = world;
+    let diving = |id: &u32| w.get(*id).is_some_and(|e| !e.destroyed && e.attachment.is_none() && e.unit.as_deref().is_some_and(|u| u.dive.is_some() || movement::dive_tilting(u.dive_tilt)));
+    let divers: Vec<u32> = if candidates.len() >= movement::PARALLEL_MIN {
+        use rayon::prelude::*;
+        candidates.par_iter().with_min_len(1024).copied().filter(diving).collect()
+    } else {
+        candidates.iter().copied().filter(diving).collect()
+    };
+    for id in divers {
         let Some(e) = world.get_mut(id).filter(|e| !e.destroyed && e.attachment.is_none()) else { continue };
         if e.unit.as_deref().is_none_or(|u| u.dive.is_none() && !movement::dive_tilting(u.dive_tilt)) {
             continue;
@@ -512,10 +522,14 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
         }
         // Patrols and aggressive moves act on their weapons' targets a step
         // or two late (`movement::patrol_steps`).
+        drop(_section);
+        let _section = crate::prof_span!("movement patrols");
         let held = movement::patrol_steps(&world, &commands, &air_targets, crate::engine::api::sim_time::current_tick(lua), patrol_steps);
         // Patrols, aggressive moves and guards chase their weapons' targets
         // into range, leashed (`movement::chases`); a chase closes to the
         // weapon's range of the target.
+        drop(_section);
+        let _section = crate::prof_span!("movement chases");
         let (chases, broke_off) = movement::chases(&mut world, &commands, &held, leashed);
         if !chases.is_empty()
             && let Some(w) = lua.app_data_ref::<crate::engine::sim::weapon::Weapons>() {
@@ -527,6 +541,8 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
                 }
             }
         }
+        drop(_section);
+        let _section = crate::prof_span!("movement extra candidates");
         // (Facing units are movement candidates too.)
         if !face.is_empty() {
             candidates.extend(face.keys().copied());
@@ -549,19 +565,28 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
         // 0x1029b210).
         let terrain = lua.app_data_ref::<crate::engine::sim::terrain::Terrain>();
         let before = candidates.len();
-        candidates.extend(world.units().filter(|e| {
+        let (w, cmds, ter): (&EntityWorld, &Commands, Option<&crate::engine::sim::terrain::Terrain>) = (&world, &commands, terrain.as_deref());
+        let hovering_transport = |e: &&crate::engine::sim::entity::Entity| {
             !e.destroyed
                 && e.attachment.is_none()
                 && e.unit.as_deref().is_some_and(|u| {
                     u.layer == crate::engine::sim::layer::Layer::Air
                         && u.motion_params.air.transport_hover_height > Fx::ZERO
-                        && (commands.current(e.id).is_some_and(|c| c.kind.is_transport_load_unload())
-                            || terrain.as_deref().is_some_and(|t| {
+                        && (cmds.current(e.id).is_some_and(|c| c.kind.is_transport_load_unload())
+                            || ter.is_some_and(|t| {
                                 let p = e.position();
                                 (p.y - t.surface_at(p.x, p.z) - u.motion_params.elevation).abs() > Fx::from_num(0.05)
                             }))
                 })
-        }).map(|e| e.id));
+        };
+        // (One pass over every unit: in parallel on big games, in id order.)
+        if w.unit_count() >= movement::PARALLEL_MIN * 4 {
+            use rayon::prelude::*;
+            let ids: Vec<u32> = w.par_units().with_min_len(1024).filter(hovering_transport).map(|e| e.id).collect();
+            candidates.extend(ids);
+        } else {
+            candidates.extend(w.units().filter(hovering_transport).map(|e| e.id));
+        }
         if candidates.len() != before {
             candidates.sort_unstable();
             candidates.dedup();
@@ -595,17 +620,22 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
         let _section = crate::prof_span!("movement flows");
         // Flow fields for this tick's followers of big plain orders.
         if let Some(nav) = nav.as_deref() {
-            let wants: Vec<_> = candidates
-                .iter()
-                .filter_map(|&u| {
-                    // (The unit first: aircraft and the like have no class,
-                    // and that's cheaper to see than the order.)
-                    let e = world.get(u)?;
-                    let class = movement::nav_class(e.unit.as_deref()?, nav)?;
-                    let goal = movement::flow_goal(commands.current(u)?)?;
-                    Some((class, nav.cell_for(class, goal), nav.cell_for(class, e.position())))
-                })
-                .collect();
+            let (w, c): (&EntityWorld, &Commands) = (&world, &commands);
+            let want = |&u: &u32| {
+                // (The unit first: aircraft and the like have no class,
+                // and that's cheaper to see than the order.)
+                let e = w.get(u)?;
+                let class = movement::nav_class(e.unit.as_deref()?, nav)?;
+                let goal = movement::flow_goal(c.current(u)?)?;
+                Some((class, nav.cell_for(class, goal), nav.cell_for(class, e.position())))
+            };
+            // (In parallel on big games, gathered in id order.)
+            let wants: Vec<_> = if candidates.len() >= movement::PARALLEL_MIN {
+                use rayon::prelude::*;
+                candidates.par_iter().with_min_len(256).filter_map(want).collect()
+            } else {
+                candidates.iter().filter_map(want).collect()
+            };
             let (built, work) = flows.prepare(nav, &wants);
             if (built > 0 || work > 0)
                 && let Some(mut t) = lua.app_data_mut::<crate::engine::watchdog::StageTimes>() {
@@ -751,50 +781,89 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
         // Units that moved may have crossed a shore (hover, amphibious) or
         // onto another terrain type.
         if let Some(t) = terrain.as_deref() {
-            for m in moved.iter() {
-                let Some(e) = world.get_mut(m.unit) else { continue };
+            // (Each unit's terrain type and layer read only itself: worked out
+            // in parallel, set in `moved` order.)
+            let w: &EntityWorld = &world;
+            let look = |m: &movement::Moved| -> Option<(u32, u8, crate::engine::sim::layer::Layer)> {
+                let e = w.get(m.unit)?;
                 if e.attachment.is_some() {
-                    continue;
+                    return None;
                 }
                 let p = e.position();
                 let code = t.type_at(p.x, p.z);
-                let Some(u) = e.unit.as_deref_mut() else { continue };
+                let u = e.unit.as_deref()?;
                 let wet = t.water_surface.is_some_and(|w| crate::engine::sim::layer::wet(u.motion_params.kind, t.height_at(p.x, p.z), w, u.motion_params.layer_change_offset));
-                match u.terrain_type.replace(code) {
-                    Some(old) if old != code => terrain_events.push((m.unit, code, old)),
-                    _ => {}
-                }
                 // (A submerged submarine stays under: it changes layer
                 // diving and surfacing, `dive_tick`.)
                 let layer = match crate::engine::sim::layer::Layer::for_motion(u.motion_params.kind, wet) {
                     crate::engine::sim::layer::Layer::Water if u.layer == crate::engine::sim::layer::Layer::Sub => crate::engine::sim::layer::Layer::Sub,
                     l => l,
                 };
+                Some((m.unit, code, layer))
+            };
+            let looks: Vec<(u32, u8, crate::engine::sim::layer::Layer)> = if moved.len() >= movement::PARALLEL_MIN {
+                use rayon::prelude::*;
+                moved.par_iter().with_min_len(256).filter_map(look).collect()
+            } else {
+                moved.iter().filter_map(look).collect()
+            };
+            for (unit, code, layer) in looks {
+                let Some(u) = world.get_mut(unit).and_then(|e| e.unit.as_deref_mut()) else { continue };
+                match u.terrain_type.replace(code) {
+                    Some(old) if old != code => terrain_events.push((unit, code, old)),
+                    _ => {}
+                }
                 // (Aircraft change layer landing and taking off: `land`.)
                 if layer != u.layer && u.motion_params.kind != MotionKind::Air {
                     let old = std::mem::replace(&mut u.layer, layer);
-                    layer_events.push((m.unit, layer, old));
+                    layer_events.push((unit, layer, old));
                 }
             }
         }
         drop(_section);
         let _section = crate::prof_span!("movement trees");
         // Ground units moving into trees knock them over (each tree once).
-        let mut near = Vec::new();
-        for m in moved.iter() {
-            let Some(e) = world.get(m.unit).filter(|e| e.attachment.is_none()) else { continue };
-            let Some(u) = e.unit.as_deref() else { continue };
+        // (Every unit reads only the world as it stands, so the units' queries
+        // run in parallel and are gathered in `moved` order.)
+        let w: &EntityWorld = &world;
+        let hits_of = |m: &movement::Moved, near: &mut Vec<u32>, out: &mut Vec<(u32, u32, Tree, FxVec3, Fx)>| {
+            let world = w;
+            let Some(e) = world.get(m.unit).filter(|e| e.attachment.is_none()) else { return };
+            let Some(u) = e.unit.as_deref() else { return };
             if matches!(u.motion_params.kind, MotionKind::Air | MotionKind::None) {
-                continue;
+                return;
             }
             let (p, r) = (e.position(), u.radius);
-            world.props_in_circle_into(p.x, p.z, r, &mut near);
-            for &tree in &near {
+            world.props_in_circle_into(p.x, p.z, r, near);
+            for &tree in near.iter() {
                 let Some(t) = world.get(tree) else { continue };
                 let Some(kind) = t.cold.tree.filter(|k| *k != Tree::Hit) else { continue };
                 let d = FxVec3 { x: t.position().x - p.x, y: Fx::ZERO, z: t.position().z - p.z };
                 let dir = d.normalized().unwrap_or(FxVec3 { x: Fx::ONE, y: Fx::ZERO, z: Fx::ZERO });
-                tree_hits.push((tree, m.unit, kind, dir, (r - d.length()).max(Fx::ZERO)));
+                out.push((tree, m.unit, kind, dir, (r - d.length()).max(Fx::ZERO)));
+            }
+        };
+        if moved.len() >= movement::PARALLEL_MIN {
+            use rayon::prelude::*;
+            let per_unit: Vec<Vec<(u32, u32, Tree, FxVec3, Fx)>> = moved
+                .par_iter()
+                .with_min_len(256)
+                .map_init(
+                    || (crate::prof_span!("movement trees (worker)"), Vec::new()),
+                    |(_, near), m| {
+                        let mut out = Vec::new();
+                        hits_of(m, near, &mut out);
+                        out
+                    },
+                )
+                .collect();
+            for v in per_unit {
+                tree_hits.extend(v);
+            }
+        } else {
+            let mut near = Vec::new();
+            for m in moved.iter() {
+                hits_of(m, &mut near, &mut tree_hits);
             }
         }
         for &(tree, ..) in &tree_hits {

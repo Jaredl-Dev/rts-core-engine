@@ -1109,6 +1109,18 @@ impl EntityWorld {
         self.unit_slots.iter().map(|&i| &self.dense[i as usize])
     }
 
+    /// [`units`](Self::units) as a parallel iterator (collected, still in
+    /// id order).
+    pub fn par_units(&self) -> impl rayon::iter::IndexedParallelIterator<Item = &Entity> {
+        use rayon::prelude::*;
+        self.unit_slots.par_iter().map(|&i| &self.dense[i as usize])
+    }
+
+    /// How many units (destroyed ones too until compaction).
+    pub fn unit_count(&self) -> usize {
+        self.unit_slots.len()
+    }
+
     /// Army `army`'s units (destroyed ones too until compaction), in id
     /// order: what `units().filter(army == Some(army))` gives without
     /// reading other armies' units.
