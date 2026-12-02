@@ -684,6 +684,9 @@ fn run(mut p: Presenter, rx: Receiver<Message>, out: std::sync::Arc<std::sync::M
         if !pending.swap(true, std::sync::atomic::Ordering::AcqRel) {
             ready();
         }
+        // The capture a late second half asked for: taken with this frame,
+        // which draws that half again (it's asked for once).
+        let mut late_capture = None;
         let early = match early_next.take() {
             Some(e) => Some(e),
             None => match wait(&rx, &mut p) {
@@ -692,6 +695,7 @@ fn run(mut p: Presenter, rx: Receiver<Message>, out: std::sync::Arc<std::sync::M
                 Got::Late(l) => {
                     p.absorb(&l);
                     last.keep(&l);
+                    late_capture = l.capture;
                     None
                 }
                 Got::Timeout => None,
@@ -712,7 +716,7 @@ fn run(mut p: Presenter, rx: Receiver<Message>, out: std::sync::Arc<std::sync::M
                 Got::Closed => return,
             }
         } else {
-            last.again(p.scene.input().clone())
+            Late { capture: late_capture, ..last.again(p.scene.input().clone()) }
         };
         last.keep(&late);
         let (o, delay) = p.late(late);
