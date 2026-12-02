@@ -975,6 +975,8 @@ pub(crate) const LUA_OVERRIDES: &[(&str, &[u8])] = &[
     ("/lua/ui/game/pip.lua", include_bytes!("../lua_overrides/lua/ui/game/pip.lua")),
     // The replay timeline.
     ("/lua/ui/game/timeline.lua", include_bytes!("../lua_overrides/lua/ui/game/timeline.lua")),
+    // Ctrl-F's chat line once a screenshot is written.
+    ("/lua/ui/game/screenshot.lua", include_bytes!("../lua_overrides/lua/ui/game/screenshot.lua")),
     ("/engine_hook/lua/sim/Unit.lua", include_bytes!("../lua_overrides/engine_hook/lua/sim/Unit.lua")),
     ("/engine_hook/lua/sim/units/ACUUnit.lua", include_bytes!("../lua_overrides/engine_hook/lua/sim/units/ACUUnit.lua")),
     // The in-game tabs' exit names the platform it exits to.

@@ -197,4 +197,13 @@ callbacks! {
         #[lua(required)]
         ApplySelectionSet(name: &str);
     }
+
+    module(user, "/lua/ui/game/screenshot.lua") Screenshot {
+        /// A `Dump_Frame` (Ctrl-F) was written, as the file `name`.
+        #[lua(required)]
+        Saved(name: &str);
+        /// A `Dump_Frame` wasn't written, for `reason`.
+        #[lua(required)]
+        Failed(reason: &str);
+    }
 }

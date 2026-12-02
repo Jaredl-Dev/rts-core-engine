@@ -7,7 +7,9 @@
 //! done. It hands back [`PresentOut`]: what the frame worked out (entities,
 //! icons' rectangles for picking) and its timings.
 
-use std::sync::mpsc::Receiver;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::scene::{Scene, Stage};
@@ -22,7 +24,7 @@ pub struct Early {
 
 /// The second half: the input with the interface's part (views, ghosts,
 /// its meshes), the interface's draw list, egui's output, and whether to
-/// save this frame (`--screenshot`).
+/// save this frame.
 pub struct Late {
     pub input: FrameInput,
     /// The interface's draw list (physical pixels) and its scale.
@@ -33,16 +35,114 @@ pub struct Late {
     pub egui: Vec<egui::ClippedPrimitive>,
     pub egui_textures: egui::TexturesDelta,
     pub pixels_per_point: f32,
-    /// Save this frame (`--screenshot`).
+    /// Save this frame (`--screenshot`, `Dump_Frame`).
     pub capture: Option<Capture>,
 }
 
-/// Where to save a frame, and whether the process exits once it's saved
-/// (the main head's, last; a second head's goes first and doesn't).
+/// A frame to save as a PNG.
 #[derive(Clone, Debug)]
-pub struct Capture {
-    pub path: std::path::PathBuf,
-    pub exit: bool,
+pub enum Capture {
+    /// `--screenshot`: the frame as shown (debug windows and all), written
+    /// to `path` before the next frame; then the process exits if `exit`
+    /// (the main head's, last; a second head's goes first and doesn't).
+    Run { path: PathBuf, exit: bool },
+    /// `Dump_Frame` (Ctrl-F): the game's picture (no debug windows or stats
+    /// bar), written in the background as `<dir>/<name>.png` (`<name>_2.png`
+    /// ... when taken); its path, or why it failed, goes to `done`.
+    Dump { dir: PathBuf, name: String, done: Sender<Result<PathBuf, String>> },
+}
+
+impl Capture {
+    /// Taken after the debug windows are drawn.
+    fn with_debug_windows(&self) -> bool {
+        matches!(self, Self::Run { .. })
+    }
+}
+
+/// A frame copied out of its texture, being mapped for the CPU to read.
+struct Readback {
+    buffer: wgpu::Buffer,
+    format: wgpu::TextureFormat,
+    w: u32,
+    h: u32,
+    /// Bytes per row in `buffer` (padded to wgpu's 256).
+    row: u32,
+    /// Set by the map's callback.
+    mapped: Arc<OnceLock<Result<(), String>>>,
+}
+
+impl Readback {
+    /// Starts mapping the buffer (once the frame's commands are submitted).
+    fn map(&self) {
+        let mapped = self.mapped.clone();
+        self.buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = mapped.set(r.map_err(|e| e.to_string()));
+        });
+    }
+
+    /// The mapped frame's pixels, RGBA without row padding, or why the map
+    /// failed.
+    fn rgba(&self) -> Result<Vec<u8>, String> {
+        if let Some(Err(e)) = self.mapped.get() {
+            return Err(format!("couldn't read the frame back: {e}"));
+        }
+        let pixels = {
+            let data = self.buffer.get_mapped_range(..);
+            let bgra = matches!(self.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
+            let mut pixels = Vec::with_capacity((self.w * self.h * 4) as usize);
+            for y in 0..self.h {
+                let line = &data[(y * self.row) as usize..(y * self.row + self.w * 4) as usize];
+                for px in line.chunks_exact(4) {
+                    if bgra {
+                        pixels.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                    } else {
+                        pixels.extend_from_slice(&[px[0], px[1], px[2], 255]);
+                    }
+                }
+            }
+            pixels
+        };
+        self.buffer.unmap();
+        Ok(pixels)
+    }
+
+    /// Writes `rgba` (from [`Readback::rgba`]) to `file` as a PNG.
+    fn write_png(&self, file: std::fs::File, rgba: &[u8]) -> Result<(), String> {
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), self.w, self.h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().and_then(|mut wr| wr.write_image_data(rgba)).map_err(|e| e.to_string())
+    }
+}
+
+/// A `Dump_Frame` waiting for its readback; then written on a thread of its
+/// own (encoding a 4K PNG takes a few hundred milliseconds).
+struct PendingSave {
+    readback: Readback,
+    dir: PathBuf,
+    name: String,
+    done: Sender<Result<PathBuf, String>>,
+}
+
+impl PendingSave {
+    /// The file written: `<dir>/<name>.png`, or `<name>_2.png` ... when
+    /// taken (made with `create_new`, so it never replaces a file).
+    fn write(&self) -> Result<PathBuf, String> {
+        let rgba = self.readback.rgba()?;
+        std::fs::create_dir_all(&self.dir).map_err(|e| format!("couldn't make {}: {e}", self.dir.display()))?;
+        let (path, file) = (1u32..)
+            .map(|n| self.dir.join(if n == 1 { format!("{}.png", self.name) } else { format!("{}_{n}.png", self.name) }))
+            .find_map(|path| match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
+                file => Some(file.map(|f| (path.clone(), f)).map_err(|e| format!("couldn't write {}: {e}", path.display()))),
+            })
+            .expect("names never run out")?;
+        self.readback.write_png(file, &rgba).map_err(|e| {
+            let _ = std::fs::remove_file(&path);
+            format!("couldn't write {}: {e}", path.display())
+        })?;
+        Ok(path)
+    }
 }
 
 /// Changes outside the frame's flow.
@@ -86,7 +186,7 @@ pub struct PresentOut {
     /// here (not waiting on the swapchain).
     pub gpu_ms: f32,
     pub cpu_ms: f32,
-    /// This frame was saved (`Late::capture`).
+    /// This frame was saved (`Capture::Run`).
     pub captured: bool,
 }
 
@@ -143,6 +243,8 @@ pub struct Presenter {
     /// A texture cache to share, applied at the next frame's start (the
     /// models are lent to the prepare between a frame's halves).
     share: Option<super::texture_load::Cache>,
+    /// `Dump_Frame`s whose readback hasn't finished.
+    saves: Vec<PendingSave>,
 }
 
 impl Presenter {
@@ -177,6 +279,7 @@ impl Presenter {
             hidden: None,
             screenshot_run,
             share: None,
+            saves: Vec::new(),
         }
     }
 
@@ -304,8 +407,11 @@ impl Presenter {
         let world_primitives = self.world_ctx.tessellate(world_output.shapes, world_output.pixels_per_point);
 
         let acquire = Instant::now();
+        // A frame to save from a surface that can't be copied from (no
+        // COPY_SRC) is drawn offscreen; the window keeps the last one.
+        let unreadable = late.capture.is_some() && !self.config.usage.contains(wgpu::TextureUsages::COPY_SRC);
         let current = match &self.surface {
-            Some(s) if self.hidden.is_none() => {
+            Some(s) if self.hidden.is_none() && !unreadable => {
                 self.pace();
                 let current = s.get_current_texture();
                 self.last_acquired = Some(Instant::now());
@@ -399,6 +505,8 @@ impl Presenter {
             let _s = rts_core_engine::prof_span!("encode interface");
             self.ui_renderer.draw(&mut encoder, frame_texture);
         }
+        // `Dump_Frame`: the game's picture, before the debug windows.
+        let mut readback = late.capture.as_ref().filter(|c| !c.with_debug_windows()).map(|_| self.copy_out(&mut encoder, frame_texture));
         let extra_cmd_bufs = self.egui_renderer.update_buffers(&self.device, &self.queue, &mut encoder, &late.egui, &screen_descriptor);
         {
             let mut pass = encoder
@@ -417,18 +525,10 @@ impl Presenter {
         for id in &late.egui_textures.free {
             self.egui_renderer.free_texture(id);
         }
-        // `--screenshot`: copy this frame out.
-        let readback = late.capture.as_ref().map(|_| {
-            let (w, h) = (self.config.width, self.config.height);
-            let row = (w * 4).div_ceil(256) * 256;
-            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("frame: screenshot readback"), size: (row * h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
-            encoder.copy_texture_to_buffer(
-                frame_texture.as_image_copy(),
-                wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } },
-                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-            );
-            (buffer, w, h, row)
-        });
+        // `--screenshot`: the frame as shown.
+        if late.capture.as_ref().is_some_and(Capture::with_debug_windows) {
+            readback = Some(self.copy_out(&mut encoder, frame_texture));
+        }
         if let Some(g) = self.gpu_prof.as_mut() {
             g.end_bracket(&mut encoder);
             g.resolve(&mut encoder);
@@ -466,15 +566,28 @@ impl Presenter {
             g.after_submit();
         }
         let mut captured = false;
-        if let (Some(capture), Some((buffer, w, h, row))) = (late.capture, readback) {
-            let r = results.clone().unwrap_or_default();
-            tracing::info!(draws_models = r.model_draws, draws_particles = r.particle_draws, draws_ui = self.ui_renderer.draw_count(), particles = r.particles, entities = r.entities.len(), gpu_ms = self.gpu_ms, "screenshot frame");
-            save_png(&self.device, self.config.format, &buffer, w, h, row, &capture.path);
-            if capture.exit {
-                std::process::exit(0);
+        if let (Some(capture), Some(readback)) = (late.capture, readback) {
+            readback.map();
+            match capture {
+                // A run waits for its file: the process may exit next.
+                Capture::Run { path, exit } => {
+                    let r = results.clone().unwrap_or_default();
+                    tracing::info!(draws_models = r.model_draws, draws_particles = r.particle_draws, draws_ui = self.ui_renderer.draw_count(), particles = r.particles, entities = r.entities.len(), gpu_ms = self.gpu_ms, "screenshot frame");
+                    let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+                    let saved = readback.rgba().and_then(|rgba| std::fs::File::create(&path).map_err(|e| e.to_string()).and_then(|f| readback.write_png(f, &rgba)));
+                    match &saved {
+                        Ok(()) => tracing::info!(path = %path.display(), "screenshot saved"),
+                        Err(e) => tracing::error!(path = %path.display(), "screenshot not saved: {e}"),
+                    }
+                    if exit {
+                        std::process::exit(if saved.is_ok() { 0 } else { 1 });
+                    }
+                    captured = true;
+                }
+                Capture::Dump { dir, name, done } => self.saves.push(PendingSave { readback, dir, name, done }),
             }
-            captured = true;
         }
+        self.start_saves();
         let _ = submit_span;
         let presented = surface_texture.is_some();
         if let Some(t) = surface_texture {
@@ -488,8 +601,9 @@ impl Presenter {
         // paces it and FAF's Frametime cap is ignored (it only ever made
         // frames later than the refresh); off, the cap's shortest frame
         // first. Offscreen frames have no vsync: paced, rather than
-        // spinning and taking CPU from the sim.
-        let delay = if presented && self.vsync {
+        // spinning and taking CPU from the sim; but one drawn offscreen only
+        // to be saved (`unreadable`) is followed by the window's at once.
+        let delay = if unreadable || (presented && self.vsync) {
             Duration::ZERO
         } else if presented {
             let now = Instant::now();
@@ -546,32 +660,46 @@ impl Presenter {
     fn out(&self, results: Option<FrameResults>, icon_rects: Vec<(u32, [f32; 4])>, cpu_ms: f32) -> PresentOut {
         PresentOut { results, icon_rects, mesh_bounds: Vec::new(), ui_draws: self.ui_renderer.draw_count(), gpu_ms: self.gpu_ms, cpu_ms, captured: false }
     }
-}
 
-/// Maps the readback buffer and writes it as an RGBA PNG.
-fn save_png(device: &wgpu::Device, format: wgpu::TextureFormat, buffer: &wgpu::Buffer, w: u32, h: u32, row: u32, path: &std::path::Path) {
-    let slice = buffer.slice(..);
-    slice.map_async(wgpu::MapMode::Read, |_| {});
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    let data = slice.get_mapped_range();
-    let bgra = matches!(format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
-    let mut pixels = Vec::with_capacity((w * h * 4) as usize);
-    for y in 0..h {
-        let line = &data[(y * row) as usize..(y * row + w * 4) as usize];
-        for px in line.chunks_exact(4) {
-            if bgra {
-                pixels.extend_from_slice(&[px[2], px[1], px[0], 255]);
-            } else {
-                pixels.extend_from_slice(&[px[0], px[1], px[2], 255]);
+    /// Records a copy of `texture` (the frame as drawn so far) into a buffer
+    /// the CPU can read once it's mapped.
+    fn copy_out(&self, encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture) -> Readback {
+        let (w, h) = (self.config.width, self.config.height);
+        let row = (w * 4).div_ceil(256) * 256;
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("frame: screenshot readback"), size: (row * h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        Readback { buffer, format: self.config.format, w, h, row, mapped: Arc::default() }
+    }
+
+    /// Hands each `Dump_Frame` whose readback finished to a thread that
+    /// writes it, never waiting on the GPU (a poll only runs what's done).
+    fn start_saves(&mut self) {
+        if self.saves.is_empty() {
+            return;
+        }
+        let _ = self.device.poll(wgpu::PollType::Poll);
+        let (ready, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.saves).into_iter().partition(|s| s.readback.mapped.get().is_some());
+        self.saves = waiting;
+        for save in ready {
+            let done = save.done.clone();
+            let spawned = std::thread::Builder::new().name("screenshot".into()).spawn(move || {
+                let written = save.write();
+                match &written {
+                    Ok(path) => tracing::info!(path = %path.display(), "screenshot saved"),
+                    Err(e) => tracing::warn!("screenshot not saved: {e}"),
+                }
+                let _ = save.done.send(written);
+            });
+            if let Err(e) = spawned {
+                tracing::warn!("screenshot not saved: no thread to write it: {e}");
+                let _ = done.send(Err(e.to_string()));
             }
         }
     }
-    let file = std::fs::File::create(path).expect("screenshot file");
-    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
-    enc.set_color(png::ColorType::Rgba);
-    enc.set_depth(png::BitDepth::Eight);
-    enc.write_header().and_then(|mut wr| wr.write_image_data(&pixels)).expect("write png");
-    tracing::info!(path = %path.display(), "screenshot saved");
 }
 
 /// What the main thread sends the present thread, in order.
@@ -684,6 +812,9 @@ fn run(mut p: Presenter, rx: Receiver<Message>, out: std::sync::Arc<std::sync::M
         if !pending.swap(true, std::sync::atomic::Ordering::AcqRel) {
             ready();
         }
+        // The capture a late second half asked for: taken with this frame,
+        // which draws that half again (it's asked for once).
+        let mut late_capture = None;
         let early = match early_next.take() {
             Some(e) => Some(e),
             None => match wait(&rx, &mut p) {
@@ -692,6 +823,7 @@ fn run(mut p: Presenter, rx: Receiver<Message>, out: std::sync::Arc<std::sync::M
                 Got::Late(l) => {
                     p.absorb(&l);
                     last.keep(&l);
+                    late_capture = l.capture;
                     None
                 }
                 Got::Timeout => None,
@@ -712,7 +844,7 @@ fn run(mut p: Presenter, rx: Receiver<Message>, out: std::sync::Arc<std::sync::M
                 Got::Closed => return,
             }
         } else {
-            last.again(p.scene.input().clone())
+            Late { capture: late_capture, ..last.again(p.scene.input().clone()) }
         };
         last.keep(&late);
         let (o, delay) = p.late(late);

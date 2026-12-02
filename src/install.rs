@@ -330,22 +330,30 @@ pub fn cache_dir() -> Option<PathBuf> {
     }
 }
 
-/// Where games are recorded by default: `replays/` in a source checkout's
-/// working directory (beside `game.log`), else in [`config_dir`].
-pub fn replays_dir() -> Option<PathBuf> {
+/// A folder of files the engine makes for the player: `dev` in a source
+/// checkout's working directory (beside `game.log`), else `installed` in
+/// [`config_dir`].
+fn player_files(dev: &str, installed: &str) -> Option<PathBuf> {
     if is_dev_checkout() {
-        return Some(PathBuf::from("replays"));
+        return Some(PathBuf::from(dev));
     }
-    config_dir().map(|d| d.join("replays"))
+    config_dir().map(|d| d.join(installed))
+}
+
+/// Where games are recorded by default: `replays/`.
+pub fn replays_dir() -> Option<PathBuf> {
+    player_files("replays", "replays")
 }
 
 /// Where replays' keyframes are kept (a folder per replay; see
 /// `engine::keyframe::recorder`).
 pub fn keyframes_dir() -> Option<PathBuf> {
-    if is_dev_checkout() {
-        return Some(PathBuf::from("replays/.keyframes"));
-    }
-    config_dir().map(|d| d.join("keyframes"))
+    player_files("replays/.keyframes", "keyframes")
+}
+
+/// Where `Dump_Frame` (Ctrl-F) saves screenshots: `screenshots/`.
+pub fn screenshots_dir() -> Option<PathBuf> {
+    player_files("screenshots", "screenshots")
 }
 
 /// The engine's own `Game.prefs` (the interface's options and key
