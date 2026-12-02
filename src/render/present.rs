@@ -8,6 +8,7 @@
 //! icons' rectangles for picking) and its timings.
 
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::scene::{Scene, Stage};
@@ -43,6 +44,62 @@ pub struct Late {
 pub struct Capture {
     pub path: std::path::PathBuf,
     pub exit: bool,
+}
+
+/// A frame copied out of its texture, being mapped for the CPU to read.
+struct Readback {
+    buffer: wgpu::Buffer,
+    format: wgpu::TextureFormat,
+    w: u32,
+    h: u32,
+    /// Bytes per row in `buffer` (padded to wgpu's 256).
+    row: u32,
+    /// Set by the map's callback.
+    mapped: Arc<OnceLock<Result<(), String>>>,
+}
+
+impl Readback {
+    /// Starts mapping the buffer (once the frame's commands are submitted).
+    fn map(&self) {
+        let mapped = self.mapped.clone();
+        self.buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = mapped.set(r.map_err(|e| e.to_string()));
+        });
+    }
+
+    /// The mapped frame's pixels, RGBA without row padding, or why the map
+    /// failed.
+    fn rgba(&self) -> Result<Vec<u8>, String> {
+        if let Some(Err(e)) = self.mapped.get() {
+            return Err(format!("couldn't read the frame back: {e}"));
+        }
+        let pixels = {
+            let data = self.buffer.get_mapped_range(..);
+            let bgra = matches!(self.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
+            let mut pixels = Vec::with_capacity((self.w * self.h * 4) as usize);
+            for y in 0..self.h {
+                let line = &data[(y * self.row) as usize..(y * self.row + self.w * 4) as usize];
+                for px in line.chunks_exact(4) {
+                    if bgra {
+                        pixels.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                    } else {
+                        pixels.extend_from_slice(&[px[0], px[1], px[2], 255]);
+                    }
+                }
+            }
+            pixels
+        };
+        self.buffer.unmap();
+        Ok(pixels)
+    }
+
+    /// Writes `rgba` (from [`Readback::rgba`]) to `file` as a PNG.
+    fn write_png(&self, file: std::fs::File, rgba: &[u8]) -> Result<(), String> {
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), self.w, self.h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().and_then(|mut wr| wr.write_image_data(rgba)).map_err(|e| e.to_string())
+    }
 }
 
 /// Changes outside the frame's flow.
@@ -417,18 +474,8 @@ impl Presenter {
         for id in &late.egui_textures.free {
             self.egui_renderer.free_texture(id);
         }
-        // `--screenshot`: copy this frame out.
-        let readback = late.capture.as_ref().map(|_| {
-            let (w, h) = (self.config.width, self.config.height);
-            let row = (w * 4).div_ceil(256) * 256;
-            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("frame: screenshot readback"), size: (row * h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
-            encoder.copy_texture_to_buffer(
-                frame_texture.as_image_copy(),
-                wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } },
-                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-            );
-            (buffer, w, h, row)
-        });
+        // `--screenshot`: the frame as shown.
+        let readback = late.capture.as_ref().map(|_| self.copy_out(&mut encoder, frame_texture));
         if let Some(g) = self.gpu_prof.as_mut() {
             g.end_bracket(&mut encoder);
             g.resolve(&mut encoder);
@@ -466,12 +513,19 @@ impl Presenter {
             g.after_submit();
         }
         let mut captured = false;
-        if let (Some(capture), Some((buffer, w, h, row))) = (late.capture, readback) {
+        if let (Some(capture), Some(readback)) = (late.capture, readback) {
+            readback.map();
             let r = results.clone().unwrap_or_default();
             tracing::info!(draws_models = r.model_draws, draws_particles = r.particle_draws, draws_ui = self.ui_renderer.draw_count(), particles = r.particles, entities = r.entities.len(), gpu_ms = self.gpu_ms, "screenshot frame");
-            save_png(&self.device, self.config.format, &buffer, w, h, row, &capture.path);
+            // A run waits for its file: the process may exit next.
+            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+            let saved = readback.rgba().and_then(|rgba| std::fs::File::create(&capture.path).map_err(|e| e.to_string()).and_then(|f| readback.write_png(f, &rgba)));
+            match &saved {
+                Ok(()) => tracing::info!(path = %capture.path.display(), "screenshot saved"),
+                Err(e) => tracing::error!(path = %capture.path.display(), "screenshot not saved: {e}"),
+            }
             if capture.exit {
-                std::process::exit(0);
+                std::process::exit(if saved.is_ok() { 0 } else { 1 });
             }
             captured = true;
         }
@@ -546,32 +600,20 @@ impl Presenter {
     fn out(&self, results: Option<FrameResults>, icon_rects: Vec<(u32, [f32; 4])>, cpu_ms: f32) -> PresentOut {
         PresentOut { results, icon_rects, mesh_bounds: Vec::new(), ui_draws: self.ui_renderer.draw_count(), gpu_ms: self.gpu_ms, cpu_ms, captured: false }
     }
-}
 
-/// Maps the readback buffer and writes it as an RGBA PNG.
-fn save_png(device: &wgpu::Device, format: wgpu::TextureFormat, buffer: &wgpu::Buffer, w: u32, h: u32, row: u32, path: &std::path::Path) {
-    let slice = buffer.slice(..);
-    slice.map_async(wgpu::MapMode::Read, |_| {});
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    let data = slice.get_mapped_range();
-    let bgra = matches!(format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
-    let mut pixels = Vec::with_capacity((w * h * 4) as usize);
-    for y in 0..h {
-        let line = &data[(y * row) as usize..(y * row + w * 4) as usize];
-        for px in line.chunks_exact(4) {
-            if bgra {
-                pixels.extend_from_slice(&[px[2], px[1], px[0], 255]);
-            } else {
-                pixels.extend_from_slice(&[px[0], px[1], px[2], 255]);
-            }
-        }
+    /// Records a copy of `texture` (the frame as drawn so far) into a buffer
+    /// the CPU can read once it's mapped.
+    fn copy_out(&self, encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture) -> Readback {
+        let (w, h) = (self.config.width, self.config.height);
+        let row = (w * 4).div_ceil(256) * 256;
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("frame: screenshot readback"), size: (row * h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        Readback { buffer, format: self.config.format, w, h, row, mapped: Arc::default() }
     }
-    let file = std::fs::File::create(path).expect("screenshot file");
-    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
-    enc.set_color(png::ColorType::Rgba);
-    enc.set_depth(png::BitDepth::Eight);
-    enc.write_header().and_then(|mut wr| wr.write_image_data(&pixels)).expect("write png");
-    tracing::info!(path = %path.display(), "screenshot saved");
 }
 
 /// What the main thread sends the present thread, in order.
