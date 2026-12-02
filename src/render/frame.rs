@@ -2067,6 +2067,14 @@ pub fn render_frame(s: &mut RenderState) {
         for line in console {
             crate::render::console::run(s, &line);
         }
+        // Screenshots written since the last frame: a line each in the chat
+        // feed (the main menu has none; the log has them all).
+        for written in s.screenshot_rx.try_iter() {
+            if let Some(vm) = s.ui.as_ref().filter(|_| !s.front_end)
+                && let Err(e) = vm.screenshot_done(&written) {
+                tracing::warn!("screenshot message: {e}");
+            }
+        }
         // The interface hears every order given (moho's OnCommandIssued);
         // FAF ends command mode there unless the order was shift-queued.
         let issued = std::mem::take(&mut s.player.issued);

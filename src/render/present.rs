@@ -8,7 +8,7 @@
 //! icons' rectangles for picking) and its timings.
 
 use std::path::PathBuf;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -48,8 +48,8 @@ pub enum Capture {
     Run { path: PathBuf, exit: bool },
     /// `Dump_Frame` (Ctrl-F): the game's picture (no debug windows or stats
     /// bar), written in the background as `<dir>/<name>.png` (`<name>_2.png`
-    /// ... when taken).
-    Dump { dir: PathBuf, name: String },
+    /// ... when taken); its path, or why it failed, goes to `done`.
+    Dump { dir: PathBuf, name: String, done: Sender<Result<PathBuf, String>> },
 }
 
 impl Capture {
@@ -121,6 +121,7 @@ struct PendingSave {
     readback: Readback,
     dir: PathBuf,
     name: String,
+    done: Sender<Result<PathBuf, String>>,
 }
 
 impl PendingSave {
@@ -583,7 +584,7 @@ impl Presenter {
                     }
                     captured = true;
                 }
-                Capture::Dump { dir, name } => self.saves.push(PendingSave { readback, dir, name }),
+                Capture::Dump { dir, name, done } => self.saves.push(PendingSave { readback, dir, name, done }),
             }
         }
         self.start_saves();
@@ -684,12 +685,18 @@ impl Presenter {
         let (ready, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.saves).into_iter().partition(|s| s.readback.mapped.get().is_some());
         self.saves = waiting;
         for save in ready {
-            let spawned = std::thread::Builder::new().name("screenshot".into()).spawn(move || match save.write() {
-                Ok(path) => tracing::info!(path = %path.display(), "screenshot saved"),
-                Err(e) => tracing::warn!("screenshot not saved: {e}"),
+            let done = save.done.clone();
+            let spawned = std::thread::Builder::new().name("screenshot".into()).spawn(move || {
+                let written = save.write();
+                match &written {
+                    Ok(path) => tracing::info!(path = %path.display(), "screenshot saved"),
+                    Err(e) => tracing::warn!("screenshot not saved: {e}"),
+                }
+                let _ = save.done.send(written);
             });
             if let Err(e) = spawned {
                 tracing::warn!("screenshot not saved: no thread to write it: {e}");
+                let _ = done.send(Err(e.to_string()));
             }
         }
     }

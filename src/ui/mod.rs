@@ -2101,6 +2101,17 @@ impl UserVm {
         console(&self.lua, line)
     }
 
+    /// A `Dump_Frame` (Ctrl-F) finished (`Ok`: the file written): a local
+    /// line in the chat feed (`/lua/ui/game/screenshot.lua`).
+    pub fn screenshot_done(&self, written: &Result<std::path::PathBuf, String>) -> LuaResult<()> {
+        let import: LuaFunction = self.lua.globals().get("import")?;
+        let module: LuaTable = import.call(callbacks::Screenshot::PATH)?;
+        match written {
+            Ok(path) => callbacks::Screenshot::saved(&module, &path.file_name().unwrap_or_default().to_string_lossy()),
+            Err(reason) => callbacks::Screenshot::failed(&module, reason),
+        }
+    }
+
     /// Console commands for the engine (renderer) since the last call.
     pub fn take_console(&self) -> LuaResult<Vec<String>> {
         let g = self.lua.globals();

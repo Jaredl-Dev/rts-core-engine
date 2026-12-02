@@ -185,7 +185,9 @@ the game's picture as a PNG: the world and the interface, without the debug wind
 bar. It goes into `screenshots/` (in a source checkout; otherwise `screenshots` in the engine's
 settings folder, beside `replays`), or `folder` when given, named `<UTC time>_<map>.png` (`_2`,
 `_3`... when two land in the same second). The file is written on a thread of its own, so the game
-doesn't stall. Moho saved a `.bmp` and asked for a folder instead.
+doesn't stall; once it's there a local `System: Screenshot saved: <name>` line shows in the chat
+feed (red if it failed), as TheSuperHackers' Generals does. Moho saved a `.bmp` and asked for a
+folder instead ([verifying-against-the-binary.md](../research/verifying-against-the-binary.md)).
 
 **From the command line:**
 The renderer saves its own frame, so no screen-recording permission is needed. It opens the window,

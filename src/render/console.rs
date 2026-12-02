@@ -481,7 +481,7 @@ fn dump_frame(s: &mut RenderState, folder: &str) {
     };
     let map = s.world.terrain_view.as_ref().and_then(|t| t.map.as_deref()).map_or_else(|| "menu".to_owned(), replay::map_folder);
     let name = replay::stamped_name(std::time::SystemTime::now(), &map, SCREENSHOT_NAME);
-    s.screenshot_request = Some(crate::render::present::Capture::Dump { dir, name });
+    s.screenshot_request = Some(crate::render::present::Capture::Dump { dir, name, done: s.screenshot_tx.clone() });
 }
 
 /// The player's units (any army's when observing), with their blueprints.

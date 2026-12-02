@@ -55,6 +55,10 @@ pub struct RenderState {
     pub screenshot: Option<(std::path::PathBuf, u64)>,
     /// `Dump_Frame` (Ctrl-F): this frame is to be saved.
     pub screenshot_request: Option<super::present::Capture>,
+    /// Screenshots written in the background (`present::Capture::Dump`):
+    /// their files, or why not, for the chat feed.
+    pub screenshot_tx: std::sync::mpsc::Sender<Result<std::path::PathBuf, String>>,
+    pub screenshot_rx: std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>,
     /// See `Options::exit_when_sim_ends`.
     pub exit_when_sim_ends: bool,
     /// `--camera x,z,distance`: initial camera (applied once the map loads).
@@ -494,6 +498,7 @@ impl RenderState {
         let presenter = super::present::PresentThread::spawn(presenter, "present", move || {
             let _ = ready.send_event(super::app::UserEvent::PresentReady(0));
         });
+        let (screenshot_tx, screenshot_rx) = std::sync::mpsc::channel();
         Self {
             window,
             device,
@@ -522,6 +527,8 @@ impl RenderState {
             timed_tick: 0,
             screenshot: options.screenshot,
             screenshot_request: None,
+            screenshot_tx,
+            screenshot_rx,
             exit_when_sim_ends: options.exit_when_sim_ends,
             camera_override: options.camera,
             request,
