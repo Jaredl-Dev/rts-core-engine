@@ -1,6 +1,6 @@
 //! `.dds` textures from the VFS onto the GPU, on a loader thread.
 //!
-//! A texture the GPU samples as stored (block-compressed, or 32-bit BGRA:
+//! A texture the GPU samples as stored (block-compressed, BC7 included, or 32-bit BGRA:
 //! FAF's uncompressed unit textures, sampled as `Bgra8Unorm`) is streamed
 //! from its file, decompressed from the archive as it's read, straight into
 //! a mapped staging buffer (through a small cache-resident buffer: mapped
@@ -263,10 +263,13 @@ const ROW_ALIGN: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 /// Streams a `.dds` the GPU samples as stored ([`dds::layout`]; BC only
 /// if `bc`) from `r` into a new texture; `None` when it isn't one (the
 /// caller decodes it instead).
-fn stream(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, r: &mut dyn Read, srgb: bool, bc: bool, label: &str) -> std::io::Result<Option<wgpu::TextureView>> {
-    let mut header = [0u8; 128];
-    r.read_exact(&mut header)?;
-    let Some(layout) = dds::layout(&header)? else { return Ok(None) };
+pub(super) fn stream(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, r: &mut dyn Read, srgb: bool, bc: bool, label: &str) -> std::io::Result<Option<wgpu::TextureView>> {
+    // 128 bytes, or 148 with the DX10 extended header (BC7).
+    let mut header = [0u8; 148];
+    r.read_exact(&mut header[..128])?;
+    let len = dds::header_len(&header[..128])?;
+    r.read_exact(&mut header[128..len])?;
+    let Some(layout) = dds::layout(&header[..len])? else { return Ok(None) };
     // Missing levels are generated on the decoding path.
     if fill_mips_enabled() && layout.levels.len() < mips::full_chain(layout.format, layout.width, layout.height) {
         return Ok(None);

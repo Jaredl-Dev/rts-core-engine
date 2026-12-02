@@ -340,6 +340,8 @@ pub(super) fn texture_format(format: Format, srgb: bool) -> wgpu::TextureFormat 
         (Format::Bc2, false) => F::Bc2RgbaUnorm,
         (Format::Bc3, true) => F::Bc3RgbaUnormSrgb,
         (Format::Bc3, false) => F::Bc3RgbaUnorm,
+        (Format::Bc7, true) => F::Bc7RgbaUnormSrgb,
+        (Format::Bc7, false) => F::Bc7RgbaUnorm,
         (Format::Rgba8, true) => F::Rgba8UnormSrgb,
         (Format::Rgba8, false) => F::Rgba8Unorm,
         (Format::Bgra8, true) => F::Bgra8UnormSrgb,

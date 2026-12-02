@@ -1,12 +1,15 @@
 //! `.dds` texture decoder for the renderer (unit albedo / specteam maps).
 //!
 //! FA's textures are DXT1 / DXT3 / DXT5 with mip chains, plus some 32- and
-//! 24-bit uncompressed ones (some stratum normal maps). [`read`] returns the mip levels either still
+//! 24-bit uncompressed ones (some stratum normal maps); mods add BC7 (the
+//! DX10 header). [`read`] returns the mip levels either still
 //! block-compressed (for GPUs that sample BC directly) or decoded to RGBA8.
 //!
 //! Layout: `"DDS "`, 124-byte header (height @12, width @16, mip count @28,
 //! pixel format @76: flags @80, fourCC @84, bit count @88, masks @92..108),
-//! then the levels largest first, BC levels in 4x4 blocks.
+//! with fourCC `"DX10"` a 20-byte `DDS_HEADER_DXT10` after it (DXGI format
+//! @128, so the data starts at 148: [`header_len`]), then the levels largest
+//! first, BC levels in 4x4 blocks.
 
 use std::io;
 
@@ -18,6 +21,9 @@ pub enum Format {
     Bc2,
     /// DXT5, 16 bytes per block.
     Bc3,
+    /// BC7 (DX10 header, DXGI `BC7_UNORM` or `BC7_UNORM_SRGB`: sRGB is the
+    /// caller's choice, as for the others), 16 bytes per block.
+    Bc7,
     /// 4 bytes per pixel, RGBA order.
     Rgba8,
     /// 4 bytes per pixel, BGRA order: 32-bit `.dds` as stored, which
@@ -27,7 +33,7 @@ pub enum Format {
 
 impl Format {
     pub fn is_compressed(self) -> bool {
-        matches!(self, Format::Bc1 | Format::Bc2 | Format::Bc3)
+        matches!(self, Format::Bc1 | Format::Bc2 | Format::Bc3 | Format::Bc7)
     }
 
     /// Bytes for one level of `w` x `h` pixels.
@@ -35,7 +41,7 @@ impl Format {
         let blocks = (w.div_ceil(4) * h.div_ceil(4)) as usize;
         match self {
             Format::Bc1 => blocks * 8,
-            Format::Bc2 | Format::Bc3 => blocks * 16,
+            Format::Bc2 | Format::Bc3 | Format::Bc7 => blocks * 16,
             Format::Rgba8 | Format::Bgra8 => (w * h * 4) as usize,
         }
     }
@@ -59,6 +65,65 @@ fn u32_at(b: &[u8], at: usize) -> io::Result<u32> {
     b.get(at..at + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap())).ok_or_else(|| invalid("truncated dds header"))
 }
 
+const FOURCC: u32 = 0x4;
+
+/// Bytes before a `.dds`'s first level, from its first 128: 148 with the
+/// DX10 extended header, else 128.
+pub fn header_len(header: &[u8]) -> io::Result<usize> {
+    let dx10 = u32_at(header, 80)? & FOURCC != 0 && header.get(84..88) == Some(b"DX10");
+    Ok(if dx10 { 148 } else { 128 })
+}
+
+/// The block format of a DX10-header `.dds` (`b` at least 148 bytes), by its
+/// DXGI format; `None` for any other (or not a plain 2D texture).
+fn dx10_format(b: &[u8]) -> io::Result<Option<Format>> {
+    let (dxgi, dimension, array) = (u32_at(b, 128)?, u32_at(b, 132)?, u32_at(b, 140)?);
+    // TEXTURE2D (3), one image (a cube map is one: its faces aren't counted).
+    if dimension != 3 || array > 1 {
+        return Ok(None);
+    }
+    Ok(match dxgi {
+        // BC1/2/3/7: TYPELESS, UNORM, UNORM_SRGB.
+        70..=72 => Some(Format::Bc1),
+        73..=75 => Some(Format::Bc2),
+        76..=78 => Some(Format::Bc3),
+        97..=99 => Some(Format::Bc7),
+        _ => None,
+    })
+}
+
+/// One block-compressed level of `w` x `h` decoded to RGBA8.
+pub fn decode_level(format: Format, src: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let tf = match format {
+        Format::Bc1 => texpresso::Format::Bc1,
+        Format::Bc2 => texpresso::Format::Bc2,
+        Format::Bc3 => texpresso::Format::Bc3,
+        Format::Bc7 => return decode_bc7(src, w, h),
+        Format::Rgba8 | Format::Bgra8 => return src.to_vec(),
+    };
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    tf.decompress(src, w as usize, h as usize, &mut out);
+    out
+}
+
+fn decode_bc7(src: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let (bw, bh) = (w.div_ceil(4) as usize, h.div_ceil(4) as usize);
+    let (w, h) = (w as usize, h as usize);
+    let mut out = vec![0u8; w * h * 4];
+    let mut block = [0u8; 64];
+    for (i, b) in src.chunks_exact(16).take(bw * bh).enumerate() {
+        bcdec_rs::bc7(b, &mut block, 16);
+        let (x0, y0) = ((i % bw) * 4, (i / bw) * 4);
+        // Edge blocks of a level smaller than a block are cropped.
+        let cols = (w - x0).min(4);
+        for y in 0..(h - y0).min(4) {
+            let at = ((y0 + y) * w + x0) * 4;
+            out[at..at + cols * 4].copy_from_slice(&block[y * 16..y * 16 + cols * 4]);
+        }
+    }
+    out
+}
+
 /// Decodes a `.dds`. `keep_compressed`: return BC levels as stored (the GPU
 /// samples them); else every level is decoded to RGBA8.
 pub fn read(b: &[u8], keep_compressed: bool) -> io::Result<Texture> {
@@ -70,7 +135,6 @@ pub fn read(b: &[u8], keep_compressed: bool) -> io::Result<Texture> {
     let mips = u32_at(b, 28)?.max(1);
     let pf_flags = u32_at(b, 80)?;
     let fourcc = b.get(84..88).ok_or_else(|| invalid("truncated dds header"))?;
-    const FOURCC: u32 = 0x4;
     const RGB: u32 = 0x40;
     const ALPHA: u32 = 0x2;
     // 8-bit alpha only (A8: the sky's `horizonLookup.dds`), sampled as
@@ -84,6 +148,7 @@ pub fn read(b: &[u8], keep_compressed: bool) -> io::Result<Texture> {
             b"DXT1" => (Format::Bc1, None),
             b"DXT2" | b"DXT3" => (Format::Bc2, None),
             b"DXT4" | b"DXT5" => (Format::Bc3, None),
+            b"DX10" => (dx10_format(b)?.ok_or_else(|| invalid("unsupported dds DXGI format"))?, None),
             _ => return Err(invalid("unsupported dds fourCC")),
         }
     } else if alpha_only {
@@ -115,7 +180,7 @@ pub fn read(b: &[u8], keep_compressed: bool) -> io::Result<Texture> {
         let max = m >> m.trailing_zeros();
         (((v & m) >> m.trailing_zeros()) * 255 / max) as u8
     };
-    let mut at = 128;
+    let mut at = header_len(b)?;
     let mut levels = Vec::with_capacity(mips as usize);
     for l in 0..mips {
         let (w, h) = ((width >> l).max(1), (height >> l).max(1));
@@ -141,16 +206,7 @@ pub fn read(b: &[u8], keep_compressed: bool) -> io::Result<Texture> {
                 .flat_map(|p| [p[r], p[g], p[bl], if a < bpp { p[a] } else { 255 }])
                 .collect(),
             (_, _) if keep_compressed => src.to_vec(),
-            (f, _) => {
-                let tf = match f {
-                    Format::Bc1 => texpresso::Format::Bc1,
-                    Format::Bc2 => texpresso::Format::Bc2,
-                    _ => texpresso::Format::Bc3,
-                };
-                let mut out = vec![0u8; (w * h * 4) as usize];
-                tf.decompress(src, w as usize, h as usize, &mut out);
-                out
-            }
+            (f, _) => decode_level(f, src, w, h),
         });
     }
     if levels.is_empty() {
@@ -160,7 +216,8 @@ pub fn read(b: &[u8], keep_compressed: bool) -> io::Result<Texture> {
     Ok(Texture { width, height, format, levels })
 }
 
-/// `t` as a `.dds` file, all its levels: BC as DXT1/3/5, RGBA and BGRA as
+/// `t` as a `.dds` file, all its levels: BC as DXT1/3/5 (BC7 with the DX10
+/// header, DXGI `BC7_UNORM`), RGBA and BGRA as
 /// 32-bit BGRA (FAF's mask order, so [`layout`] streams it). [`read`] of the
 /// result gives `t` back.
 pub fn write(t: &Texture) -> Vec<u8> {
@@ -177,6 +234,7 @@ pub fn write(t: &Texture) -> Vec<u8> {
         Format::Bc1 => Some(b"DXT1"),
         Format::Bc2 => Some(b"DXT3"),
         Format::Bc3 => Some(b"DXT5"),
+        Format::Bc7 => Some(b"DX10"),
         Format::Rgba8 | Format::Bgra8 => None,
     };
     match fourcc {
@@ -197,6 +255,12 @@ pub fn write(t: &Texture) -> Vec<u8> {
     // COMPLEX | TEXTURE | MIPMAP.
     put(108, 0x40_1008);
     h[..4].copy_from_slice(b"DDS ");
+    if t.format == Format::Bc7 {
+        // DDS_HEADER_DXT10: BC7_UNORM, TEXTURE2D, no flags, one image.
+        for v in [98u32, 3, 0, 1, 0] {
+            h.extend_from_slice(&v.to_le_bytes());
+        }
+    }
     for level in &t.levels {
         if t.format == Format::Rgba8 {
             h.extend(level.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]));
@@ -217,18 +281,18 @@ pub struct Layout {
     /// Block-compressed, or [`Format::Bgra8`].
     pub format: Format,
     /// Mip levels, largest first, as [`read`] keeps them: (width, height,
-    /// bytes), following the 128-byte header back to back.
+    /// bytes), following the header ([`header_len`]) back to back.
     pub levels: Vec<(u32, u32, usize)>,
 }
 
-/// The layout of a `.dds` from its first 128 bytes: DXT1/3/5, or 32-bit
-/// with alpha in BGRA order (FAF's uncompressed unit textures); `None` for
-/// any other pixel format (those are decoded by [`read`]).
+/// The layout of a `.dds` from its header (its first [`header_len`]
+/// bytes): DXT1/3/5, BC7, or 32-bit with alpha in BGRA order (FAF's
+/// uncompressed unit textures); `None` for any other pixel format (those
+/// are decoded by [`read`]).
 pub fn layout(header: &[u8]) -> io::Result<Option<Layout>> {
     if header.get(0..4) != Some(b"DDS ") {
         return Err(invalid("not a dds (bad magic)"));
     }
-    const FOURCC: u32 = 0x4;
     const RGB: u32 = 0x40;
     let flags = u32_at(header, 80)?;
     let format = if flags & FOURCC != 0 {
@@ -236,6 +300,10 @@ pub fn layout(header: &[u8]) -> io::Result<Option<Layout>> {
             b"DXT1" => Format::Bc1,
             b"DXT2" | b"DXT3" => Format::Bc2,
             b"DXT4" | b"DXT5" => Format::Bc3,
+            b"DX10" => match dx10_format(header)? {
+                Some(f) => f,
+                None => return Ok(None),
+            },
             _ => return Ok(None),
         }
     } else if flags & RGB != 0 && u32_at(header, 88)? == 32 && (92..108).step_by(4).map(|at| u32_at(header, at)).collect::<io::Result<Vec<_>>>()? == [0xFF_0000, 0xFF00, 0xFF, 0xFF00_0000] {
@@ -305,13 +373,14 @@ pub fn read_cube(b: &[u8], keep_compressed: bool) -> io::Result<Option<[Texture;
     // Faces follow one another, each a full mip chain: read the first as a
     // 2D texture to learn the layout, then step through the rest.
     let first = read(b, true)?;
+    let header = header_len(b)?;
     let mips = u32_at(b, 28)?.max(1);
     let face_size: usize = (0..mips).map(|l| first.format.level_size((first.width >> l).max(1), (first.height >> l).max(1))).sum();
     let mut faces = Vec::with_capacity(6);
     for f in 0..6 {
-        let start = 128 + f * face_size;
+        let start = header + f * face_size;
         let face = b.get(start..start + face_size).ok_or_else(|| invalid("truncated dds cube map"))?;
-        let mut one = b[..128].to_vec();
+        let mut one = b[..header].to_vec();
         one[112..116].copy_from_slice(&0u32.to_le_bytes());
         one.extend_from_slice(face);
         faces.push(read(&one, keep_compressed)?);
@@ -332,6 +401,95 @@ mod tests {
         b[80..84].copy_from_slice(&4u32.to_le_bytes());
         b[84..88].copy_from_slice(fourcc);
         b
+    }
+
+    /// A DX10-header `.dds` (148 bytes) of DXGI format `dxgi`.
+    fn dx10_header(w: u32, h: u32, mips: u32, dxgi: u32) -> Vec<u8> {
+        let mut b = header(w, h, mips, b"DX10");
+        for v in [dxgi, 3, 0, 1, 0] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b
+    }
+
+    /// Mode 6 BC7 blocks built bit by bit from the format's spec (mode bit
+    /// 6; R0 R1 G0 G1 B0 B1 A0 A1 at 7 bits; P0 P1; indices, the first 3
+    /// bits): a solid one, and one ramping red across all 16 indices.
+    #[test]
+    fn bc7_known_blocks_decode_to_expected_pixels() {
+        let block = |e0: [u128; 4], e1: [u128; 4], p: [u128; 2], idx: [u128; 16]| -> [u8; 16] {
+            let mut bits = 1u128 << 6;
+            let mut at = 7;
+            for c in 0..4 {
+                bits |= e0[c] << at | e1[c] << (at + 7);
+                at += 14;
+            }
+            bits |= p[0] << at | p[1] << (at + 1);
+            at += 2;
+            for (i, v) in idx.iter().enumerate() {
+                bits |= v << at;
+                at += if i == 0 { 3 } else { 4 };
+            }
+            bits.to_le_bytes()
+        };
+        // Solid red: endpoints (127, 0, 0, 127) with p-bit 1 = (255, 1, 1, 255).
+        let red = block([127, 0, 0, 127], [127, 0, 0, 127], [1, 1], [0; 16]);
+        let mut b = dx10_header(4, 4, 1, 98);
+        b.extend_from_slice(&red);
+        let t = read(&b, false).unwrap();
+        assert_eq!((t.format, t.width, t.height), (Format::Rgba8, 4, 4));
+        assert_eq!(t.levels[0], [255, 1, 1, 255].repeat(16));
+        let t = read(&b, true).unwrap();
+        assert_eq!((t.format, t.levels[0].as_slice()), (Format::Bc7, red.as_slice()));
+        // Texel i at index i: red from (1) to (255) by BC7's 4-bit weights.
+        let ramp = block([0, 0, 0, 127], [127, 0, 0, 127], [1, 1], std::array::from_fn(|i| i as u128));
+        let mut b = dx10_header(4, 4, 1, 99);
+        b.extend_from_slice(&ramp);
+        let t = read(&b, false).unwrap();
+        const WEIGHTS: [u32; 16] = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64];
+        let want: Vec<u8> = WEIGHTS.iter().flat_map(|w| [(((64 - w) + w * 255 + 32) >> 6) as u8, 1, 1, 255]).collect();
+        assert_eq!(t.levels[0], want);
+        assert_eq!((t.levels[0][0], t.levels[0][60]), (1, 255));
+    }
+
+    /// BC7 (DX10 header): `layout` and `read` agree on the levels, the data
+    /// starts after the 148-byte header, chains stopping at 4x4 (as BC7
+    /// writers do) count as full, and levels under a block are dropped as
+    /// for DXT. Other DXGI formats are declined.
+    #[test]
+    fn bc7_layout_matches_read() {
+        for (w, h, mips) in [(1024, 1024, 9), (2048, 2048, 10), (1024, 1024, 11), (64, 32, 5), (16, 16, 1), (8, 8, 2)] {
+            let mut b = dx10_header(w, h, mips, 98);
+            assert_eq!(header_len(&b[..128]).unwrap(), 148);
+            let data: usize = (0..mips).map(|l| Format::Bc7.level_size((w >> l).max(1), (h >> l).max(1))).sum();
+            // Each level filled with its index, to catch an offset slip.
+            for l in 0..mips {
+                b.extend(std::iter::repeat_n(l as u8, Format::Bc7.level_size((w >> l).max(1), (h >> l).max(1))));
+            }
+            assert_eq!(b.len(), 148 + data);
+            let layout = layout(&b[..148]).unwrap().expect("a BC7 layout");
+            let t = read(&b, true).unwrap();
+            assert_eq!((layout.width, layout.height, layout.format), (w, h, Format::Bc7));
+            assert_eq!((t.width, t.height, t.format), (w, h, Format::Bc7));
+            assert_eq!(layout.levels.iter().map(|l| l.2).collect::<Vec<_>>(), t.levels.iter().map(Vec::len).collect::<Vec<_>>(), "{w}x{h} {mips}");
+            let full = super::super::mips::full_chain(Format::Bc7, w, h);
+            assert_eq!(t.levels.len(), (mips as usize).min(full), "{w}x{h} {mips}");
+            for (l, level) in t.levels.iter().enumerate() {
+                assert!(level.iter().all(|&v| v == l as u8), "{w}x{h} level {l} misread");
+            }
+            assert_eq!(read(&b, false).unwrap().levels.len(), t.levels.len());
+        }
+        // DXGI BC3 through the DX10 header reads as DXT5.
+        let mut b = dx10_header(4, 4, 1, 77);
+        b.extend_from_slice(&[0; 16]);
+        assert_eq!(layout(&b[..148]).unwrap().unwrap().format, Format::Bc3);
+        // R8G8B8A8_UNORM (28): not a block format; neither streamed nor read.
+        let mut b = dx10_header(4, 4, 1, 28);
+        b.extend_from_slice(&[0; 64]);
+        assert_eq!(layout(&b[..148]).unwrap(), None);
+        assert!(read(&b, false).is_err());
+        // Not a DX10 file: the plain 128-byte header.
+        assert_eq!(header_len(&header(4, 4, 1, b"DXT5")).unwrap(), 128);
     }
 
     /// A4R4G4B4 (FAF's hydrocarbon marker) decodes to RGBA8.
@@ -415,6 +573,13 @@ mod tests {
         let bc = Texture { width: 8, height: 4, format: Format::Bc3, levels: vec![vec![7; Format::Bc3.level_size(8, 4)]] };
         let back = read(&write(&bc), true).unwrap();
         assert_eq!((back.format, back.levels), (Format::Bc3, bc.levels));
+        // BC7 with the DX10 header (as the mip cache stores generated levels).
+        let bc7 = Texture { width: 8, height: 8, format: Format::Bc7, levels: vec![vec![3; Format::Bc7.level_size(8, 8)], vec![5; 16]] };
+        let b = write(&bc7);
+        assert_eq!((header_len(&b[..128]).unwrap(), b.len()), (148, 148 + 64 + 16));
+        assert_eq!(layout(&b[..148]).unwrap().unwrap().levels, vec![(8, 8, 64), (4, 4, 16)]);
+        let back = read(&b, true).unwrap();
+        assert_eq!((back.format, back.levels), (Format::Bc7, bc7.levels));
     }
 
     fn bgra_header(w: u32, h: u32, mips: u32) -> Vec<u8> {

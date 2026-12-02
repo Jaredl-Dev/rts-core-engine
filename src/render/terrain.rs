@@ -1341,6 +1341,7 @@ fn upload_cube(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, faces: &
         dds::Format::Bc1 => F::Bc1RgbaUnorm,
         dds::Format::Bc2 => F::Bc2RgbaUnorm,
         dds::Format::Bc3 => F::Bc3RgbaUnorm,
+        dds::Format::Bc7 => F::Bc7RgbaUnorm,
         dds::Format::Rgba8 => F::Rgba8Unorm,
         dds::Format::Bgra8 => F::Bgra8Unorm,
     };

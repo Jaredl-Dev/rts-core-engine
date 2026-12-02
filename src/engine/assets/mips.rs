@@ -77,22 +77,18 @@ fn texpresso_format(f: Format) -> Option<texpresso::Format> {
         Format::Bc1 => Some(texpresso::Format::Bc1),
         Format::Bc2 => Some(texpresso::Format::Bc2),
         Format::Bc3 => Some(texpresso::Format::Bc3),
-        Format::Rgba8 | Format::Bgra8 => None,
+        Format::Bc7 | Format::Rgba8 | Format::Bgra8 => None,
     }
 }
 
 fn decode(f: Format, level: &[u8], w: u32, h: u32) -> Vec<u8> {
-    match texpresso_format(f) {
-        Some(tf) => {
-            let mut out = vec![0u8; (w * h * 4) as usize];
-            tf.decompress(level, w as usize, h as usize, &mut out);
-            out
-        }
-        None => level.to_vec(),
-    }
+    super::dds::decode_level(f, level, w, h)
 }
 
 fn encode(f: Format, rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
+    if f == Format::Bc7 {
+        return encode_bc7(rgba, w, h);
+    }
     match texpresso_format(f) {
         Some(tf) => {
             let mut out = vec![0u8; tf.compressed_size(w as usize, h as usize)];
@@ -102,6 +98,95 @@ fn encode(f: Format, rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
         }
         None => rgba.to_vec(),
     }
+}
+
+/// BC7's 4-bit index weights (of 64).
+const BC7_WEIGHTS: [u32; 16] = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64];
+
+/// `rgba` (`w` x `h`) as BC7, every block in mode 6 (one subset, RGBA
+/// endpoints of 7 bits and a p-bit, 4-bit indices): only generated mip
+/// levels are encoded, the small ones, where a bounding-box fit is plenty.
+/// Texels past the edge of a level smaller than a block repeat the last.
+pub fn encode_bc7(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let (w, h) = (w as usize, h as usize);
+    let mut out = Vec::with_capacity(w.div_ceil(4) * h.div_ceil(4) * 16);
+    for by in (0..h).step_by(4) {
+        for bx in (0..w).step_by(4) {
+            let px: [[u8; 4]; 16] = std::array::from_fn(|i| {
+                let (x, y) = ((bx + i % 4).min(w - 1), (by + i / 4).min(h - 1));
+                let at = (y * w + x) * 4;
+                [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]]
+            });
+            out.extend_from_slice(&bc7_mode6_block(&px));
+        }
+    }
+    out
+}
+
+fn bc7_mode6_block(px: &[[u8; 4]; 16]) -> [u8; 16] {
+    let lo: [u8; 4] = std::array::from_fn(|c| px.iter().map(|p| p[c]).min().unwrap_or(0));
+    let hi: [u8; 4] = std::array::from_fn(|c| px.iter().map(|p| p[c]).max().unwrap_or(0));
+    // Each endpoint: 7 bits a channel and one p-bit shared by all four
+    // (the 8-bit value is `q << 1 | p`); the p-bit closest overall.
+    let quantise = |e: [u8; 4]| -> ([u32; 4], u32) {
+        (0..2u32)
+            .map(|p| {
+                let q: [u32; 4] = std::array::from_fn(|c| u32::from(e[c]).saturating_sub(p).div_ceil(2).min(127));
+                let err: u32 = (0..4).map(|c| u32::from(e[c]).abs_diff(q[c] << 1 | p)).sum();
+                (err, q, p)
+            })
+            .min_by_key(|&(err, _, _)| err)
+            .map(|(_, q, p)| (q, p))
+            .unwrap_or_default()
+    };
+    let colour = |(q, p): ([u32; 4], u32)| q.map(|v| v << 1 | p);
+    // Endpoints at opposite corners of the bounding box: of its four
+    // diagonals (green, blue, alpha each with or against red, and only
+    // where a channel varies), the one that fits best.
+    let (mut e0, mut e1, mut idx, _) = (0..8u32)
+        .filter(|&flip| (1..4).all(|c| flip & (1 << (c - 1)) == 0 || lo[c] != hi[c]))
+        .map(|flip| {
+            let pick = |a: bool| -> [u8; 4] { std::array::from_fn(|c| if (c > 0 && flip & (1 << (c - 1)) != 0) == a { hi[c] } else { lo[c] }) };
+            let (e0, e1) = (quantise(pick(false)), quantise(pick(true)));
+            let (c0, c1) = (colour(e0), colour(e1));
+            let mut err = 0;
+            let idx: [u32; 16] = std::array::from_fn(|i| {
+                let (k, e) = (0..16u32)
+                    .map(|k| {
+                        let wt = BC7_WEIGHTS[k as usize];
+                        (k, (0..4).map(|c| ((64 - wt) * c0[c] + wt * c1[c] + 32) >> 6).zip(px[i]).map(|(v, p)| v.abs_diff(u32::from(p)).pow(2)).sum::<u32>())
+                    })
+                    .min_by_key(|&(_, e)| e)
+                    .unwrap_or((0, 0));
+                err += e;
+                k
+            });
+            (e0, e1, idx, err)
+        })
+        .min_by_key(|&(.., err)| err)
+        .unwrap_or_default();
+    // The first texel's index has an implied 0 top bit: if it's set, swap
+    // the endpoints and mirror the indices (the weights are symmetric).
+    if idx[0] >= 8 {
+        std::mem::swap(&mut e0, &mut e1);
+        idx = idx.map(|i| 15 - i);
+    }
+    let mut bits: u128 = 1 << 6;
+    let mut at = 7;
+    let mut put = |v: u32, n: u32| {
+        bits |= u128::from(v) << at;
+        at += n;
+    };
+    for c in 0..4 {
+        put(e0.0[c], 7);
+        put(e1.0[c], 7);
+    }
+    put(e0.1, 1);
+    put(e1.1, 1);
+    for (i, &v) in idx.iter().enumerate() {
+        put(v, if i == 0 { 3 } else { 4 });
+    }
+    bits.to_le_bytes()
 }
 
 fn srgb_to_linear() -> &'static [f32; 256] {
@@ -130,6 +215,30 @@ mod tests {
         assert_eq!(full_chain(Format::Bc1, 256, 256), 7);
         assert_eq!(full_chain(Format::Bc3, 256, 512), 7);
         assert_eq!(full_chain(Format::Bc3, 4, 4), 1);
+        // BC7 as the other BC formats: to 4x4, as BC7 writers stop.
+        assert_eq!(full_chain(Format::Bc7, 1024, 1024), 9);
+        assert_eq!(full_chain(Format::Bc7, 2048, 2048), 10);
+    }
+
+    /// The BC7 encoder (generated levels) decodes back close to its input,
+    /// for blocks a line through colour space fits: flat, a gradient with
+    /// opposed channels, a level under a block (two colours).
+    #[test]
+    fn bc7_encodes_close_to_its_input() {
+        // Red up and green down along the diagonal (opposed channels: not
+        // the bounding box's main diagonal), alpha a step lower in the
+        // bottom half.
+        let gradient: Vec<u8> = (0..64u32).flat_map(|i| { let d = (i % 8 + i / 8) * 18; [d as u8, 255 - d as u8, 40, if i < 32 { 255 } else { 128 }] }).collect();
+        for (w, h, rgba) in [(4, 4, [90u8, 30, 200, 255].repeat(16)), (8, 8, gradient), (2, 2, vec![10, 250, 10, 0, 250, 10, 10, 255, 250, 10, 10, 255, 10, 250, 10, 0])] {
+            let bc = encode_bc7(&rgba, w, h);
+            assert_eq!(bc.len(), Format::Bc7.level_size(w, h));
+            let back = super::super::dds::decode_level(Format::Bc7, &bc, w, h);
+            let worst = rgba.iter().zip(&back).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(worst <= 12, "{w}x{h}: off by {worst}\n{rgba:?}\n{back:?}");
+        }
+        // A flat block is exact up to the 7-bit + p-bit endpoints.
+        let flat = super::super::dds::decode_level(Format::Bc7, &encode_bc7(&[90, 30, 200, 255].repeat(16), 4, 4), 4, 4);
+        assert!(flat.chunks_exact(4).all(|p| p.iter().zip([90u8, 30, 200, 255]).all(|(a, b)| a.abs_diff(b) <= 1)), "{flat:?}");
     }
 
     #[test]
@@ -159,5 +268,12 @@ mod tests {
         let mut t = Texture { width: 16, height: 8, format: Format::Bc3, levels: vec![vec![0; Format::Bc3.level_size(16, 8)]] };
         assert_eq!(complete(&mut t, false), 1);
         assert_eq!(t.levels[1].len(), Format::Bc3.level_size(8, 4));
+        // BC7: decoded, filtered and encoded as BC7 again, down to 4x4.
+        let top = encode_bc7(&[200u8, 100, 50, 255].repeat(16 * 8), 16, 8);
+        let mut t = Texture { width: 16, height: 8, format: Format::Bc7, levels: vec![top] };
+        assert_eq!(complete(&mut t, false), 1);
+        assert_eq!(t.levels[1].len(), Format::Bc7.level_size(8, 4));
+        let px = super::super::dds::decode_level(Format::Bc7, &t.levels[1], 8, 4);
+        assert!(px.chunks_exact(4).all(|p| p.iter().zip([200u8, 100, 50, 255]).all(|(a, b)| a.abs_diff(b) <= 1)), "{px:?}");
     }
 }
