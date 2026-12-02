@@ -17,7 +17,6 @@
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 
-use rts_core_engine::engine::sim::input::PlayerCommand;
 use rts_core_engine::engine::snapshot::{Snapshot, ViewKind};
 use rts_core_engine::ui::{UnitInfo, UserVm};
 
@@ -59,7 +58,7 @@ struct Driver {
 /// Runs the interface on the snapshots from `rx` until the sim ends (the
 /// channel closes), acknowledging each on `handled` once its commands are
 /// on `orders`.
-pub fn run(rx: Receiver<Snapshot>, handled: Sender<u64>, orders: Sender<PlayerCommand>, options: Options) {
+pub fn run(rx: Receiver<Snapshot>, handled: Sender<u64>, orders: crate::engine::sim::input::OrderSender, options: Options) {
     let mut d = Driver {
         world: World::new(SCREEN.0, SCREEN.1),
         player: PlayerControl::new(options.player, Vec::new(), Some(orders)),

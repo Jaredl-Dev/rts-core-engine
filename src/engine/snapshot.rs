@@ -860,6 +860,10 @@ pub struct Snapshot {
     pub tick: u64,
     /// The sim's own tick (`GetGameTick`), the clock effects are timed in.
     pub sim_tick: u64,
+    /// How many of the commands the local renderer sent (`OrderSender::sent`)
+    /// have had their tick run by this snapshot: applied, refused or dropped.
+    /// The renderer stops drawing an order ahead of the sim from here.
+    pub local_acked: u64,
     /// Wall time the sim spent on this tick, ms, up to sending this
     /// snapshot (display only: measured outside sim state, never fed back
     /// into it).
@@ -2993,7 +2997,11 @@ fn offer(lua: &mlua::Lua, started: Option<std::time::Instant>, advance: bool) {
     let view = fog::view(lua, &request);
     let domain = crate::engine::api::categories::domain(lua).ok();
     let structure = domain.as_ref().and_then(|d| d.named.get("STRUCTURE"));
-    let mut snap = Snapshot { tick: sink.tick, sim_tick: crate::engine::api::sim_time::current_tick(lua), game_over: crate::engine::api::sim_time::has_ended(lua), campaign_mode: crate::engine::sync::campaign_mode(lua), ..Default::default() };
+    // (Input numbering, as `player_input::tick`'s `now`: the commands
+    // stamped up to it have run this tick.)
+    let done = crate::engine::api::sim_time::current_tick(lua).saturating_sub(1);
+    let local_acked = lua.app_data_mut::<crate::engine::sim::input::InputLink>().map_or(0, |mut l| l.acked(done));
+    let mut snap = Snapshot { tick: sink.tick, local_acked, sim_tick: crate::engine::api::sim_time::current_tick(lua), game_over: crate::engine::api::sim_time::has_ended(lua), campaign_mode: crate::engine::sync::campaign_mode(lua), ..Default::default() };
     // Props changed since the last delivered snapshot.
     drop(head_span);
     let mut prop_ids = std::mem::take(&mut sink.pending_props);
