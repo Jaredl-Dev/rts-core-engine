@@ -325,6 +325,25 @@ pub fn layout(header: &[u8]) -> io::Result<Option<Layout>> {
 }
 
 
+/// `X.bc7.dds` beside a texture `X.dds` (any case; `None` for other names,
+/// and for a `.bc7.dds` itself): a mod's BC7 copy, which the engine loads in
+/// place of `X.dds`. Blueprints keep naming `X.dds` (the DXT texture the
+/// real game loads, never asking for the `.bc7.dds` name).
+pub fn bc7_sibling(path: &str) -> Option<String> {
+    let n = path.len();
+    let lower = |s: usize| path.get(s..).map(str::to_ascii_lowercase);
+    if lower(n.checked_sub(4)?)? != ".dds" || lower(n.saturating_sub(8)).as_deref() == Some(".bc7.dds") {
+        return None;
+    }
+    Some(format!("{}.bc7.dds", &path[..n - 4]))
+}
+
+/// The BC7 override of texture `path` ([`bc7_sibling`]) when `vfs` has
+/// one: an index lookup, nothing read.
+pub fn bc7_override(vfs: &crate::engine::vfs::Vfs, path: &str) -> Option<String> {
+    bc7_sibling(path).filter(|p| vfs.contains(p))
+}
+
 /// A UI image: a `.dds` (decoded to RGBA), or a `.png` (FAF's interface
 /// uses a few, e.g. the hotbuild key label background) as one RGBA level.
 pub fn read_image(b: &[u8]) -> io::Result<Texture> {
@@ -490,6 +509,26 @@ mod tests {
         assert!(read(&b, false).is_err());
         // Not a DX10 file: the plain 128-byte header.
         assert_eq!(header_len(&header(4, 4, 1, b"DXT5")).unwrap(), 128);
+    }
+
+    /// `X.dds` resolves to `X.bc7.dds` when the VFS has both, else to
+    /// itself; other names, and `.bc7.dds` names, are never redirected.
+    #[test]
+    fn bc7_siblings_override_their_dds() {
+        let vfs = crate::engine::vfs::Vfs::new_with_embedded(
+            vec![],
+            vec![],
+            &[("/units/uel0201/UEL0201_Albedo.dds", b"dxt"), ("/units/uel0201/UEL0201_Albedo.bc7.dds", b"bc7"), ("/units/uel0201/UEL0201_SpecTeam.dds", b"dxt")],
+        )
+        .unwrap();
+        assert_eq!(bc7_override(&vfs, "/units/uel0201/UEL0201_Albedo.dds").as_deref(), Some("/units/uel0201/UEL0201_Albedo.bc7.dds"));
+        // The lookup is case-insensitive, as every VFS lookup is.
+        assert_eq!(bc7_override(&vfs, "/Units/UEL0201/uel0201_albedo.DDS").as_deref(), Some("/Units/UEL0201/uel0201_albedo.bc7.dds"));
+        assert_eq!(bc7_override(&vfs, "/units/uel0201/UEL0201_SpecTeam.dds"), None);
+        assert_eq!(bc7_override(&vfs, "/units/uel0201/UEL0201_Albedo.bc7.dds"), None);
+        assert_eq!(bc7_sibling("/textures/a.png"), None);
+        assert_eq!(bc7_sibling(".dds").as_deref(), Some(".bc7.dds"));
+        assert_eq!(bc7_sibling("dds"), None);
     }
 
     /// A4R4G4B4 (FAF's hydrocarbon marker) decodes to RGBA8.

@@ -705,7 +705,11 @@ impl Models {
     /// every model using one as its mesh or a texture, and every clip from
     /// one, loads again when next drawn (a model is a box until then).
     pub fn reload(&mut self, changed: &[String]) {
-        let hit = |p: &str| !p.is_empty() && changed.iter().any(|c| *c == crate::engine::vfs::normalise(p));
+        // (A texture's `.bc7.dds` override counts as the texture.)
+        let hit = |p: &str| {
+            let p = crate::engine::vfs::normalise(p);
+            !p.is_empty() && changed.iter().any(|c| *c == p || dds::bc7_sibling(&p).as_deref() == Some(c.as_str()))
+        };
         for p in changed {
             self.shared.forget(p);
         }

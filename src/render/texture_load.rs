@@ -47,9 +47,22 @@ pub fn load_into(device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu:
     load_with_cache(device, queue, encoder, vfs, path, srgb, bc, label, mip_cache())
 }
 
-/// [`load_into`] with `cache` holding generated mip levels.
+/// [`load_into`] with `cache` holding generated mip levels. A mod's `X.bc7.dds` beside `X.dds` ([`dds::bc7_override`]) loads in its
+/// place; if it won't load, `X.dds` does.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn load_with_cache(device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, vfs: &Vfs, path: &str, srgb: bool, bc: bool, label: &str, cache: Option<&MipCache>) -> Option<wgpu::TextureView> {
+    if let Some(bc7) = dds::bc7_override(vfs, path) {
+        if let Some(view) = load_file(device, queue, encoder, vfs, &bc7, srgb, bc, label, cache) {
+            return Some(view);
+        }
+        tracing::warn!("{label} {bc7}: won't load, using {path}");
+    }
+    load_file(device, queue, encoder, vfs, path, srgb, bc, label, cache)
+}
+
+/// [`load_with_cache`] of exactly `path`.
+#[allow(clippy::too_many_arguments)]
+fn load_file(device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, vfs: &Vfs, path: &str, srgb: bool, bc: bool, label: &str, cache: Option<&MipCache>) -> Option<wgpu::TextureView> {
     let label = &format!("{label} {path}");
     if let Ok(Some(view)) = vfs.with_reader(path, |r| stream(device, encoder, r, srgb, bc, label)) {
         return Some(view);
@@ -217,10 +230,15 @@ pub struct Cache(Arc<Mutex<HashMap<(String, bool), Arc<OnceLock<Option<wgpu::Tex
 
 impl Cache {
     /// Drops `path` (changed on disk: `--enable-disk-watch`), so the next
-    /// load reads it again. Holders of the old view keep it.
+    /// load reads it again; a changed `X.bc7.dds` drops `X.dds`, which it
+    /// stands in for (textures are kept by the path asked for). Holders of
+    /// the old view keep it.
     pub fn forget(&self, path: &str) {
         if let Ok(mut map) = self.0.lock() {
-            map.retain(|(p, _), _| rts_core_engine::engine::vfs::normalise(p) != path);
+            map.retain(|(p, _), _| {
+                let p = rts_core_engine::engine::vfs::normalise(p);
+                p != path && dds::bc7_sibling(&p).as_deref() != Some(path)
+            });
         }
     }
 
