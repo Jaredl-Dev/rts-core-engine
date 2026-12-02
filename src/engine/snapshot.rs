@@ -706,6 +706,7 @@ pub struct Selected {
     pub orders: Vec<String>,
     pub weapons: Vec<String>,
     pub focus: Option<u32>,
+    /// Its remaining path; filled only with the paths overlay on.
     pub path: Vec<[f32; 3]>,
     pub speed: f32,
 }
@@ -2455,7 +2456,8 @@ fn debug_data(lua: &mlua::Lua, req: &DebugRequest, sink: &mut SnapshotSink) -> D
             sel.layer = u.layer.as_str().to_string();
             sel.focus = u.focus;
             sel.speed = f(u.motion_state.speed);
-            if let Some(p) = u.path.as_ref().filter(|_| orders_visible(e.army)) {
+            // The path line is a debug overlay (`--overlay paths`, the "unit paths" box): players don't see it.
+            if let Some(p) = u.path.as_ref().filter(|_| req.paths && orders_visible(e.army)) {
                 sel.path = p.waypoints[p.next.min(p.waypoints.len())..].iter().map(|w| f3(*w)).collect();
             }
         }
