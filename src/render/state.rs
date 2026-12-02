@@ -456,7 +456,8 @@ impl RenderState {
                     .unwrap_or(surface_caps.formats[0])
             });
 
-        // COPY_SRC (when offered) lets `--screenshot` read the frame back.
+        // COPY_SRC (when offered) lets a frame to save be read back from the
+        // window; without it, that frame is drawn offscreen.
         let copy = surface_caps.usages.contains(wgpu::TextureUsages::COPY_SRC);
         let surface_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | if copy { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() },

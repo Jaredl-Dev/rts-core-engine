@@ -361,8 +361,11 @@ impl Presenter {
         let world_primitives = self.world_ctx.tessellate(world_output.shapes, world_output.pixels_per_point);
 
         let acquire = Instant::now();
+        // A frame to save from a surface that can't be copied from (no
+        // COPY_SRC) is drawn offscreen; the window keeps the last one.
+        let unreadable = late.capture.is_some() && !self.config.usage.contains(wgpu::TextureUsages::COPY_SRC);
         let current = match &self.surface {
-            Some(s) if self.hidden.is_none() => {
+            Some(s) if self.hidden.is_none() && !unreadable => {
                 self.pace();
                 let current = s.get_current_texture();
                 self.last_acquired = Some(Instant::now());
@@ -542,8 +545,9 @@ impl Presenter {
         // paces it and FAF's Frametime cap is ignored (it only ever made
         // frames later than the refresh); off, the cap's shortest frame
         // first. Offscreen frames have no vsync: paced, rather than
-        // spinning and taking CPU from the sim.
-        let delay = if presented && self.vsync {
+        // spinning and taking CPU from the sim; but one drawn offscreen only
+        // to be saved (`unreadable`) is followed by the window's at once.
+        let delay = if unreadable || (presented && self.vsync) {
             Duration::ZERO
         } else if presented {
             let now = Instant::now();
