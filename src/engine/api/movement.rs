@@ -396,10 +396,14 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
         // structure placed or destroyed, terrain flattened, a footprint class
         // seen for the first time), every tick, so the cost lands when the
         // change happens rather than on the next tick with orders.
+        let _section = crate::prof_span!("movement nav refresh");
         if let Some(mut n) = lua.app_data_mut::<crate::engine::sim::nav::NavGrid>() {
             n.refresh();
         }
+        drop(_section);
+        let _section = crate::prof_span!("movement candidates");
         movement::candidates(&world, &commands, candidates);
+        drop(_section);
         let _section = crate::prof_span!("movement targets");
         // From one pass over the weapons (id order, by weapon index): each
         // unit's first target, as sorted lists (`UnitMap`):
@@ -577,7 +581,7 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
             engaged.extend(r.reclaiming());
         }
         let engaged = movement::UnitSet::new(engaged);
-        let _ = _section;
+        drop(_section);
         let _section = crate::prof_span!("movement formations");
         // Travelling formations move their centres first (members then
         // steer for the new slots).
@@ -587,7 +591,7 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
             t.path_searches += searches;
             t.path_work += work;
         }
-        let _ = _section;
+        drop(_section);
         let _section = crate::prof_span!("movement flows");
         // Flow fields for this tick's followers of big plain orders.
         if let Some(nav) = nav.as_deref() {
@@ -609,7 +613,8 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
                 t.path_work += work;
             }
         }
-        let _ = _section;
+        drop(_section);
+        let _section = crate::prof_span!("movement sites");
         // Builders walking to a site: where the planned structure stands
         // (snapped to the grid, as construction starts it) and its skirt
         // size, which their build range adds (`movement::goal`). Skirts read
@@ -690,6 +695,7 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
         if let Some(falling) = lua.app_data_ref::<Falling>().filter(|f| !f.0.is_empty()) {
             candidates.retain(|u| !falling.0.contains_key(u));
         }
+        drop(_section);
         let _section = crate::prof_span!("movement step");
         let env = movement::Env { terrain: terrain.as_deref(), nav: nav.as_deref(), engaged: Some(&engaged), air_targets: Some(&air_targets), ground_targets: Some(&ground_targets), aim_ranges: Some(&aim_ranges), order_ranges: Some(&order_ranges), build_sites: Some(&build_sites), chases: Some(&chases), face: Some(&face), crowd: Some(avoidance.index()), flows: Some(flows), granted: None, tick: Some(crate::engine::api::sim_time::current_tick(lua)) };
         let (searches, work) = movement::step_queued(&world, &commands, env, candidates, movement::PARALLEL_MIN, paths, moved);
@@ -698,11 +704,11 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
             t.path_work += work;
         }
         events.clear();
-        let _ = _section;
+        drop(_section);
         let _section = crate::prof_span!("movement apply");
         movement::apply(&mut world, &mut commands, moved, events);
         land(&mut world, nav.as_deref(), terrain.as_deref(), lua, moved, landing_spots, &mut layer_events);
-        let _ = _section;
+        drop(_section);
         let _section = crate::prof_span!("movement avoidance");
         // Then moving units push apart from their neighbours (`moved` is in
         // id order).
@@ -715,7 +721,7 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
         arrived.extend(moved.iter().filter(|m| m.state.speed == crate::engine::sim::math::Fx::ZERO && commands.current(m.unit).is_none_or(|c| movement::is_work(c.kind))).map(|m| m.unit));
         crate::engine::sim::avoidance::step(&world, &commands, movers, arrived, crate::engine::sim::avoidance::PARALLEL_MIN, avoidance);
         crate::engine::sim::avoidance::apply(&mut world, avoidance, terrain.as_deref(), nav.as_deref());
-        let _ = _section;
+        drop(_section);
         let _section = crate::prof_span!("movement bounds");
         // Units stay inside the playable area (`SetPlayableRect`, else the
         // map), as moho keeps them: aircraft turning wide would otherwise
@@ -740,7 +746,7 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
                 }
             }
         }
-        let _ = _section;
+        drop(_section);
         let _section = crate::prof_span!("movement terrain");
         // Units that moved may have crossed a shore (hover, amphibious) or
         // onto another terrain type.
@@ -771,7 +777,7 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
                 }
             }
         }
-        let _ = _section;
+        drop(_section);
         let _section = crate::prof_span!("movement trees");
         // Ground units moving into trees knock them over (each tree once).
         let mut near = Vec::new();
@@ -796,7 +802,8 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
                 t.cold.tree = Some(Tree::Hit);
             }
         }
-        let _ = _section;
+        drop(_section);
+        let _section = crate::prof_span!("movement dives");
         dive_tick(&mut world, candidates, terrain.as_deref(), &mut layer_events, &mut dive_events);
         // (After the dives: one ordered now first moves next tick, as the
         // real game's do, dev/probes probe_water.)
