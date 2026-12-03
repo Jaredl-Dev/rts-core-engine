@@ -1377,6 +1377,11 @@ fn hover_circling() {
 }
 
 #[test]
+fn hover_stop() {
+    scenario("hover_stop", 400);
+}
+
+#[test]
 fn patrol_single() {
     scenario("patrol_single", 400);
 }

@@ -594,7 +594,7 @@
 415@180|uxl0021|1|ueb1101|pass|2|120
 416|xaa0202|1|uaa0101|pass|3|50
 417|xaa0202|2|-|non-attack|0|0
-418|xaa0305|1|uab1101|pass|4|28
+418|xaa0305|1|uab1101|pass|5|56
 419|xaa0305|2|uaa0101|pass|2|71
 420|xaa0305|3|uaa0101|pass|2|71
 421|xaa0305|4|-|non-attack|0|0

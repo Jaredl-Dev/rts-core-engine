@@ -38,7 +38,9 @@ ForkThread(function()
     -- Pitch: both at their height, then sent north.
     local jester = CreateUnitHPR('xra0105', 'ARMY_1', 300, GetTerrainHeight(300, 300) + 10, 300, 0, 0, 0)
     local gunship = CreateUnitHPR('uea0203', 'ARMY_1', 320, GetTerrainHeight(320, 300) + 10, 300, 0, 0, 0)
-    WaitTicks(20)
+    -- (Sent before `AutoLandTime` (1 s) has them looking for a spot: one
+    -- already on its way down would set off with that descent's drift.)
+    WaitTicks(10)
     IssueMove({jester}, Vector(300, 0, 500))
     IssueMove({gunship}, Vector(320, 0, 500))
     local jester_pitch, gunship_pitch = 0, 0
