@@ -1,7 +1,6 @@
 -- Screenshots (engine): Ctrl-F (`Dump_Frame`) saves the frame in the
 -- background, and once the file is written the engine calls `Saved` (or
--- `Failed`). Each puts a local line in FAF's chat feed, as TheSuperHackers'
--- Generals shows a saved screenshot in its message area: the file's name,
+-- `Failed`). Each puts a local line in FAF's chat feed: the file's name,
 -- fading with the chat's other lines and kept in its history. Nothing is
 -- sent to the other players. Without FAF's chat (the base game, LOUD, an
 -- older FAF) the line goes to the log only.
