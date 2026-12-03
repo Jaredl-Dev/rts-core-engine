@@ -516,6 +516,22 @@ pub struct UnitData {
     pub speed_through_goal: bool,
 }
 
+impl UnitData {
+    /// Whether the unit works on what the unit it guards is building: one
+    /// with a build rate, or with the Repair command and none. The base
+    /// game's Cybran build bot (`ura0001`: `BuildRate = 0`,
+    /// `RULEUCC_Repair`) is sent out with `IssueGuard` on its engineer and
+    /// flies to the structure with its beams on (its script's
+    /// `OnStartBuild`); FAF gives it a rate of 0.0001. A tank has neither
+    /// and never helps (dev/probes probe_re2_orders ST). That moho asks
+    /// for the command rather than something else is inferred from those
+    /// two.
+    pub fn helps_build(&self) -> bool {
+        const REPAIR: u32 = 1 << 6;
+        self.build_rate > Fx::ZERO || self.command_caps & REPAIR != 0
+    }
+}
+
 /// `slot` value of an id whose entity has been removed.
 const REMOVED: u32 = u32::MAX;
 

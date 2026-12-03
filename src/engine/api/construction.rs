@@ -2058,8 +2058,8 @@ fn assists(lua: &Lua) -> LuaResult<()> {
         }
         // A unit that can't build (a tank) guards without working: the real
         // tank guarding a building engineer never helps (dev/probes
-        // probe_re2_orders ST).
-        let builder = entity::world(lua).get(assister).and_then(|e| e.unit.as_deref()).is_some_and(|u| u.build_rate > Fx::ZERO);
+        // probe_re2_orders ST). (`UnitData::helps_build`.)
+        let builder = entity::world(lua).get(assister).and_then(|e| e.unit.as_deref()).is_some_and(|u| u.helps_build());
         let work = work_target(lua, kind, target).filter(|_| builder);
         // An engineer's guard with nothing to work on ends when an order is
         // queued behind it (or its guarded unit, once built, went idle).

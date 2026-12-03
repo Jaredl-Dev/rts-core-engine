@@ -1357,6 +1357,11 @@ fn guard_inside_structure() {
 }
 
 #[test]
+fn guard_zero_rate_builder() {
+    scenario("guard_zero_rate_builder", 400);
+}
+
+#[test]
 fn form_platoon_unfinished() {
     scenario("form_platoon_unfinished", 300);
 }
