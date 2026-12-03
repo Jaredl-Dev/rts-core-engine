@@ -2,7 +2,8 @@
 //! that execute orders (movement, construction, weapons) run.
 //!
 //! - Attack / OverCharge / Guard / Repair / Reclaim / Capture on an entity
-//!   that no longer exists (or was destroyed) complete.
+//!   that no longer exists (or was destroyed) complete; Attack ones on a
+//!   dead (killed) unit too.
 //! - Attack orders on an entity no longer hostile complete, and on a prop
 //!   none of the unit's weapons can fire at.
 //! - Pause / KillSelf / DestroySelf act at once and pop ([`instant`]).
@@ -153,6 +154,14 @@ fn resolve(lua: &Lua) {
                 return false;
             }
             let Some(target) = world.get(t).filter(|e| !e.destroyed) else { return true };
+            // An attack order ends when its target dies, not when it is
+            // destroyed after its death animation: the real game's Novax and
+            // UEF gunship were idle the tick after their target's `Kill`
+            // (ours 10-13 ticks later, circling the wreck meanwhile;
+            // dev/probes probe_hover_stop).
+            if matches!(cmd.kind, K::Attack | K::FormAttack) && target.cold.killed {
+                return true;
+            }
             if unhittable_prop(lua, &world, weapons.as_deref(), u, cmd.kind, t) {
                 return true;
             }
