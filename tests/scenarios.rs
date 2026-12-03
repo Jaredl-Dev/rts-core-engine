@@ -1372,6 +1372,11 @@ fn attack_order_waits_for_range() {
 }
 
 #[test]
+fn hover_circling() {
+    scenario("hover_circling", 500);
+}
+
+#[test]
 fn patrol_single() {
     scenario("patrol_single", 400);
 }

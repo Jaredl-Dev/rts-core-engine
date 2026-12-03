@@ -3,9 +3,12 @@
 -- Its beam reaches the ground because it's `MaximumBeamLength`
 -- (200) long, not `MaxRadius` (32); the beam's end lands on the target's
 -- collision box, which `DamageArea` (radius 0.5) hits as moho's does,
--- though the target's origin is further away. It holds its altitude while it
--- circles the target: the circling height change scales with
--- `AttackElevation` (0 for the satellite), not `Elevation`.
+-- though the target's origin is further away. While it circles the target its
+-- height wanders with the circling height offsets, up to +-0.25 x
+-- `AttackElevation`, which moho derives from `Elevation` (75) when a
+-- blueprint leaves it out (the real game's satellite: 59-75 near its height,
+-- dev/probes probe_rf_novax2), slowly: its circling target velocity is capped
+-- at `MaxAirspeed` (9) as a whole, so it climbs or sinks at most 0.9 a second.
 rawset(_G, "ScenarioResult", { done = false, failures = {}, notes = {} })
 local function check(ok, msg) if not ok then table.insert(ScenarioResult.failures, msg) end end
 local function note(msg) table.insert(ScenarioResult.notes, msg) end
@@ -40,13 +43,8 @@ ForkThread(function()
     end
     note(string.format('satellite height above ground while engaging %.2f .. %.2f', lo, hi))
     check(target.Dead or target:BeenDestroyed(), 'the satellite burnt down the ground target')
-    check(lo > 70, 'the satellite flies at its elevation: ' .. lo)
-    -- Its slow controller holds its altitude as the ground varies below.
-    -- The spread follows the seeded circling draws (0.5 .. 1.2 for targets
-    -- made a few ticks either side of this one); a circling height change
-    -- scaled by `Elevation` (75) swings it by tens.
+    check(lo > 55 and hi < 95, string.format('the satellite flies within 75 +- 18.75 of the ground: %.2f .. %.2f', lo, hi))
     note(string.format('altitude %.2f .. %.2f', alo, ahi))
-    check(ahi - alo < 2, string.format('the satellite holds its height while circling: %.2f .. %.2f', alo, ahi))
     note('target dead at tick ' .. GetGameTick())
     ScenarioResult.done = true
 end)
