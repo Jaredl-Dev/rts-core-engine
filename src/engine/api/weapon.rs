@@ -336,7 +336,7 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
         let terrain = lua.app_data_ref::<crate::engine::sim::terrain::Terrain>();
         crate::engine::sim::weapon::step_with(&mut weapons, &world, armies.as_deref(), intel.as_deref(), terrain.as_deref(), &mut events, crate::engine::sim::weapon::PARALLEL_MIN);
     }
-    auto_initiate_attacks(lua);
+    auto_initiate_attacks(lua, &mut events);
     let _events = crate::prof_span!("lua weapon events");
     let now = crate::engine::api::sim_time::current_tick(lua);
     for ev in events {
@@ -407,7 +407,14 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
 /// FAF aircraft has one, the strategic bombers on a target finder that never
 /// fires), so idle aircraft leave their holding pattern for what's near.
 /// The order ends with its target and the next one is found the same way.
-fn auto_initiate_attacks(lua: &Lua) {
+/// Not under hold fire (1): its weapons don't search. Ground fire (2, FAF's
+/// default for experimentals) does start one: real game
+/// (`probe_tgt_autoinit`), Novaxes at fire states 0 and 2 start an attack
+/// (`Attacking`, one command queued) the tick their weapon finds a target,
+/// at 1 they never find one. An order whose target is in range sets the
+/// desired target at once ([`Weapons::desire`]): its events follow the
+/// step's (`events`).
+fn auto_initiate_attacks(lua: &Lua, events: &mut Vec<crate::engine::sim::weapon::WeaponEvent>) {
     let found = match lua.app_data_ref::<Weapons>() {
         Some(w) => w.auto_initiated(),
         None => return,
@@ -415,17 +422,23 @@ fn auto_initiate_attacks(lua: &Lua) {
     if found.is_empty() {
         return;
     }
-    // Not under hold fire (1) or hold ground (2): those don't go after targets.
     let idle: Vec<(EntityId, EntityId)> = {
         let Some(commands) = lua.app_data_ref::<crate::engine::sim::command::Commands>() else { return };
         let world = entity::world(lua);
         found
             .into_iter()
-            .filter(|&(u, _)| commands.current(u).is_none() && world.get(u).and_then(|e| e.unit.as_deref()).is_some_and(|d| d.fire_state == 0))
+            .filter(|&(u, _)| commands.current(u).is_none() && world.get(u).and_then(|e| e.unit.as_deref()).is_some_and(|d| d.fire_state != 1))
             .collect()
     };
     for (unit, target) in idle {
         crate::engine::api::command::issue(lua, &[unit], crate::engine::sim::command::CommandKind::Attack, crate::engine::sim::command::CommandTarget::Entity(target), None, 0);
+        let started = lua.app_data_ref::<crate::engine::sim::command::Commands>().is_some_and(|c| c.current(unit).is_some_and(|cmd| cmd.target == crate::engine::sim::command::CommandTarget::Entity(target)));
+        let (Some(mut weapons), Some(world)) = (lua.app_data_mut::<Weapons>(), lua.app_data_ref::<crate::engine::sim::entity::EntityWorld>()) else { continue };
+        let terrain = lua.app_data_ref::<crate::engine::sim::terrain::Terrain>();
+        let goal = WeaponTarget::Entity(target);
+        if started && weapons.in_attack_range(&world, terrain.as_deref(), unit, goal) {
+            weapons.desire(unit, goal, &world, events);
+        }
     }
 }
 
