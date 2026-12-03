@@ -208,7 +208,7 @@
 157|uea0103|1|ueb1101|pass|4|188
 158|uea0103|2|-|non-attack|0|0
 159|uea0104|1|ueb1101|pass|2|3
-160|uea0104|2|ueb1101|pass|2|3
+160|uea0104|2|ueb1101|pass|1|3
 161|uea0104|3|uea0101|pass|2|24
 162|uea0104|4|uea0101|pass|2|24
 163|uea0104|5|-|non-attack|0|0
@@ -621,8 +621,8 @@
 438|xea0002|2|-|non-attack|0|0
 439|xea0306|1|ueb1101|pass|4|30
 440|xea0306|2|ueb1101|pass|4|30
-441|xea0306|3|uea0101|pass|2|20
-442|xea0306|4|uea0101|pass|2|20
+441|xea0306|3|uea0101|pass|5|20
+442|xea0306|4|uea0101|pass|6|20
 443|xea0306|5|uea0101|pass|6|20
 444|xea0306|6|uea0101|pass|6|20
 445|xea0306|7|-|non-attack|0|0
@@ -680,7 +680,7 @@
 486|xsa0103|2|-|non-attack|0|0
 487|xsa0104|1|xsa0101|pass|2|10
 488|xsa0104|2|xsa0101|pass|2|10
-489|xsa0104|3|xsb1101|pass|6|6
+489|xsa0104|3|xsb1101|pass|6|4
 490|xsa0104|4|-|non-attack|0|0
 491|xsa0107|1|-|non-attack|0|0
 492|xsa0107|2|-|non-attack|0|0

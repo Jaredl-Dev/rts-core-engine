@@ -245,7 +245,9 @@ fn motion_of(bp: &LuaTable, motion_type: &str) -> LuaResult<(crate::engine::sim:
         brake,
         turn_rate: crate::engine::sim::math::from_lua(turn) * Fx::PI / Fx::from_num(180),
         elevation: fx(get("Elevation")?),
-        attack_elevation: fx(get("AttackElevation")?),
+        // `RUnitBlueprintPhysics::ComputeDerivedQuantities` (MohoEngine.dll
+        // 0x1010dceb): `Elevation` when left 0.
+        attack_elevation: Some(fx(get("AttackElevation")?)).filter(|a| *a != Fx::ZERO).unwrap_or(fx(get("Elevation")?)),
         winged,
         min_speed,
         lift,
