@@ -1,8 +1,10 @@
--- Scenario test (tests/scenarios.rs): a unit with the Repair command and no
--- build rate still helps the builder it guards. The base game's Cybran
--- build bot is one (`BuildRate = 0`; FAF's has 0.0001): its engineer sends
--- it out with IssueGuard on itself, and its beams come on from its
--- OnStartBuild. A tank (no Repair command) guards without helping.
+-- Scenario test (tests/scenarios.rs): a REPAIR-category unit with no build
+-- rate still helps the builder it guards; a unit without the category
+-- doesn't, whatever its build rate or command caps. Moho's guard task asks
+-- only for the category (MohoEngine.dll 0x101fda10; dev/probes
+-- probe_guardhelp). The base game's Cybran build bot relies on it
+-- (`BuildRate = 0`; FAF's has 0.0001): its engineer sends it out with
+-- IssueGuard on itself, and its beams come on from its OnStartBuild.
 rawset(_G, "ScenarioResult", { done = false, failures = {}, notes = {} })
 local function check(ok, msg) if not ok then table.insert(ScenarioResult.failures, msg) end end
 local function note(msg) table.insert(ScenarioResult.notes, msg) end
@@ -15,6 +17,10 @@ ForkThread(function()
     local builder = spawn('uel0105', 400, 600)
     local helper = spawn('uel0105', 400, 620)
     local tank = spawn('uel0201', 404, 620)
+    local rated = spawn('uel0201', 408, 620)
+    local capped = spawn('uel0201', 412, 620)
+    rated:SetBuildRate(10)
+    capped:AddCommandCap('RULEUCC_Repair')
     helper:SetBuildRate(0)
     local started = 0
     local onStart = helper.OnStartBuild
@@ -25,7 +31,7 @@ ForkThread(function()
     WaitTicks(2)
     IssueBuildMobile({ builder }, { 400.5, GetTerrainHeight(400.5, 594.5), 594.5 }, 'ueb0101', {})
     WaitTicks(5)
-    IssueGuard({ helper, tank }, builder)
+    IssueGuard({ helper, tank, rated, capped }, builder)
     local helping, moved
     for _ = 1, 200 do
         WaitTicks(1)
@@ -39,6 +45,8 @@ ForkThread(function()
     check(started == 1, 'its OnStartBuild ran once: ' .. started)
     check(site and helper:GetFocusUnit() == site, 'its focus is the structure')
     check(not tank:IsUnitState('Building') and tank:GetFocusUnit() == nil, 'the tank guards without helping')
+    check(not rated:IsUnitState('Building') and rated:GetFocusUnit() == nil, 'a tank given a build rate guards without helping')
+    check(not capped:IsUnitState('Building') and capped:GetFocusUnit() == nil, 'a tank given the Repair command guards without helping')
     local hp, sp = helper:GetPosition(), site and site:GetPosition()
     if sp then note(string.format('helper %.1f from the site', VDist2(hp[1], hp[3], sp[1], sp[3]))) end
     ScenarioResult.done = true
