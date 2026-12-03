@@ -62,7 +62,10 @@ impl<'a> Parser<'a> {
             while self.o < self.s.len() && self.s[self.o].is_ascii_whitespace() {
                 self.o += 1;
             }
-            if self.s[self.o..].starts_with(b"--") {
+            // `#` starts a line comment too in SupCom's Lua: the base
+            // game's blueprints use it (`StartColor = {...}, # R,G,B,A`),
+            // FAF's reformatted ones don't.
+            if self.s[self.o..].starts_with(b"--") || self.s.get(self.o) == Some(&b'#') {
                 while self.o < self.s.len() && self.s[self.o] != b'\n' {
                     self.o += 1;
                 }
@@ -558,6 +561,15 @@ EmitterBlueprint {
         let EffectBp::Trail(t) = EffectBp::parse(trail).unwrap() else { panic!() };
         assert_eq!((t.blend_mode, t.length, t.size), (0, 10.0, 0.12));
         assert_eq!(lifetime_ticks(beam), Some(3.0));
+    }
+
+    /// The base game's blueprints (LOUD and the campaign read them, FAF
+    /// ships reformatted copies) end lines with `#` comments.
+    #[test]
+    fn parses_hash_comments() {
+        let beam = "# build beam\nBeamBlueprint {\n    Lifetime = 2,\n    TextureName = '/textures/particles/beam_disruptor.dds', -- '#' in a string stays\n    Thickness = 0.025,\n    StartColor = {x=0.2,y=0.2,z=1,w=0.3}, # R,G,B,A\n    EndColor = {x=0.2,y=0.2,z=1,w=0.3}, # R,G,B,A\n    Length = 8,\n}";
+        let EffectBp::Beam(b) = EffectBp::parse(beam).unwrap() else { panic!() };
+        assert_eq!((b.length, b.thickness, b.start_color), (8.0, 0.025, [0.2, 0.2, 1.0, 0.3]));
     }
 
     /// Every FAF effect blueprint parses. Fails without the FAF checkout

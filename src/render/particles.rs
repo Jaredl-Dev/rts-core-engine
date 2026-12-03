@@ -829,7 +829,9 @@ impl Particles {
         let tx = self.done_tx.clone();
         rayon::spawn(move || {
             let _s = rts_core_engine::prof_span!("load effect blueprint");
-            let bp = vfs.read().ok().and_then(|v| v.read(&path).ok()).and_then(|b| EffectBp::parse(&String::from_utf8_lossy(&b)).ok());
+            let bp = vfs.read().ok().and_then(|v| v.read(&path).ok()).and_then(|b| {
+                EffectBp::parse(&String::from_utf8_lossy(&b)).inspect_err(|e| tracing::warn!(path = %path, "effect blueprint doesn't parse (not drawn): {e}")).ok()
+            });
             let _ = tx.send(Done::Blueprint(i, bp));
         });
         None
