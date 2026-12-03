@@ -411,6 +411,11 @@ fn auto_land() {
 }
 
 #[test]
+fn auto_initiate_events() {
+    scenario("auto_initiate_events", 200);
+}
+
+#[test]
 fn land_bodies() {
     scenario("land_bodies", 800);
 }

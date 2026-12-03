@@ -1036,6 +1036,24 @@ impl Weapons {
         count_ignored(m, world);
     }
 
+    /// An attack order a weapon started itself (`AutoInitiateAttackCommand`,
+    /// `api::weapon`) whose target is already in range: moho's attack task
+    /// runs as the order is given and sets the desired target in the same
+    /// tick ([`reset_to_desired`] on each of the unit's weapons), so the
+    /// weapon that found the target hears `OnGotTarget`, `OnLostTarget` (and
+    /// a `NeedPrep` weapon `OnGotTarget` again) in one tick and takes the
+    /// target back on the next. Real game (`probe_tgt_autoinit`,
+    /// `probe_tgt_bandidle`): a gunship and Novaxes, both events at T+1 of
+    /// the target appearing, the target again at T+2. Appends the events.
+    pub fn desire(&mut self, unit: EntityId, target: WeaponTarget, world: &EntityWorld, out: &mut Vec<WeaponEvent>) {
+        let start = self.list.partition_point(|w| w.unit < unit);
+        let end = start + self.list[start..].partition_point(|w| w.unit == unit);
+        for w in &mut self.list[start..end] {
+            let index = w.index;
+            reset_to_desired(w, target, world, |kind| out.push(WeaponEvent { unit, index, kind }));
+        }
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = &WeaponState> {
         self.list.iter()
     }
@@ -1471,6 +1489,32 @@ fn advance(
 /// One weapon's tick (pure apart from `w`); returns up to two events in
 /// order: a target change, then fire.
 #[allow(clippy::too_many_arguments)]
+/// The unit's desired target was set (moho's `SetDesiredTarget`,
+/// MohoEngine.dll 0x101c4840): the weapon drops its target
+/// (`SetTarget(empty)`, so `OnLostTarget` when it had one) and a `NeedPrep`
+/// weapon hears `OnGotTarget` when the desired target is a point or a live
+/// entity. The target task takes the desired target on its next run.
+fn reset_to_desired(w: &mut WeaponState, desired: WeaponTarget, world: &EntityWorld, mut push: impl FnMut(WeaponEventKind)) {
+    // A target an earlier order forced halts fire first, as when an order
+    // re-points ([`advance_target`]).
+    if w.target_from_order && w.target.is_some() {
+        push(WeaponEventKind::HaltFire);
+    }
+    if w.target.take().is_some() {
+        w.target_from_order = false;
+        w.check_countdown = 0;
+        push(WeaponEventKind::LostTarget);
+    }
+    let valid = match desired {
+        WeaponTarget::Entity(id) => world.get(id).is_some_and(|e| !e.destroyed),
+        WeaponTarget::Ground(_) => true,
+    };
+    if w.need_prep && valid {
+        push(WeaponEventKind::Prep);
+    }
+    w.order_seen = Some(desired);
+}
+
 fn advance_target(
     w: &mut WeaponState,
     world: &EntityWorld,
@@ -1674,8 +1718,9 @@ fn advance_target(
     let order_reset = desired.is_some() && seen.is_none();
     w.order_seen = desired;
     if order_reset {
-        // A target an earlier order forced halts fire first, as when an
-        // order re-points (below).
+        // The same reset as [`reset_to_desired`] (inline: the closures above
+        // borrow parts of `w`). A target an earlier order forced halts fire
+        // first, as when an order re-points (below).
         if w.target_from_order && w.target.is_some() {
             push(&mut events, WeaponEventKind::HaltFire);
         }
@@ -2948,6 +2993,42 @@ mod tests {
             }
         }
         assert_eq!(fired, vec![20, 30], "first shot as the stun ends, then every reload");
+    }
+
+    /// An attack order a weapon started itself, its target in range: the
+    /// reset comes in the tick the target was found ([`Weapons::desire`]),
+    /// and the next step takes the target back with `OnGotTarget` alone
+    /// (real game `probe_tgt_autoinit` / `probe_tgt_bandidle`: got, lost and
+    /// a Novax's prep at T+1, got at T+2; ours had the reset a tick later).
+    #[test]
+    fn a_self_started_attack_resets_the_weapon_at_once() {
+        for need_prep in [false, true] {
+            let mut w = EntityWorld::default();
+            let me = unit(&mut w, 1, 0.0, 0.0);
+            let near = unit(&mut w, 2, 5.0, 0.0);
+            let mut ws = Weapons::default();
+            gun(&mut ws, me);
+            ws.get_mut(me, 1).need_prep = need_prep;
+            let mut out = Vec::new();
+            step(&mut ws, &w, None, None, &mut out);
+            assert!(out.iter().any(|e| e.kind == WeaponEventKind::GotTarget), "{out:?}");
+            out.clear();
+            ws.desire(me, WeaponTarget::Entity(near), &w, &mut out);
+            let kinds: Vec<_> = out.iter().map(|e| e.kind).collect();
+            if need_prep {
+                assert_eq!(kinds, [WeaponEventKind::LostTarget, WeaponEventKind::Prep]);
+            } else {
+                assert_eq!(kinds, [WeaponEventKind::LostTarget]);
+            }
+            assert_eq!(ws.get(me, 1).unwrap().target, None);
+            // The order, in range, on the next step: no second reset.
+            ws.ordered.insert(me, OrderedTarget { target: WeaponTarget::Entity(near), silo: None, overcharge: None, in_range: true });
+            out.clear();
+            step(&mut ws, &w, None, None, &mut out);
+            let kinds: Vec<_> = out.iter().map(|e| e.kind).filter(|k| !matches!(k, WeaponEventKind::StartTracking | WeaponEventKind::StopTracking | WeaponEventKind::Fire)).collect();
+            assert_eq!(kinds, [WeaponEventKind::GotTarget]);
+            assert_eq!(ws.get(me, 1).unwrap().target, Some(WeaponTarget::Entity(near)));
+        }
     }
 
     /// MohoEngine.dll 0x101c48f1: an attack order runs a `NeedPrep` weapon's
