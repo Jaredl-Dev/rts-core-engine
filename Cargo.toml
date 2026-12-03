@@ -157,6 +157,7 @@ bytemuck = { version = "1.25.2", features = ["derive"] }
 png = "0.18.1"
 clap = { version = "4.6.1", features = ["derive"] }
 texpresso = { version = "2.0.2", features = ["rayon"] }
+bcdec_rs = "0.2.1"
 # Process memory (the status bar, Tracy plots).
 memory-stats = "1.2.0"
 # LAN / direct-connect multiplayer (src/net): our own reliable, ordered

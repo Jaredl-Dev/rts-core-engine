@@ -28,7 +28,8 @@ Every dependency in `Cargo.toml` and what it's for. Keep this in step when addin
 | `memmap2` | Memory-mapped sound banks (streamed banks page in as they play) |
 | `walkdir` | Walking folder mounts and sound folders |
 | `globset` | Glob patterns over VFS paths |
-| `texpresso` | Decoding DXT textures where the GPU has no BC support |
+| `texpresso` | Decoding DXT textures where the GPU has no BC support, and re-encoding generated DXT mip levels |
+| `bcdec_rs` | Decoding BC7 textures (mods' DX10 `.dds`) where the GPU has no BC support, or to generate missing mips: small, pure Rust, no dependencies; `texpresso` stops at BC5 |
 | `png` | Screenshots, and PNG textures |
 | `serde`, `postcard` | Keyframe and replay serialisation |
 | `serde_json` | The Lua debugger's Debug Adapter Protocol messages (`engine::lua::debugger`) |

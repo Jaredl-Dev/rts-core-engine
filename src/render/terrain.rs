@@ -243,17 +243,19 @@ fn load(vfs: &RwLock<Vfs>, path: &str, bc: bool) -> std::io::Result<Loaded> {
             tracing::warn!("map texture {p}: {e}");
             failures.lock().unwrap().push(format!("map texture {p}: {e}"));
         };
-        let (b, fingerprint) = {
-            let vfs = vfs.read().ok()?;
-            match vfs.read(p) {
-                Ok(b) => (b, vfs.fingerprint(p)),
-                Err(e) => {
-                    fail(e.to_string());
-                    return None;
-                }
-            }
+        // A mod's `X.bc7.dds` beside `X.dds` stands in for it, unless it
+        // won't read.
+        let read = |p: &str| -> std::io::Result<(dds::Texture, Option<u64>)> {
+            let vfs = vfs.read().map_err(|_| std::io::Error::other("vfs lock poisoned"))?;
+            let b = vfs.read(p)?;
+            Ok((dds::read(&b, bc)?, vfs.fingerprint(p)))
         };
-        let mut t = dds::read(&b, bc).map_err(|e| fail(e.to_string())).ok()?;
+        let bc7 = vfs.read().ok().and_then(|v| dds::bc7_override(&v, p));
+        let loaded = bc7.as_deref().and_then(|q| read(q).map_err(|e| tracing::warn!("map texture {q}: {e}, using {p}")).ok().map(|r| (r, q)));
+        let ((mut t, fingerprint), p) = match loaded {
+            Some(l) => l,
+            None => (read(p).map_err(|e| fail(e.to_string())).ok()?, p),
+        };
         let slot = super::texture_load::mip_cache().and_then(|c| super::texture_load::MipSlot::new(c, fingerprint, p, false, bc));
         super::texture_load::fill_mips(&mut t, false, bc, &format!("map texture {p}"), slot);
         Some(t)
@@ -1341,6 +1343,7 @@ fn upload_cube(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, faces: &
         dds::Format::Bc1 => F::Bc1RgbaUnorm,
         dds::Format::Bc2 => F::Bc2RgbaUnorm,
         dds::Format::Bc3 => F::Bc3RgbaUnorm,
+        dds::Format::Bc7 => F::Bc7RgbaUnorm,
         dds::Format::Rgba8 => F::Rgba8Unorm,
         dds::Format::Bgra8 => F::Bgra8Unorm,
     };

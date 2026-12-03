@@ -2923,6 +2923,11 @@ fn strategic_icon_transparent_texels_draw_nothing() {
 
 /// Every mip level of `view`'s texture, read back from the GPU.
 fn texture_levels(h: &Harness, view: &wgpu::TextureView) -> Vec<Vec<u8>> {
+    device_texture_levels(&h.device, &h.queue, view)
+}
+
+/// [`texture_levels`] on any device.
+fn device_texture_levels(device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView) -> Vec<Vec<u8>> {
     let tex = view.texture();
     let block = tex.format().block_copy_size(None).expect("a copyable format");
     let (bw, bh) = tex.format().block_dimensions();
@@ -2931,21 +2936,54 @@ fn texture_levels(h: &Harness, view: &wgpu::TextureView) -> Vec<Vec<u8>> {
             let size = tex.size().mip_level_size(l, wgpu::TextureDimension::D2);
             let (cols, rows) = (size.width.div_ceil(bw), size.height.div_ceil(bh));
             let row = (cols * block).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-            let buffer = h.device.create_buffer(&wgpu::BufferDescriptor { label: Some("readback"), size: u64::from(row * rows), usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
-            let mut enc = h.device.create_command_encoder(&Default::default());
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some("readback"), size: u64::from(row * rows), usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+            let mut enc = device.create_command_encoder(&Default::default());
             enc.copy_texture_to_buffer(
                 wgpu::TexelCopyTextureInfo { texture: tex, mip_level: l, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
                 wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(rows) } },
                 wgpu::Extent3d { width: cols * bw, height: rows * bh, depth_or_array_layers: 1 },
             );
-            h.queue.submit([enc.finish()]);
+            queue.submit([enc.finish()]);
             let slice = buffer.slice(..);
             slice.map_async(wgpu::MapMode::Read, |_| {});
-            let _ = h.device.poll(wgpu::PollType::wait_indefinitely());
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
             let data = slice.get_mapped_range();
             (0..rows).flat_map(|y| data[(y * row) as usize..(y * row + cols * block) as usize].to_vec()).collect()
         })
         .collect()
+}
+
+/// A BC7 `.dds` (DX10 header, a chain down to a block, as BC7 writers leave it) is
+/// streamed straight to the GPU as BC7, sRGB or not as asked, holding what
+/// the old path uploads; on a GPU without BC it's declined (decoded
+/// instead, to RGBA).
+#[test]
+fn bc7_textures_stream_as_stored() {
+    use rts_core_engine::engine::assets::{dds, mips};
+    let Some((device, queue)) = device() else { return };
+    let (w, h) = (64u32, 32u32);
+    let rgba: Vec<u8> = (0..w * h).flat_map(|i| [(i % w * 4) as u8, (i / w * 8) as u8, 90, 255]).collect();
+    let mut t = dds::read(&dds::write(&dds::Texture { width: w, height: h, format: dds::Format::Rgba8, levels: vec![rgba] }), false).unwrap();
+    mips::complete(&mut t, false);
+    let levels: Vec<Vec<u8>> = t.levels.iter().enumerate().take(mips::full_chain(dds::Format::Bc7, w, h)).map(|(l, px)| mips::encode_bc7(px, (w >> l).max(1), (h >> l).max(1))).collect();
+    let bytes = dds::write(&dds::Texture { width: w, height: h, format: dds::Format::Bc7, levels });
+    assert_eq!(&bytes[84..88], b"DX10");
+    let bc = device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
+    for srgb in [true, false] {
+        let mut enc = device.create_command_encoder(&Default::default());
+        let new = super::texture_load::stream(&device, &mut enc, &mut std::io::Cursor::new(&bytes), srgb, bc, "bc7").unwrap();
+        queue.submit([enc.finish()]);
+        let Some(new) = new else {
+            assert!(!bc, "a BC7 texture wasn't streamed on a GPU with BC");
+            let decoded = super::models::upload_texture(&device, &queue, &dds::read(&bytes, false).unwrap(), srgb, "decoded").expect("decoded upload");
+            assert_eq!(decoded.texture().mip_level_count(), 4);
+            continue;
+        };
+        assert_eq!(new.texture().format(), if srgb { wgpu::TextureFormat::Bc7RgbaUnormSrgb } else { wgpu::TextureFormat::Bc7RgbaUnorm });
+        let old = super::models::upload_texture(&device, &queue, &dds::read(&bytes, true).unwrap(), srgb, "old").expect("old upload");
+        assert_eq!(new.texture().mip_level_count(), 4, "64x32 to 8x4");
+        assert!(device_texture_levels(&device, &queue, &old) == device_texture_levels(&device, &queue, &new), "levels differ");
+    }
 }
 
 /// A texture streamed from its file into GPU memory (`texture_load`) holds
