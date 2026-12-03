@@ -2971,7 +2971,7 @@ fn bc7_textures_stream_as_stored() {
     let bc = device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
     for srgb in [true, false] {
         let mut enc = device.create_command_encoder(&Default::default());
-        let new = super::texture_load::stream(&device, &mut enc, &mut std::io::Cursor::new(&bytes), srgb, bc, "bc7").unwrap();
+        let new = super::texture_load::stream(&device, &mut enc, &mut std::io::Cursor::new(&bytes), srgb, bc, 0, "bc7").unwrap();
         queue.submit([enc.finish()]);
         let Some(new) = new else {
             assert!(!bc, "a BC7 texture wasn't streamed on a GPU with BC");
@@ -3028,6 +3028,45 @@ fn streamed_textures_match_the_old_upload() {
     assert!(checked >= 4, "only {checked} of the test textures were found");
 }
 
+/// `ren_MipSkipLevels`: a texture loaded skipping levels is the full one
+/// without its largest, streamed or decoded (32-bit BGRA, decoded the old
+/// way), and the skip never takes a BC texture below a whole block.
+#[test]
+fn skipped_mips_are_the_full_textures_smaller_levels() {
+    use rts_core_engine::engine::assets::dds;
+    let Some(mut h) = Harness::new(None, false, None) else { return };
+    h.ticks(1);
+    h.frame();
+    let vfs = h.scene.vfs().expect("vfs").clone();
+    let mut checked = 0;
+    for path in ["/units/uel0201/uel0201_albedo.dds", "/units/xsl0401/xsl0401_normalsts.dds", "/units/dra0202/dra0202_specteam.dds"] {
+        let Ok(bytes) = vfs.read().unwrap().read(path) else { continue };
+        let full = dds::read(&bytes, true).unwrap();
+        let whole = texture_levels(&h, &super::models::upload_texture(&h.device, &h.queue, &full, true, "full").expect("full"));
+        for skip in [1, 2] {
+            let mut enc = h.device.create_command_encoder(&Default::default());
+            let streamed = super::texture_load::load_into(&h.device, &h.queue, &mut enc, &vfs.read().unwrap(), path, true, true, skip, "skipped").expect("skipped load");
+            h.queue.submit([enc.finish()]);
+            assert_eq!(streamed.texture().width(), full.width >> skip, "{path} skip {skip}");
+            let mut levels = texture_levels(&h, &streamed);
+            if streamed.texture().format() == wgpu::TextureFormat::Bgra8UnormSrgb {
+                levels.iter_mut().flat_map(|l| l.chunks_exact_mut(4)).for_each(|p| p.swap(0, 2));
+            }
+            assert!(levels == whole[skip as usize..], "{path} skip {skip}: streamed levels differ");
+            let mut decoded = full.clone();
+            super::texture_load::skip_levels(&mut decoded, skip);
+            let decoded = texture_levels(&h, &super::models::upload_texture(&h.device, &h.queue, &decoded, true, "decoded").expect("decoded"));
+            assert!(decoded == whole[skip as usize..], "{path} skip {skip}: decoded levels differ");
+        }
+        checked += 1;
+    }
+    assert!(checked >= 2, "only {checked} of the test textures were found");
+    // An 8x8 BC1 with levels 8, 4: skipping 2 stops at 4 (the next would be 2x2).
+    assert_eq!(super::texture_load::skip_for(dds::Format::Bc1, [(8, 8), (4, 4)].into_iter(), 2), 1);
+    assert_eq!(super::texture_load::skip_for(dds::Format::Bgra8, [(8, 8), (4, 4), (2, 2), (1, 1)].into_iter(), 2), 2);
+    assert_eq!(super::texture_load::skip_for(dds::Format::Bc3, [(8, 8)].into_iter(), 3), 0);
+}
+
 /// A texture stored without mips gets its levels generated, and a second
 /// load streams them from the mip cache: the same levels on the GPU, with
 /// nothing generated again.
@@ -3050,7 +3089,7 @@ fn cached_mips_upload_as_generated() {
         }
         let load = |h: &Harness| {
             let mut encoder = h.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-            let view = super::texture_load::load_with_cache(&h.device, &h.queue, &mut encoder, &vfs, path, true, true, "test", Some(&cache)).expect("load");
+            let view = super::texture_load::load_with_cache(&h.device, &h.queue, &mut encoder, &vfs, path, true, true, 0, "test", Some(&cache)).expect("load");
             h.queue.submit([encoder.finish()]);
             view
         };
@@ -3079,12 +3118,12 @@ fn shared_textures_load_once() {
     let vfs = vfs.read().unwrap();
     let cache = super::texture_load::Cache::default();
     let path = "/units/uel0201/uel0201_albedo.dds";
-    let a = cache.load(&h.device, &h.queue, &vfs, path, true, true, "a").expect("loads");
-    let b = cache.load(&h.device, &h.queue, &vfs, path, true, true, "b").expect("loads");
-    let linear = cache.load(&h.device, &h.queue, &vfs, path, false, true, "c").expect("loads");
+    let a = cache.load(&h.device, &h.queue, &vfs, path, true, true, 0, "a").expect("loads");
+    let b = cache.load(&h.device, &h.queue, &vfs, path, true, true, 0, "b").expect("loads");
+    let linear = cache.load(&h.device, &h.queue, &vfs, path, false, true, 0, "c").expect("loads");
     assert!(a.texture() == b.texture());
     assert!(a.texture() != linear.texture());
-    assert!(cache.load(&h.device, &h.queue, &vfs, "/no/such.dds", true, true, "d").is_none());
+    assert!(cache.load(&h.device, &h.queue, &vfs, "/no/such.dds", true, true, 0, "d").is_none());
 }
 
 /// A terrain change (a structure flattening its footprint) applied in

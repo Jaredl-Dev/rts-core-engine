@@ -921,6 +921,7 @@ fn update_ui(s: &mut RenderState, dt: f32) {
                     });
                     s.ui_booting = Some(vm);
                     crate::render::console::apply_displays(s);
+                    crate::render::console::apply_texture_detail(s);
                     let Some(vm) = s.ui_booting.take() else { return };
                     s.decide_second_head(option.as_deref());
                     let head1 = match (&s.second, &s.second_wanted) {
