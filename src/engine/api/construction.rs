@@ -11,11 +11,14 @@
 //! Per tick (after economy and movement, so builders are in range and the
 //! economy has decided how much of each builder's request it served):
 //! 1. Start: a builder whose current order is a build, in range of the site
-//!    (to the footprint's edge, moho's build distance), with no job yet,
+//!    (to the footprint's edge, moho's build distance) and, on the ground,
+//!    (all but) stopped, with no job yet,
 //!    spawns the target as a fresh construction (fraction 0,
 //!    health 1, `OnStartBeingBuilt`) and gets `OnStartBuild(target, order)`;
 //!    FAF's script then sets the builder's consumption. A site with props
-//!    to reclaim or units standing in the footprint is cleared first: every
+//!    to reclaim or units standing in the footprint is cleared first: the
+//!    builder reclaims the props from where it stands, under the build
+//!    order (dev/probes probe_rf_site); every
 //!    unit in the footprint is ordered out and the start holds until the
 //!    units are clear (but not past [`WALK_OUT_PATIENCE`] ticks of a unit
 //!    that cannot move: the build starts around it).
@@ -293,6 +296,21 @@ fn inside_structure(lua: &Lua, builder: EntityId, p: FxVec3) -> bool {
         })
 }
 
+/// The speed (world units a second) under which a surface builder in range
+/// counts as stopped and starts its mobile build ([`settled`]): the real
+/// game's earliest start was at 0.46.
+const SETTLED_SPEED: Fx = Fx::from_bits(1 << 31);
+
+/// Whether a builder in range of its mobile build has (all but) stopped, so
+/// it may start: the real game's `OnStartBuild` comes as the unit reaches
+/// `Stopped`, once 3 ticks before at 0.46 a second (dev/probes
+/// probe_rf_combat D); ours started at the range's edge still braking
+/// (0.5-1.4 a second), its walk animation frozen while it slid on. Aircraft
+/// build hovering. Clearing the site (props, units) doesn't wait for this.
+fn settled(lua: &Lua, builder: EntityId) -> bool {
+    entity::world(lua).get(builder).and_then(|e| e.unit.as_deref()).is_none_or(|u| u.layer == crate::engine::sim::layer::Layer::Air || u.motion_state.speed.abs() <= SETTLED_SPEED)
+}
+
 /// A build order the builder could start now: (order kind, command, blueprint,
 /// site), if its current order is a build and it's in range. A mobile build
 /// is in range as moho's `CUnitMobileBuildTask` (MohoEngine.dll 0x101e30ac..
@@ -328,6 +346,11 @@ fn ready_to_start(lua: &Lua, builder: EntityId) -> LuaResult<Option<(BuildOrder,
             let CommandTarget::Ground(target) = cmd.target else { return Ok(None) };
             let (Some(r), p) = (reach, site) else { return Ok(None) };
             let target = snap_site(lua, &bp, target)?;
+            let (command, checked) = (cmd.id, cmd.site_checked);
+            drop(commands);
+            if !checked && !site_still_buildable(lua, builder, command, &bp, target)? {
+                return Ok(None);
+            }
             // Measured to the site whether or not another builder of the
             // order has started the structure there.
             let r = r + skirt_max(lua, &bp)?;
@@ -338,7 +361,7 @@ fn ready_to_start(lua: &Lua, builder: EntityId) -> LuaResult<Option<(BuildOrder,
             // `detached` walk, 7.2 from a site in reach at 8; `rolled`,
             // outside the factory, builds where it stands).
             let in_range = dx.saturating_mul(dx).saturating_add(dz.saturating_mul(dz)) <= r.saturating_mul(r) && !inside_structure(lua, builder, p);
-            Ok(in_range.then_some((BuildOrder::Mobile, cmd.id, bp, target)))
+            Ok(in_range.then_some((BuildOrder::Mobile, command, bp, target)))
         }
         // Factories build at their build attach bone (else their origin);
         // FAF's script attaches and rolls the unit off.
@@ -347,6 +370,34 @@ fn ready_to_start(lua: &Lua, builder: EntityId) -> LuaResult<Option<(BuildOrder,
         CommandKind::Upgrade => Ok(Some((BuildOrder::Upgrade, cmd.id, bp, site))),
         _ => Ok(None),
     }
+}
+
+/// A mobile build order's site checked once, when the order first comes up
+/// for a builder (before it walks): one where the structure can't go
+/// (`build::can_build_at`: off a deposit, too steep, under water, on
+/// another structure) is dropped with `OnFailedToBuild` and the builder
+/// never moves. The real game queues such an order and drops it the next
+/// tick, the engineer still (dev/probes probe_rf_place C: an extractor 2
+/// and 3 cells off its deposit, `OnFailedToBuild` at t=1; a naval factory
+/// on land, t=2). A site where the order's structure was already started
+/// (a shared order, or an unfinished one taken up again) passes. False:
+/// dropped.
+fn site_still_buildable(lua: &Lua, builder: EntityId, command: CommandId, bp: &str, site: FxVec3) -> LuaResult<bool> {
+    let started = lua.app_data_ref::<Builds>().is_some_and(|b| b.0.values().any(|j| j.command == command));
+    if started || unfinished_at(lua, builder, bp, site).is_some() || crate::engine::api::build::can_build_at(lua, bp, site)? {
+        if let Some(c) = lua.app_data_mut::<Commands>().expect("Commands").get_mut(command) {
+            c.site_checked = true;
+        }
+        return Ok(true);
+    }
+    if let Some(obj) = object(lua, builder)? {
+        UnitCallbacks::on_failed_to_build(lua, &obj, "unit")?;
+    }
+    let mut c = lua.app_data_mut::<Commands>().expect("Commands");
+    if c.current(builder).is_some_and(|cmd| cmd.id == command) {
+        c.pop_front(builder);
+    }
+    Ok(false)
 }
 
 /// Props obstructing a structure's footprint at `site` (blueprint category
@@ -571,23 +622,22 @@ fn clear_units(lua: &Lua, builder: EntityId, bp: &str, site: FxVec3) -> LuaResul
     Ok(held)
 }
 
-/// A builder at its site with props in the way gets an order to reclaim
-/// each ahead of the build (as moho's engineers clear the site), and units
-/// standing in the footprint are ordered out; the build waits until the site
-/// is clear. True if it did any clearing.
-fn clear_site(lua: &Lua, builder: EntityId, bp: &str, site: FxVec3) -> LuaResult<bool> {
+/// A builder in range of its site with props in the way reclaims them from
+/// where it stands, one after another, under the build order (no orders
+/// queued, no walking: `reclaim::clear_site_prop`), and units standing in
+/// the footprint are ordered out; the build waits until the site is clear.
+/// True if it did any clearing.
+fn clear_site(lua: &Lua, builder: EntityId, command: CommandId, bp: &str, site: FxVec3) -> LuaResult<bool> {
     let units = clear_units(lua, builder, bp, site)?;
     let mut props = site_obstructions(lua, bp, site)?;
     // A wreck it rebuilds (`RebuildBonusIds`) right there isn't reclaimed.
     if let Some(wreck) = rebuild_wreck(lua, bp, site)? {
         props.retain(|&p| p != wreck);
     }
-    if !props.is_empty() {
-        let mut c = lua.app_data_mut::<Commands>().expect("Commands");
-        // Front of the queue, so the first prop goes last.
-        for &p in props.iter().rev() {
-            c.issue_front(builder, CommandKind::Reclaim, CommandTarget::Entity(p), None, 0);
-        }
+    // Reclaimed in place under the build order, one at a time
+    // (`reclaim::clear_site_prop`).
+    if let Some(&first) = props.first() {
+        crate::engine::api::reclaim::clear_site_prop(lua, builder, first, command)?;
     }
     Ok(units || !props.is_empty())
 }
@@ -787,6 +837,14 @@ fn start(lua: &Lua, builder: EntityId, order: BuildOrder, command: CommandId, gu
     };
     let target_obj = crate::engine::api::unit::spawn_unit_built_by(lua, &bp, army, site, facing, Some(&builder_obj))?;
     let target = entity::entity_id(&target_obj)?;
+    // An upgrade's new structure is `BeingUpgraded` until finished: moho's
+    // interface won't select it (`UISelectionByCategory` MohoEngine.dll
+    // 0x1042b656, box and click selection test the same state), so a
+    // category selection picks the old structures, not their shells
+    // (`probe_rf_visual3`: 3 upgrading extractors, not 6).
+    if order == BuildOrder::Upgrade {
+        set_state(lua, target, "BeingUpgraded", true);
+    }
     if bonus > 0.0 {
         // (Inferred) a bonus is a head start on the construction.
         if let Some(t) = entity::world(lua).get_mut(target) {
@@ -1243,7 +1301,7 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
                 // Props in the way (tree groups, rocks): reclaim them first;
                 // units standing in the footprint: order them out (the
                 // builder itself walks clear before starting).
-                if order == BuildOrder::Mobile && clear_site(lua, builder, &bp, site)? {
+                if order == BuildOrder::Mobile && (clear_site(lua, builder, command, &bp, site)? || !settled(lua, builder)) {
                     continue;
                 }
                 if under_cap(lua, builder, order, command, &bp, &mut caps)? {
@@ -2258,6 +2316,7 @@ fn finish_target(lua: &Lua, target: EntityId, target_obj: &LuaTable, builder_obj
     }
     crate::engine::api::unit_stats::unit_finished(lua, target)?;
     set_state(lua, target, "BeingBuilt", false);
+    set_state(lua, target, "BeingUpgraded", false);
     let layer = entity::world(lua).get(target).and_then(|e| e.unit.as_deref().map(|u| u.layer)).unwrap_or_default();
     UnitCallbacks::on_stop_being_built(lua, target_obj, "unit", Some(Obj::new(builder_obj.clone())), layer)?;
     crate::engine::api::adjacency::on_finished(lua, target)

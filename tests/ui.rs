@@ -1462,6 +1462,41 @@ fn build_restrictions_lock_tech_tabs() {
     assert_eq!(tabs(&vm), (false, false, true, true));
 }
 
+/// An upgrading extractor selected before the sim's details of it came
+/// (they come a snapshot after the selection): the construction panel
+/// first guesses from its blueprint and opens the construction tab; once
+/// the details show the upgrade it is announced as a new selection, so
+/// FAF opens the selection tab with construction disabled, as the real
+/// game does at once (`probe_rf_visual2` `mex-sel-m2-live`).
+#[test]
+fn selection_announced_again_when_its_details_come() {
+    use rts_core_engine::engine::sim::command::CommandKind;
+    use rts_core_engine::engine::snapshot::UnitDetail;
+    use rts_core_engine::ui::UnitInfo;
+    let Some(vm) = vm() else { return };
+    vm.set_screen(800.0, 600.0).unwrap();
+    vm.set_focus_army(1).unwrap();
+    vm.set_armies(&[rts_core_engine::engine::snapshot::ArmyInfo { index: 1, name: "ARMY_1".into(), nickname: "Player".into(), faction: 1, human: true, civilian: false }]).unwrap();
+    vm.start_hud().expect("game interface");
+    for _ in 0..362 {
+        vm.frame(1.0 / 60.0).unwrap();
+    }
+    let mex = |detail: Option<UnitDetail>| UnitInfo { id: 5, blueprint: "ueb1202".into(), army: 1, health: 1.0, max_health: 100.0, build_rate: 0.0, build: 1.0, position: [400.0, 20.0, 600.0], work: 0.5, shield: 0.0, detail };
+    vm.update_units(&[mex(None)]).unwrap();
+    vm.take_selection_request().unwrap();
+    vm.set_selection(&[5]).unwrap();
+    let tabs = |vm: &UserVm| -> (bool, bool) {
+        vm.lua().load("local c = import('/lua/ui/game/construction.lua').controls return c.constructionTab:IsChecked(), c.selectionTab:IsChecked()").eval().unwrap()
+    };
+    assert_eq!(tabs(&vm), (true, false), "(construction, selection) before the details");
+    let upgrading = UnitDetail { id: 5, commands: vec![(CommandKind::Upgrade as u8, Some("ueb1302".into()), 1, [400.0, 20.0, 600.0])], ..Default::default() };
+    assert!(vm.update_units(&[mex(Some(upgrading.clone()))]).unwrap());
+    vm.refresh_selection().unwrap();
+    assert_eq!(tabs(&vm), (false, true), "(construction, selection) once they came");
+    // Later changes are refreshes of the same selection.
+    assert!(!vm.update_units(&[mex(Some(upgrading))]).unwrap());
+}
+
 /// `GetUnitCommandData` over a mixed selection: the union of the
 /// blueprints' command and toggle caps (sorted, each once), and what every
 /// one of them can build (the real game: engineer + tank or engineer +
@@ -1518,6 +1553,62 @@ fn unit_command_data_unions_the_selection() {
         .eval()
         .unwrap();
     assert!(ok, "{why}");
+}
+
+/// `GetUnitCommandData` for a structure with upgrades queued offers what
+/// the last upgrade's structure builds, less that structure itself, not
+/// its own buildables: a T2 extractor upgrading to T3 offers nothing (the
+/// real game's selection tab, construction disabled: `probe_rf_visual3`), a
+/// T1 radar with T2 and T3 queued nothing, a T1 factory upgrading T2 units.
+/// Idle, the extractor offers its T3 upgrade; a factory building units
+/// offers its own.
+#[test]
+fn unit_command_data_of_an_upgrading_structure() {
+    use rts_core_engine::engine::sim::command::CommandKind;
+    use rts_core_engine::engine::snapshot::UnitDetail;
+    use rts_core_engine::ui::UnitInfo;
+    let Some(vm) = vm() else { return };
+    let info = |id: u32, bp: &str, commands: Vec<(CommandKind, &str)>| UnitInfo {
+        id,
+        blueprint: bp.into(),
+        army: 1,
+        health: 1.0,
+        max_health: 100.0,
+        build_rate: 0.0,
+        build: 1.0,
+        position: [0.0; 3],
+        work: 0.0,
+        shield: 0.0,
+        detail: Some(UnitDetail { id, commands: commands.into_iter().map(|(k, b)| (k as u8, Some(b.to_string()), 1, [0.0; 3])).collect(), ..Default::default() }),
+    };
+    vm.update_units(&[
+        info(1, "ueb1202", vec![]),
+        info(2, "ueb1202", vec![(CommandKind::Upgrade, "ueb1302")]),
+        info(3, "ueb3101", vec![(CommandKind::Upgrade, "ueb3201"), (CommandKind::Upgrade, "ueb3104")]),
+        info(4, "ueb0101", vec![(CommandKind::Upgrade, "ueb0201")]),
+        info(5, "ueb0101", vec![(CommandKind::BuildFactory, "uel0201")]),
+    ])
+    .unwrap();
+    let got: String = vm
+        .lua()
+        .load(
+            r#"
+            local function list(id)
+                local _, _, c = GetUnitCommandData({ __engine_unit(id) })
+                local l = EntityCategoryGetUnitList(c) or {}
+                table.sort(l)
+                return table.concat(l, ',')
+            end
+            local function has(id, bp)
+                local _, _, c = GetUnitCommandData({ __engine_unit(id) })
+                return tostring(EntityCategoryContains(c, bp))
+            end
+            return table.concat({ list(1), list(2), list(3), has(4, 'uel0202'), has(4, 'uel0201'), has(4, 'ueb0201'), has(5, 'uel0201') }, ' | ')
+            "#,
+        )
+        .eval()
+        .unwrap();
+    assert_eq!(got, "ueb1302 |  |  | true | true | false | true");
 }
 
 /// `GetUnitCommandData` gives a unit's caps as a script has changed them

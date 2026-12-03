@@ -57,6 +57,157 @@ fn migrate_profiles(lua: &Lua) -> LuaResult<()> {
     .exec()
 }
 
+/// Interface options [`import_faf`] leaves alone: the display, graphics
+/// and API settings (FAF's options "video" group: the engine sets up its
+/// own window and renderer) and `ui_scale` (the engine scales by the
+/// window's own scale factor, or `--ui-scale`).
+const NOT_IMPORTED: &[&str] = &[
+    "primary_adapter",
+    "secondary_adapter",
+    "lock_fullscreen_cursor_to_window",
+    "fidelity_presets",
+    "render_skydome",
+    "world_border",
+    "fidelity",
+    "shadow_quality",
+    "shadow_resolution",
+    "shadow_render_distance",
+    "antialiasing",
+    "texture_level",
+    "level_of_detail",
+    "frametime",
+    "vsync",
+    "bloom_render",
+    "bloom_intensity",
+    "graphics_api",
+    "ui_scale",
+];
+
+/// Brings what the store lacks over from Forged Alliance's `Game.prefs`
+/// (`faf_source`), never changing what it has: the current profile's key
+/// bindings (`UserKeyMap` with its `UserKeyActions`, when the store's
+/// profile has no key map of its own), each interface option of that
+/// profile's `options` the store's profile lacks (not [`NOT_IMPORTED`]),
+/// and the active mods (`active_mods`, when the store has none) that are
+/// in `ui_mods`, the UI-only mods the engine can find (FAF's
+/// `SessionInit.lua` then runs them; sim mods aren't taken). Returns what
+/// it took (`UserKeyMap`, `options.tooltips`, `active_mods`, ...).
+pub fn import_faf(lua: &Lua, faf_source: &str, ui_mods: &std::collections::BTreeSet<String>) -> LuaResult<Vec<String>> {
+    let faf = lua.create_table()?;
+    let code = crate::engine::lua_translation::translate(faf_source);
+    lua.load(code).set_name("=Forged Alliance Game.prefs").set_environment(faf.clone()).exec()?;
+    let mods = lua.create_table()?;
+    for uid in ui_mods {
+        mods.raw_set(uid.as_str(), true)?;
+    }
+    let skip = lua.create_table()?;
+    for k in NOT_IMPORTED {
+        skip.raw_set(*k, true)?;
+    }
+    lua.load(
+        r#"
+        local faf, uiMods, skip = ...
+        local took = {}
+        local function empty(t) return type(t) ~= 'table' or next(t) == nil end
+        local function current(p)
+            if type(p) ~= 'table' or type(p.profiles) ~= 'table' then return nil end
+            local t = p.profiles[p.current] or p.profiles[tonumber(p.current) or 0]
+            if type(t) == 'table' then return t end
+        end
+        local theirs = current(faf.profile)
+        if theirs then
+            local profile = GetPreference('profile')
+            if type(profile) ~= 'table' then profile = {} end
+            if type(profile.profiles) ~= 'table' then profile.profiles = {} end
+            if type(profile.profiles[profile.current]) ~= 'table' then
+                table.insert(profile.profiles, { Name = 'Player' })
+                profile.current = table.getn(profile.profiles)
+            end
+            local mine = profile.profiles[profile.current]
+            if empty(mine.UserKeyMap) and not empty(theirs.UserKeyMap) then
+                mine.UserKeyMap = theirs.UserKeyMap
+                table.insert(took, 'UserKeyMap')
+                if not empty(theirs.UserKeyActions) then
+                    if type(mine.UserKeyActions) ~= 'table' then mine.UserKeyActions = {} end
+                    for k, v in pairs(theirs.UserKeyActions) do
+                        if mine.UserKeyActions[k] == nil then mine.UserKeyActions[k] = v end
+                    end
+                    table.insert(took, 'UserKeyActions')
+                end
+            end
+            if type(theirs.options) == 'table' then
+                if type(mine.options) ~= 'table' then mine.options = {} end
+                local names = {}
+                for k, v in pairs(theirs.options) do
+                    if type(k) == 'string' and mine.options[k] == nil and not skip[k] then
+                        mine.options[k] = v
+                        table.insert(names, k)
+                    end
+                end
+                table.sort(names)
+                for _, k in ipairs(names) do table.insert(took, 'options.' .. k) end
+            end
+            if table.getn(took) > 0 then SetPreference('profile', profile) end
+        end
+        if GetPreference('active_mods') == nil and type(faf.active_mods) == 'table' then
+            local active, any = {}, false
+            for uid, on in pairs(faf.active_mods) do
+                if on and uiMods[uid] then active[uid] = true any = true end
+            end
+            if any then
+                SetPreference('active_mods', active)
+                table.insert(took, 'active_mods')
+            end
+        end
+        return took
+        "#,
+    )
+    .set_name("=[engine prefs import]")
+    .call((faf, mods, skip))
+}
+
+/// [`import_faf`] on files: the engine's own `Game.prefs` (`own`) takes
+/// what it lacks from Forged Alliance's (`faf`) and is written back when
+/// anything came over. Nothing happens unless both exist. Returns what it
+/// took.
+pub fn import_faf_file(own: &std::path::Path, faf: &std::path::Path, ui_mods: &std::collections::BTreeSet<String>) -> Result<Vec<String>, String> {
+    if !own.is_file() || !faf.is_file() {
+        return Ok(Vec::new());
+    }
+    let read = |p: &std::path::Path| std::fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).map_err(|e| format!("{}: {e}", p.display()));
+    let lua = Lua::new();
+    register(&lua).map_err(|e| e.to_string())?;
+    load_file(&lua, &read(own)?).map_err(|e| format!("{}: {e}", own.display()))?;
+    let took = import_faf(&lua, &read(faf)?, ui_mods).map_err(|e| format!("{}: {e}", faf.display()))?;
+    if !took.is_empty() {
+        let store = LuaData::from_lua(&LuaValue::Table(lua.named_registry_value("user.prefs").map_err(|e| e.to_string())?));
+        save_file(own, &store).map_err(|e| format!("{}: {e}", own.display()))?;
+    }
+    Ok(took)
+}
+
+/// The UI-only mods in a vault's `mods/` folder (each folder's
+/// `mod_info.lua` with `ui_only = true`), by uid: the mods of Forged
+/// Alliance's `active_mods` [`import_faf`] may take.
+pub fn ui_mods_in(vault: &std::path::Path) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    let Ok(dirs) = std::fs::read_dir(vault.join("mods")) else { return out };
+    let lua = Lua::new();
+    for dir in dirs.flatten() {
+        let Ok(bytes) = std::fs::read(dir.path().join("mod_info.lua")) else { continue };
+        let Ok(env) = lua.create_table() else { continue };
+        let code = crate::engine::lua_translation::translate(&String::from_utf8_lossy(&bytes));
+        if lua.load(code).set_name("=mod_info.lua").set_environment(env.clone()).exec().is_err() {
+            continue;
+        }
+        if env.raw_get::<Option<bool>>("ui_only").ok().flatten() == Some(true)
+            && let Ok(Some(uid)) = env.raw_get::<Option<String>>("uid") {
+            out.insert(uid);
+        }
+    }
+    out
+}
+
 pub fn register(lua: &Lua) -> LuaResult<()> {
     let store = lua.create_table()?;
     lua.set_named_registry_value("user.prefs", store)?;
@@ -247,6 +398,75 @@ mod tests {
         load_file(&again, std::str::from_utf8(&text).unwrap()).unwrap();
         assert_eq!(store(&again), before, "{}", String::from_utf8_lossy(&text));
         assert_eq!(to_source(&store(&again)), text, "the same store writes the same file");
+    }
+
+    /// Forged Alliance's key bindings, interface options and UI mods come
+    /// over into a store without them, and nothing the store has changes:
+    /// its own key map, options it sets, its mods; display options and
+    /// sim mods stay behind. A second import takes nothing.
+    #[test]
+    fn imports_what_ours_lacks_from_faf_prefs() {
+        let dir = std::env::temp_dir().join(format!("rts-prefs-import-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("mods/hud/")).unwrap();
+        std::fs::create_dir_all(dir.join("mods/units/")).unwrap();
+        std::fs::write(dir.join("mods/hud/mod_info.lua"), "name = 'HUD'\nuid = 'hud-1'\nui_only = true\n").unwrap();
+        std::fs::write(dir.join("mods/units/mod_info.lua"), "name = 'Units'\nuid = 'units-1'\nui_only = false\n").unwrap();
+        let ui_mods = ui_mods_in(&dir);
+        assert_eq!(ui_mods.iter().map(String::as_str).collect::<Vec<_>>(), ["hud-1"]);
+        let faf = dir.join("faf.prefs");
+        std::fs::write(
+            &faf,
+            r#"
+            profile = {
+                current = 2,
+                profiles = {
+                    { Name = 'Old', UserKeyMap = { ['A'] = 'old' } },
+                    {
+                        Name = 'Them',
+                        UserKeyMap = { ['Q'] = 'my_action', ['Shift-Q'] = 'shift_my_action' },
+                        UserKeyActions = { my_action = { action = 'UI_Lua print(1)', category = 'user' } },
+                        options = { tooltips = false, econ_warnings = false, primary_adapter = '1920,1080,60', ui_scale = 1.25 },
+                    },
+                },
+            }
+            active_mods = { ['hud-1'] = true, ['units-1'] = true, ['gone-1'] = true }
+            "#,
+        )
+        .unwrap();
+        let read = |p: &std::path::Path| {
+            let lua = Lua::new();
+            register(&lua).unwrap();
+            load_file(&lua, &std::fs::read_to_string(p).unwrap()).unwrap();
+            lua
+        };
+        // Ours without a key map: everything harmless comes over.
+        let fresh = dir.join("fresh.prefs");
+        std::fs::write(&fresh, "profile = { current = 1, profiles = { { Name = 'Player', stratview = true, options = { tooltips = true } } } }\n").unwrap();
+        let took = import_faf_file(&fresh, &faf, &ui_mods).unwrap();
+        assert_eq!(took, ["UserKeyMap", "UserKeyActions", "options.econ_warnings", "active_mods"]);
+        let got: String = read(&fresh)
+            .load(
+                r#"
+                local p = GetPreference('profile.profiles.1')
+                local mods = {}
+                for uid in GetPreference('active_mods') do table.insert(mods, uid) end
+                return table.concat({ p.Name, tostring(p.stratview), p.UserKeyMap['Q'], p.UserKeyActions.my_action.action, tostring(p.options.tooltips),
+                    tostring(p.options.econ_warnings), tostring(p.options.primary_adapter), tostring(p.options.ui_scale), table.concat(mods, ',') }, ' ')
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(got, "Player true my_action UI_Lua print(1) true false nil nil hud-1");
+        assert!(import_faf_file(&fresh, &faf, &ui_mods).unwrap().is_empty(), "nothing left to take");
+        // Ours with its own key map and mods: only the option it lacks.
+        let own = dir.join("own.prefs");
+        let text = "profile = { current = 1, profiles = { { Name = 'Player', UserKeyMap = { ['W'] = 'mine' }, options = { tooltips = true, econ_warnings = true } } } }\nactive_mods = {}\n";
+        std::fs::write(&own, text).unwrap();
+        assert!(import_faf_file(&own, &faf, &ui_mods).unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(&own).unwrap(), text, "untouched");
+        // No FAF file: nothing.
+        assert!(import_faf_file(&own, &dir.join("missing.prefs"), &ui_mods).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

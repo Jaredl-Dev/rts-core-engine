@@ -872,6 +872,27 @@ pub enum RangeTarget {
     Ground { layer: LayerMask },
 }
 
+impl RangeTarget {
+    /// A ground point: `LAND`, or `WATER` where the water is above the
+    /// terrain.
+    pub fn ground(terrain: Option<&Terrain>, p: FxVec3) -> Self {
+        let water = terrain.is_some_and(|t| t.surface_at(p.x, p.z) > t.height_at(p.x, p.z));
+        RangeTarget::Ground { layer: if water { LayerMask::WATER } else { LayerMask::LAND } }
+    }
+
+    /// What an entity target is to [`Weapons::range_for`]: a unit by its
+    /// layer and category; a prop (a tree, a rock: an attack order may name
+    /// one) as the ground it stands on, which only weapons that fire at the
+    /// ground can hit. Anything else, nothing.
+    pub fn of(e: &crate::engine::sim::entity::Entity, terrain: Option<&Terrain>) -> Option<Self> {
+        match e.kind {
+            EntityKind::Unit => Some(RangeTarget::Unit { layer: e.unit.as_deref()?.layer.mask(), category: e.category_index }),
+            EntityKind::Prop => Some(Self::ground(terrain, e.position())),
+            _ => None,
+        }
+    }
+}
+
 impl Weapons {
     /// Units whose `AutoInitiateAttackCommand` weapon picked a unit target
     /// itself (not from an order), with that target: the first such weapon
@@ -1054,6 +1075,14 @@ impl Weapons {
             .map(|w| w.max_radius)
     }
 
+    /// Whether any of a unit's weapons fires at the ground on `layer`
+    /// (`LAND` / `WATER`): one whose fire layers include it and that isn't
+    /// `CannotAttackGround`. What decides whether an attack order on a prop
+    /// stands (`api::orders`).
+    pub fn fires_at_ground(&self, unit: EntityId, layer: LayerMask) -> bool {
+        self.of(unit).iter().any(|w| (w.enabled || !w.ignore_if_disabled) && !w.cannot_attack_ground && !w.targets_projectiles && w.fire_target_layers.intersects(layer))
+    }
+
     /// Whether a unit with an attack order is in range of its target: when
     /// moho's attack task sets it as the attacker's desired target
     /// (`CUnitAttackTargetTask` state 3, MohoEngine.dll 0x101dfba5: the
@@ -1074,13 +1103,10 @@ impl Weapons {
         let (p, kind) = match target {
             WeaponTarget::Entity(t) => {
                 let Some(e) = world.get(t).filter(|e| !e.destroyed) else { return false };
-                let Some(d) = e.unit.as_deref() else { return false };
-                (e.position(), RangeTarget::Unit { layer: d.layer.mask(), category: e.category_index })
+                let Some(kind) = RangeTarget::of(e, terrain) else { return false };
+                (e.position(), kind)
             }
-            WeaponTarget::Ground(p) => {
-                let water = terrain.is_some_and(|t| t.surface_at(p.x, p.z) > t.height_at(p.x, p.z));
-                (p, RangeTarget::Ground { layer: if water { LayerMask::WATER } else { LayerMask::LAND } })
-            }
+            WeaponTarget::Ground(p) => (p, RangeTarget::ground(terrain, p)),
         };
         self.range_for(unit, kind).is_some_and(|r| dist2_xz(p, me.position()) <= r.saturating_mul(r))
     }
@@ -1518,8 +1544,17 @@ fn advance_target(
     // A target it may take, leaving intel aside. `ordered`: a target an attack
     // order names. `SetDoNotTarget` keeps a unit out of target searches only:
     // an attack order on it keeps firing (dev/probes probe_unit_orders O5).
+    // A prop (a tree, a rock) only as an attack order's target, by a weapon
+    // that fires at the ground there: the real game's tanks ordered onto a
+    // tree fire at it, their weapon's target the tree (FAF probe
+    // probe_rf_combat lane B: 94 shots in 100 s).
+    let takes_prop = |e: &crate::engine::sim::entity::Entity| {
+        let layer = if water.is_some_and(|l| l > e.position().y) { LayerMask::WATER } else { LayerMask::LAND };
+        e.kind == EntityKind::Prop && !e.destroyed && !w.targets_projectiles && !w.cannot_attack_ground && w.fire_target_layers.intersects(layer)
+    };
     let takes_as = |e: &crate::engine::sim::entity::Entity, ordered: bool| {
-        e.kind == EntityKind::Unit
+        (ordered && takes_prop(e))
+            || e.kind == EntityKind::Unit
             && !w.targets_projectiles
             && !e.destroyed
             // Killed (dying, crashing): no longer a target (FAF turns its

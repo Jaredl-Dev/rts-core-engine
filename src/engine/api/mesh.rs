@@ -112,11 +112,19 @@ pub struct RenderAsset {
     /// FAF's `mesh.fx` shading family, by `ShaderName`.
     pub shading: Shading,
     /// The LOD scrolls its tread bands (`Scrolling`: "requires texture
-    /// scrolling in the shader").
+    /// scrolling in the shader"). Per entry, like the rest of the LOD: an
+    /// entry that doesn't set it doesn't scroll (the Fatboy's LOD1 names
+    /// none; its far texture has no tread bands where the scroll shifts U,
+    /// and taking LOD0's smeared its middle).
     pub scrolling: bool,
     /// How its vertices move in the vertex shader (trees swaying in the
     /// wind, pulsing pods), by `ShaderName`.
     pub vertex_motion: VertexMotion,
+    /// The mesh blueprint's `SortOrder` (0 when unset): moho draws the
+    /// after-water meshes in this order, so a shield's depth-only
+    /// `ShieldFill` (999) goes before every shield's colour pass (1000).
+    /// Every level of the blueprint shares it.
+    pub sort_order: i32,
     /// Level of detail by camera distance (LOD0 assets only): `(cutoff,
     /// asset)` per mesh blueprint `LODs` entry, nearest first. The first
     /// level whose `LODCutoff` is beyond the distance is drawn; beyond the
@@ -542,6 +550,7 @@ fn lod_material(lod: Option<&LuaTable>, mesh_id: &str, mesh: String, texture: &d
             None => false,
         },
         vertex_motion: shader.as_deref().map_or(VertexMotion::Still, VertexMotion::from_shader),
+        sort_order: 0,
         lods: Vec::new(),
         mesh,
     })
@@ -566,9 +575,14 @@ pub fn render_index(lua: &Lua, mesh_id: &str) -> LuaResult<u32> {
     // provide (the Megalith's textures ship with its source folder).
     let mesh_stem = mesh.strip_suffix("_lod0.scm").or_else(|| mesh.strip_suffix(".scm")).unwrap_or(&mesh).to_owned();
     let src_stem = source_stem(&mesh_bp)?;
-    let asset = lod_material(lod.as_ref(), &mesh_id, mesh, &|key, suffix| {
+    let mut asset = lod_material(lod.as_ref(), &mesh_id, mesh, &|key, suffix| {
         texture_path(lod.as_ref(), key, &mesh_id, &mesh_stem, src_stem.as_deref(), suffix, &exists)
     })?;
+    let sort_order = match &mesh_bp {
+        Some(m) => m.get::<Option<f64>>("SortOrder")?.map_or(0, |s| s as i32),
+        None => 0,
+    };
+    asset.sort_order = sort_order;
     let lod_table = lua
         .app_data_ref::<BlueprintRegistry>()
         .and_then(|r| r.get(BlueprintKind::Mesh, &mesh_id).map(|b| b.table.clone()))
@@ -619,9 +633,7 @@ pub fn render_index(lua: &Lua, mesh_id: &str) -> LuaResult<u32> {
                 if level.lookup.is_none() && entry.get::<Option<String>>("LookupName")?.is_none() {
                     level.lookup = src_stem.as_deref().map(|s| format!("{s}_lookup.dds")).filter(|p| exists(p)).or_else(|| asset.lookup.clone());
                 }
-                if entry.get::<Option<bool>>("Scrolling")?.is_none() {
-                    level.scrolling = asset.scrolling;
-                }
+                level.sort_order = sort_order;
                 Ok::<_, LuaError>(level)
             });
             levels.push((cutoff, level.transpose()?));
@@ -857,7 +869,7 @@ mod tests {
              { BlueprintId = '/units/xsl0105/xsl0105_mesh' \
              , Source = '/units/XSL0105/XSL0105_unit.bp' \
              , LODs = \
-               { { LODCutoff = 80, ShaderName = 'Seraphim', LookupName = '/textures/environment/Falloff_seraphim_lookup.dds' } \
+               { { LODCutoff = 80, Scrolling = true, ShaderName = 'Seraphim', LookupName = '/textures/environment/Falloff_seraphim_lookup.dds' } \
                , { LODCutoff = 215, ShaderName = 'Unit', AlbedoName = 'xsl0105_lod1_albedo.dds', SpecularName = 'xsl0105_lod1_specteam.dds' } \
                } }",
         )
@@ -875,6 +887,7 @@ mod tests {
         assert_eq!(l.shading, super::Shading::from_shader("Unit"), "its own technique");
         assert_ne!(l.shading, a.shading);
         assert_eq!(l.lookup, a.lookup, "no `_lookup.dds` ships: LOD0's");
+        assert!(a.scrolling && !l.scrolling, "an entry without `Scrolling` doesn't scroll, whatever LOD0 does");
     }
 
     // A tree group's far LOD (`VertexNormal`, alpha-tested `0x23` in

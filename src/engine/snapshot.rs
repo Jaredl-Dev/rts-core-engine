@@ -79,8 +79,9 @@ pub struct EntityView {
     /// What the viewing army knows of it (fog of war).
     pub sighting: Sighting,
     /// Not selectable: a unit still being built attached to its builder (a
-    /// factory's, a carrier's), as moho's interface won't pick or select it
-    /// until it's finished.
+    /// factory's, a carrier's), or an upgrade's unfinished structure
+    /// (`BeingUpgraded`), as moho's interface won't pick or select either
+    /// until it's finished; a click goes to the factory or old structure.
     pub in_builder: bool,
     /// A finished unit attached to another (carried by a transport, on a
     /// carrier): moho's lifebars skip it unless the profile's
@@ -823,11 +824,26 @@ pub struct OrderMarker {
     pub movable: bool,
 }
 
+/// A queued mobile build whose structure isn't started ([`DebugData::queued_builds`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QueuedBuild {
+    /// The build command (several units may share it).
+    pub command: u32,
+    /// The structure's blueprint index ([`Snapshot::blueprints`]).
+    pub blueprint: u32,
+    /// The site (the command's target).
+    pub position: [f32; 3],
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct DebugData {
     pub selected: Option<Selected>,
     /// Queued orders of the selected units (`DebugRequest::selection`).
     pub orders: Vec<(u32, Vec<OrderMarker>)>,
+    /// Every queued mobile build of the view army's units (every army's for
+    /// observers) not started yet, by command: the base game draws each as a
+    /// ghost, selected or not, Shift or not.
+    pub queued_builds: Vec<QueuedBuild>,
     /// The selected units' state for the interface.
     pub units: Vec<UnitDetail>,
     /// (unit, remaining waypoints from its position).
@@ -844,6 +860,10 @@ pub struct Snapshot {
     pub tick: u64,
     /// The sim's own tick (`GetGameTick`), the clock effects are timed in.
     pub sim_tick: u64,
+    /// How many of the commands the local renderer sent (`OrderSender::sent`)
+    /// have had their tick run by this snapshot: applied, refused or dropped.
+    /// The renderer stops drawing an order ahead of the sim from here.
+    pub local_acked: u64,
     /// Wall time the sim spent on this tick, ms, up to sending this
     /// snapshot (display only: measured outside sim state, never fed back
     /// into it).
@@ -1256,7 +1276,11 @@ fn view_of(e: &crate::engine::sim::entity::Entity, structure: Option<&crate::eng
         pose_start: 0,
         pose_len: 0,
         sighting: Sighting::Seen,
-        in_builder: e.attachment.is_some() && e.kind == EntityKind::Unit && e.fraction_complete < crate::engine::sim::math::Fx::ONE,
+        in_builder: (e.attachment.is_some() && e.kind == EntityKind::Unit && e.fraction_complete < crate::engine::sim::math::Fx::ONE)
+            || e.unit.as_deref().is_some_and(|u| {
+                static BEING_UPGRADED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+                u.states.any(*BEING_UPGRADED.get_or_init(|| crate::engine::sim::unit_state::UnitStates::mask(&["BeingUpgraded"])))
+            }),
         attached: e.attachment.is_some() && e.kind == EntityKind::Unit && e.fraction_complete >= crate::engine::sim::math::Fx::ONE,
         scroll: e.cold.scroller.map_or([0.0; 4], |s| [f(s.previous.0), f(s.previous.1), f(s.current.0), f(s.current.1)]),
         order_flags: e.unit.as_deref().map_or(0, |u| {
@@ -2417,6 +2441,36 @@ fn order_etas(inputs: &EtaInputs, orders: &mut [(u32, Vec<OrderMarker>)]) {
     }
 }
 
+/// Every mobile build queued by `view_army`'s units (every army's when
+/// `None`: observers) whose structure isn't started, once per command, in
+/// unit then queue order. The base game ghosts each one whether its builder
+/// is selected or not (real game, `probe_rf_visual2` `eng-unsel`); another
+/// army's, allies' included, aren't drawn, as Shift shows only the army's own.
+fn queued_builds(
+    world: &EntityWorld,
+    commands: &crate::engine::sim::command::Commands,
+    domain: &crate::engine::sim::category::CategoryDomain,
+    view_army: Option<u32>,
+    started: &std::collections::BTreeSet<crate::engine::sim::command::CommandId>,
+) -> Vec<QueuedBuild> {
+    use crate::engine::sim::command::{CommandKind, CommandTarget};
+    let mut out: Vec<QueuedBuild> = Vec::new();
+    for unit in commands.busy_units() {
+        if !world.get(unit).is_some_and(|e| !e.destroyed && !e.cold.killed && (view_army.is_none() || e.army == view_army)) {
+            continue;
+        }
+        for c in commands.queue(unit) {
+            let (CommandKind::BuildMobile, CommandTarget::Ground(p), Some(bp)) = (c.kind, c.target, c.blueprint.as_deref()) else { continue };
+            if started.contains(&c.id) || out.iter().any(|q| q.command == c.id) {
+                continue;
+            }
+            let Some(blueprint) = domain.index_of(bp) else { continue };
+            out.push(QueuedBuild { command: c.id, blueprint, position: f3(p) });
+        }
+    }
+    out
+}
+
 /// Most selected units whose orders a snapshot carries.
 const MAX_ORDER_UNITS: usize = 2000;
 
@@ -2527,6 +2581,9 @@ fn debug_data(lua: &mlua::Lua, req: &DebugRequest, sink: &mut SnapshotSink) -> D
             let sets: Vec<_> = ["ENGINEER", "FACTORY"].iter().filter_map(|n| domain.as_ref()?.named.get(*n).cloned()).collect();
             let builds = |u: u32| world.get(u).and_then(|e| e.category_index).is_some_and(|c| sets.iter().any(|s| s.contains(c)));
             order_etas(&EtaInputs { world: &world, commands: c, build_targets: &build_targets, build_time: &build_time, builds: &builds }, &mut out.orders);
+        }
+        if let Ok(domain) = crate::engine::api::categories::domain(lua) {
+            out.queued_builds = queued_builds(&world, c, &domain, req.view_army, &started);
         }
     }
     if let Some(c) = &commands {
@@ -2940,7 +2997,11 @@ fn offer(lua: &mlua::Lua, started: Option<std::time::Instant>, advance: bool) {
     let view = fog::view(lua, &request);
     let domain = crate::engine::api::categories::domain(lua).ok();
     let structure = domain.as_ref().and_then(|d| d.named.get("STRUCTURE"));
-    let mut snap = Snapshot { tick: sink.tick, sim_tick: crate::engine::api::sim_time::current_tick(lua), game_over: crate::engine::api::sim_time::has_ended(lua), campaign_mode: crate::engine::sync::campaign_mode(lua), ..Default::default() };
+    // (Input numbering, as `player_input::tick`'s `now`: the commands
+    // stamped up to it have run this tick.)
+    let done = crate::engine::api::sim_time::current_tick(lua).saturating_sub(1);
+    let local_acked = lua.app_data_mut::<crate::engine::sim::input::InputLink>().map_or(0, |mut l| l.acked(done));
+    let mut snap = Snapshot { tick: sink.tick, local_acked, sim_tick: crate::engine::api::sim_time::current_tick(lua), game_over: crate::engine::api::sim_time::has_ended(lua), campaign_mode: crate::engine::sync::campaign_mode(lua), ..Default::default() };
     // Props changed since the last delivered snapshot.
     drop(head_span);
     let mut prop_ids = std::mem::take(&mut sink.pending_props);

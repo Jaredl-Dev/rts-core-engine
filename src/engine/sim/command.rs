@@ -145,6 +145,12 @@ pub struct Command {
     /// they go to the transport.
     #[serde(default)]
     pub gather: Option<FxVec3>,
+    /// A `BuildMobile` order whose site passed the placement check when it
+    /// became a builder's current order (`api::construction`): a site that
+    /// fails it is dropped there, before the builder walks anywhere. Moving
+    /// the order ([`Commands::set_target`]) checks it again.
+    #[serde(default)]
+    pub site_checked: bool,
 }
 
 /// A unit's place in a formation order: its goal is the target plus
@@ -320,7 +326,7 @@ impl Commands {
         }
         // A command nobody received is done at once.
         if !members.is_empty() {
-            self.insert_command(id, Command { id, kind, target, blueprint, count, issued: members.len() as u32, units: members.clone(), formation: Vec::new(), travel: Vec::new(), off_factory: false, category: None, focus: None, repeat_count: count, patrol_home: false, gather: None });
+            self.insert_command(id, Command { id, kind, target, blueprint, count, issued: members.len() as u32, units: members.clone(), formation: Vec::new(), travel: Vec::new(), off_factory: false, category: None, focus: None, repeat_count: count, patrol_home: false, gather: None, site_checked: false });
         }
         for u in members {
             self.sync(u);
@@ -351,6 +357,7 @@ impl Commands {
     pub fn set_target(&mut self, id: CommandId, target: CommandTarget) -> bool {
         let Some(c) = self.map.get_mut(&id) else { return false };
         c.target = target;
+        c.site_checked = false;
         if let CommandTarget::Ground(p) = target {
             for t in &mut c.travel {
                 t.retarget(p);
@@ -501,7 +508,7 @@ impl Commands {
         let id = self.next_id;
         self.next_id += 1;
         self.queues.entry(unit).or_default().push_front(id);
-        self.insert_command(id, Command { id, kind, target, blueprint, count, issued: 1, units: vec![unit], formation: Vec::new(), travel: Vec::new(), off_factory: false, category: None, focus: None, repeat_count: count, patrol_home: false, gather: None });
+        self.insert_command(id, Command { id, kind, target, blueprint, count, issued: 1, units: vec![unit], formation: Vec::new(), travel: Vec::new(), off_factory: false, category: None, focus: None, repeat_count: count, patrol_home: false, gather: None, site_checked: false });
         self.sync(unit);
         id
     }
@@ -702,7 +709,7 @@ impl Commands {
             }
             self.factory_queues.entry(f).or_default().push(id);
         }
-        self.insert_command(id, Command { id, kind, target, blueprint: None, count: 0, issued: 1, units: members, formation: Vec::new(), travel: Vec::new(), off_factory: false, category: None, focus: None, repeat_count: 0, patrol_home: false, gather: None });
+        self.insert_command(id, Command { id, kind, target, blueprint: None, count: 0, issued: 1, units: members, formation: Vec::new(), travel: Vec::new(), off_factory: false, category: None, focus: None, repeat_count: 0, patrol_home: false, gather: None, site_checked: false });
         id
     }
 

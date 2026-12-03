@@ -442,7 +442,9 @@ impl Lockstep {
     /// Start of tick `now` (the input stage): sends our turn with `local`
     /// (the player's new commands), waits until every peer's commands for
     /// `now` are in, and puts every command received into `stream`.
-    pub fn tick(&mut self, lua: &Lua, now: u64, local: Vec<PlayerCommand>) {
+    /// Returns the tick our turn was sent for, when one was (`None`: held
+    /// back while the delay falls; what it held goes in the next).
+    pub fn tick(&mut self, lua: &Lua, now: u64, local: Vec<PlayerCommand>) -> Option<u64> {
         self.started = (now, Instant::now());
         // Dev: `RTS_NET_SLOW_MS=n` makes this machine's ticks n ms slower
         // (testing how the game slows for a slow client).
@@ -471,7 +473,9 @@ impl Lockstep {
         }
         self.held.extend(local);
         let want = now + self.delay;
+        let mut sent = None;
         if want > self.last_sched {
+            sent = Some(want);
             let sched = want;
             let commands = std::mem::take(&mut self.held);
             let mut lines = Vec::with_capacity(commands.len());
@@ -570,6 +574,7 @@ impl Lockstep {
             let pings: Vec<String> = self.net.peers().iter().map(|p| format!("{}={:.1}ms", p.name, p.ping_ms)).collect();
             tracing::info!(tick = now, delay = self.delay, speed = self.effective, behind = format!("{:.1}", self.behind), capacity = self.capacity(), peer_capacities = ?self.capacities, cost_ms = self.cost_ms.unwrap_or(0.0), stats = ?self.stats, ?pings, "lockstep");
         }
+        sent
     }
 
     /// Every 10 s, for bug reports: each player's ping (and its spikes),
@@ -1258,6 +1263,53 @@ mod tests {
         assert!(!ran1.iter().any(|&(t, c, _)| c == 2 && t > cut1.unwrap()), "nothing of the leaver's after the cut");
         assert_eq!(ejected1.as_deref(), Some(&[1, 2][..]));
         assert_eq!(ejected2.as_deref(), Some(&[1, 2][..]));
+        for n in nets {
+            n.close();
+        }
+    }
+
+    /// The renderer's drawn-ahead orders end exactly when their tick runs
+    /// (`InputLink::acked`), with lockstep's input delay (2 here, more than
+    /// a local game's 1): every command is acked on the tick it comes due,
+    /// never before.
+    #[test]
+    fn local_commands_are_acked_on_their_turns_tick() {
+        const TICKS: u64 = 12;
+        let nets = mesh(2);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        for (i, net) in nets.iter().enumerate() {
+            let id = i as u32 + 1;
+            let net = Arc::clone(net);
+            let done_tx = done_tx.clone();
+            std::thread::spawn(move || {
+                let lua = Lua::new();
+                crate::engine::api::player_input::register(&lua).unwrap();
+                let mut l = lockstep_for(&net, id, 2);
+                let (tx, mut link) = crate::engine::sim::input::channel();
+                let mut ok = true;
+                let mut due_at: Vec<u64> = Vec::new();
+                for tick in 1..=TICKS {
+                    // As `player_input::take_networked_input`.
+                    let _ = tx.send(speed_command((tick % 3) as i32));
+                    let local = link.drain();
+                    if let Some(sched) = l.tick(&lua, tick, local) {
+                        link.mark_scheduled(sched);
+                    }
+                    let due = lua.app_data_mut::<CommandStream>().unwrap().take_due(tick);
+                    due_at.extend(due.iter().filter(|s| s.client == id - 1).map(|s| s.tick));
+                    // Our commands due by now are exactly the acked ones.
+                    ok &= link.acked(tick) == due_at.len() as u64;
+                    ok &= due_at.iter().all(|&t| t >= 3);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let _ = done_tx.send((id, ok, due_at.len()));
+            });
+        }
+        for _ in 0..2 {
+            let (id, ok, ran) = done_rx.recv_timeout(Duration::from_secs(20)).expect("stalled");
+            assert!(ok, "peer {id}: acked differs from what came due");
+            assert_eq!(ran as u64, TICKS - 2, "peer {id}: the last two wait for their turns");
+        }
         for n in nets {
             n.close();
         }

@@ -82,7 +82,8 @@ impl LodPlane {
     }
 
     /// `GeomCamera3::LODMetric` (0x1002df90): `p`'s depth along the view
-    /// times the LOD scale.
+    /// times `scale` ([`Camera::lod_factor`]: the LOD scale times the view's
+    /// width per unit of depth).
     pub fn metric(&self, p: Vec3) -> f32 {
         self.forward.dot(p - self.eye) * self.scale
     }
@@ -312,7 +313,22 @@ impl Camera {
     }
 
     pub fn lod_plane(&self) -> LodPlane {
-        LodPlane::new(self.eye(), self.target, self.lod_scale)
+        LodPlane::new(self.eye(), self.target, self.lod_factor())
+    }
+
+    /// What view depth is multiplied by to give moho's LOD metric: the LOD
+    /// scale times the view's width at unit depth, `2 tan(fov_x / 2)`. So
+    /// the metric is the width of ground the view spans at that depth (at
+    /// the look-at point, the zoom), not the depth itself.
+    /// `GeomCamera3::Init` (MohoEngine.dll 0x1006d550, the basis at
+    /// 0x1006df38..0x1006e014) unprojects NDC (-1, 0) and (1, 0) at the
+    /// near and far planes through the inverse projection, takes the two
+    /// widths, and builds the LOD basis as `slope * view z + (near width -
+    /// near z * slope)` with `slope = (far width - near width) / (far z -
+    /// near z)`: for a centred frustum, `2 tan(fov_x / 2) * z`. `SetLODScale`
+    /// (0x1006e030) multiplies the basis by the scale.
+    pub fn lod_factor(&self) -> f32 {
+        self.lod_scale * 2.0 * self.half_tangents().0
     }
 
     pub fn view_proj(&self) -> Mat4 {
@@ -593,21 +609,24 @@ impl CameraMove {
 mod tests {
     use super::*;
 
-    /// Moho's LOD metric: view depth times the camera's LOD scale; the
-    /// camera's target is the eye distance deep whatever the pitch.
+    /// Moho's LOD metric: view depth times the view's width per unit of
+    /// depth times the LOD scale, so at the target (the eye distance deep,
+    /// whatever the pitch) it is the zoom: the ground the view spans there.
     #[test]
-    fn lod_metric_is_depth_times_scale() {
+    fn lod_metric_is_the_view_width_at_the_depth() {
         let mut c = Camera::new(1024.0, 1024.0);
         c.zoom = 230.0;
-        let d = c.eye_distance();
-        assert!((c.lod_plane().metric(c.target) - d).abs() < 1e-2);
+        assert!((c.lod_plane().metric(c.target) - 230.0).abs() < 1e-2);
         // Beside the target, off the view's axis: the same depth, unlike
         // the distance to the eye.
         let side = c.target + Vec3::X * 150.0;
-        assert!((c.lod_plane().metric(side) - d).abs() < 1e-2);
-        assert!(c.eye().distance(side) > d + 40.0);
+        assert!((c.lod_plane().metric(side) - 230.0).abs() < 1e-2);
+        assert!(c.eye().distance(side) > c.eye_distance() + 40.0);
+        // Deeper by `k`: the width there.
+        let deeper = c.target + c.forward() * 50.0;
+        assert!((c.lod_plane().metric(deeper) - 230.0 * (1.0 + 50.0 / c.eye_distance())).abs() < 1e-2);
         c.lod_scale = SCALE_LOD[2];
-        assert!((c.lod_plane().metric(c.target) - d * 0.9).abs() < 1e-2);
+        assert!((c.lod_plane().metric(c.target) - 230.0 * 0.9).abs() < 1e-2);
     }
 
     /// Ground across the view at the target, in world units: (width, height)

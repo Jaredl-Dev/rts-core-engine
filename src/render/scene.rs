@@ -102,12 +102,13 @@ pub struct CamView {
     pub view_proj: Mat4,
     /// The zoom, which strategic icons show by.
     pub zoom: f32,
-    pub lod_scale: f32,
+    /// [`Camera::lod_factor`].
+    pub lod_factor: f32,
 }
 
 impl CamView {
     pub fn of(c: &Camera) -> Self {
-        Self { eye: c.eye(), target: c.target, view_proj: c.view_proj(), zoom: c.zoom, lod_scale: c.lod_scale }
+        Self { eye: c.eye(), target: c.target, view_proj: c.view_proj(), zoom: c.zoom, lod_factor: c.lod_factor() }
     }
 
     pub fn view_proj(&self) -> Mat4 {
@@ -115,7 +116,7 @@ impl CamView {
     }
 
     pub fn lod_plane(&self) -> LodPlane {
-        LodPlane::new(self.eye, self.target, self.lod_scale)
+        LodPlane::new(self.eye, self.target, self.lod_factor)
     }
 }
 
@@ -299,9 +300,12 @@ pub struct Scene {
     frame_game_seconds: f32,
     /// Its mesh and instance slot (after the models') once prepared.
     ghost_draw: Option<(u32, u32)>,
-    /// Queued builds' ghosts (mesh, instance slot): the selected units' build
-    /// orders whose site has no structure yet.
-    queued_ghost_draws: Vec<(u32, u32)>,
+    /// Queued builds' ghosts (mesh, instance slots): the army's build
+    /// orders whose structure isn't started (`DebugData::queued_builds`).
+    queued_ghost_draws: Vec<(u32, std::ops::Range<u32>)>,
+    /// This frame's queued-build ghosts (mesh, model), kept for the
+    /// allocation.
+    queued_ghost_models: Vec<(u32, Mat4)>,
     template_ghost_draws: Vec<(u32, u32)>,
     /// Per frame entity: its pose slice in the previous snapshot.
     /// This frame's bone matrices.
@@ -324,6 +328,11 @@ pub struct Scene {
     instance_count: u32,
     depth: wgpu::TextureView,
     depth_texture: wgpu::Texture,
+    /// The scene's depth plus the shields' `ShieldFill` front faces, for
+    /// the after-water meshes sorted at or after the first fill: a copy,
+    /// so the fill hides nothing drawn after the shields (particles, range
+    /// overlays, ghosts, selection brackets).
+    shield_depth: (wgpu::Texture, wgpu::TextureView),
     ranges: super::ranges::Ranges,
     /// The frame and glow targets, and the bloom that finishes the frame.
     pub bloom: super::bloom::Bloom,
@@ -438,8 +447,6 @@ struct Plan {
     effect: bool,
     /// A timed effect technique (its age goes in the instance).
     timed: bool,
-    /// Drawn (`ShieldFill` is posed but not drawn).
-    drawn: bool,
     bar: bool,
     /// A box: its model failed to load.
     failed: bool,
@@ -451,7 +458,7 @@ struct Plan {
 
 impl Default for Plan {
     fn default() -> Self {
-        Self { what: What::Skip, mesh: 0, bones: 0, offset: 0, effect: false, timed: false, drawn: false, bar: false, failed: false, icons: [NO_ICON; MAX_VIEWS] }
+        Self { what: What::Skip, mesh: 0, bones: 0, offset: 0, effect: false, timed: false, bar: false, failed: false, icons: [NO_ICON; MAX_VIEWS] }
     }
 }
 
@@ -599,17 +606,22 @@ fn instance_buffer(device: &wgpu::Device, label: &str, size: usize) -> wgpu::Buf
 /// The scene's depth buffer (copied for the range overlays: the ground's
 /// depth before units draw).
 fn depth_target(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture, wgpu::TextureView) {
+    depth_texture(device, "scene: depth", w, h, wgpu::TextureUsages::COPY_SRC)
+}
+
+/// A depth texture the size of the frame.
+fn depth_texture(device: &wgpu::Device, label: &str, w: u32, h: u32, usage: wgpu::TextureUsages) -> (wgpu::Texture, wgpu::TextureView) {
     let t = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("scene: depth"),
+        label: Some(label),
         size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: DEPTH_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
         view_formats: &[],
     });
-    let v = super::view(&t, "scene: depth");
+    let v = super::view(&t, label);
     (t, v)
 }
 
@@ -779,8 +791,6 @@ impl Stage {
                         p.bones = if e.pose_len == 0 || m.skeleton.is_empty() { 0 } else { m.skeleton.len() as u32 };
                         p.effect = record_all_bones || effect_entities.binary_search(&e.id).is_ok();
                         p.timed = m.shading.timed();
-                        // (`ShieldFill` is a depth-only pass: culling does its job.)
-                        p.drawn = m.shading != crate::engine::api::mesh::Shading::ShieldFill;
                     }
                     // Not drawn until its model loads (moho shows no
                     // stand-in); mesh-less entities (FAF's script helpers:
@@ -840,9 +850,7 @@ impl Stage {
                         palette_len += p.bones;
                         self.posed.push(i as u32);
                     }
-                    if p.drawn {
-                        self.instance_entities.push(i as u32);
-                    }
+                    self.instance_entities.push(i as u32);
                     if p.effect {
                         self.bone_entities.push(i as u32);
                     }
@@ -1144,10 +1152,12 @@ impl Stage {
             self.particles.put(particles);
         }
         // Opaque models, then units under construction (blended), then
-        // effects, then order feedback (drawn over everything); by mesh
-        // within each.
+        // effects, then order feedback (drawn over everything); by the
+        // mesh blueprint's `SortOrder` within each (moho's order for the
+        // after-water meshes: shield fills 999 before shields 1000), then
+        // by mesh.
         let models = &self.models;
-        self.model_list.sort_by_key(|(m, _)| (models.ready(*m).map_or(0, draw_order), *m));
+        self.model_list.sort_by_key(|(m, _)| models.ready(*m).map_or((0, 0, *m), |g| (draw_order(g), g.sort_order, *m)));
         if let Some(c) = self.views.first() {
             let prev: &[crate::engine::snapshot::EffectView] = self.previous.as_ref().map_or(&[], |p| p.effects.as_slice());
             let now = latest.sim_tick as f32 - 1.0 + alpha;
@@ -1347,7 +1357,8 @@ impl Scene {
         let heights = device.create_buffer(&wgpu::BufferDescriptor { label: Some("terrain: heights"), size: 4, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
         let map = super::terrain::TerrainRenderer::new(device, queue, &layout, format, DEPTH_FORMAT, w, h);
         let mut particles = super::particles::Particles::new(device, queue, &layout, format, DEPTH_FORMAT);
-        let command_graph = super::command_graph::CommandGraph::new(device, queue, &layout, format, DEPTH_FORMAT);
+        let mut command_graph = super::command_graph::CommandGraph::new(device, queue, &layout, format, DEPTH_FORMAT);
+        command_graph.resize(w, h);
         let debug_lines = super::debug_lines::DebugLines::new(device, &layout, format, DEPTH_FORMAT);
         let resource_icons = super::resource_icons::ResourceIcons::new(device, &layout, format, DEPTH_FORMAT);
         let bloom = super::bloom::Bloom::new(device, surface_format, w, h);
@@ -1385,6 +1396,7 @@ impl Scene {
             frame_game_seconds: 0.0,
             ghost_draw: None,
             queued_ghost_draws: Vec::new(),
+            queued_ghost_models: Vec::new(),
             template_ghost_draws: Vec::new(),
             fixed_alpha: None,
             latest_prepared: false,
@@ -1406,6 +1418,7 @@ impl Scene {
             instance_count: 0,
             depth: depth.1,
             depth_texture: depth.0,
+            shield_depth: depth_texture(device, "scene: depth + shield fill", w, h, wgpu::TextureUsages::COPY_DST),
             ranges: super::ranges::Ranges::new(device, DEPTH_FORMAT, w, h),
             bloom,
             smaa,
@@ -1429,7 +1442,9 @@ impl Scene {
 
     pub fn resize(&mut self, device: &wgpu::Device, w: u32, h: u32) {
         (self.depth_texture, self.depth) = depth_target(device, w, h);
+        self.shield_depth = depth_texture(device, "scene: depth + shield fill", w, h, wgpu::TextureUsages::COPY_DST);
         self.ranges.resize(device, DEPTH_FORMAT, w, h);
+        self.command_graph.resize(w, h);
         self.screen = [w as f32, h as f32];
         self.bloom.resize(device, w, h);
         self.smaa.resize(device, w, h);
@@ -1664,39 +1679,39 @@ impl Scene {
                 _ => self.model_draws.push((*m, i as u32..i as u32 + 1)),
             }
         }
-        // Queued builds' ghosts: each selected unit's build order whose site
-        // has no structure on it yet (the base game shows them in green).
+        // Queued builds' ghosts: every build order of the army's (selected
+        // or not) whose structure isn't started, as the base game draws them;
+        // one draw per mesh.
         self.queued_ghost_draws.clear();
-        let mut queued: Vec<(String, Vec3)> = Vec::new();
-        if let Some(latest) = &self.latest {
+        self.queued_ghost_models.clear();
+        if let (Some(latest), Some(meshes)) = (&self.latest, self.input.blueprint_meshes.as_deref()) {
             // (A site being dragged shows as the placement ghost; let go,
             // it's where it went.)
             let dragged = self.input.command_drag;
-            for (_, marks) in &latest.debug.orders {
-                for m in marks {
-                    let Some(bp) = &m.blueprint else { continue };
-                    let at = match dragged {
-                        Some((c, _, true)) if c == m.command => continue,
-                        Some((c, node, false)) if c == m.command => Vec3::from_array(node),
-                        _ => Vec3::from_array(m.node),
-                    };
-                    let built = self.frame_entities.iter().any(|e| e.kind == ViewKind::Structure && (e.position[0] - at.x).abs() < 0.5 && (e.position[2] - at.z).abs() < 0.5);
-                    if !built && !queued.iter().any(|(b, p)| b == bp && p.distance_squared(at) < 0.01) {
-                        queued.push((bp.clone(), at));
-                    }
-                }
+            // And builds just ordered, ahead of the sim (`pending_orders`).
+            let pending = self.input.pending_orders.builds().map(|(blueprint, position)| crate::engine::snapshot::QueuedBuild { command: u32::MAX, blueprint, position });
+            for q in latest.debug.queued_builds.iter().copied().chain(pending) {
+                let at = match dragged {
+                    Some((c, _, true)) if c == q.command => continue,
+                    Some((c, node, false)) if c == q.command => Vec3::from_array(node),
+                    _ => Vec3::from_array(q.position),
+                };
+                let Some(&(mesh, scale)) = meshes.get(q.blueprint as usize).filter(|&&(m, _)| m != u32::MAX) else { continue };
+                let position = Vec3::new(at.x, self.height_at(at.x, at.z), at.z);
+                self.queued_ghost_models.push((mesh, Mat4::from_translation(position) * Mat4::from_scale(Vec3::splat(scale))));
             }
         }
-        for (bp, at) in queued {
-            let Some(index) = self.input.blueprints.as_ref().and_then(|b| b.iter().position(|b| *b == bp)) else { continue };
-            let Some((mesh, scale)) = self.input.blueprint_meshes.as_ref().and_then(|m| m.get(index).copied()).filter(|&(m, _)| m != u32::MAX) else { continue };
+        self.queued_ghost_models.sort_by_key(|&(mesh, _)| mesh);
+        for &(mesh, model) in &self.queued_ghost_models {
             if self.stage.models.get(mesh).is_none() {
                 continue;
             }
-            let position = Vec3::new(at.x, self.height_at(at.x, at.z), at.z);
-            let model = Mat4::from_translation(position) * Mat4::from_scale(Vec3::splat(scale));
+            let slot = self.stage.model_list.len() as u32;
+            match self.queued_ghost_draws.last_mut() {
+                Some((m, r)) if *m == mesh && r.end == slot => r.end += 1,
+                _ => self.queued_ghost_draws.push((mesh, slot..slot + 1)),
+            }
             let c = QUEUED_GHOST;
-            self.queued_ghost_draws.push((mesh, self.stage.model_list.len() as u32));
             self.stage.model_list.push((mesh, super::models::MeshInstance { model: model.to_cols_array_2d(), team: [c[0], c[1], c[2], 1.0], params: [0.0; 4], bones: [super::models::NO_BONES, 0, 0, 0], shading: [0.0; 4] }));
         }
         // The placement ghost last, in its own pass (with a template's
@@ -1861,7 +1876,11 @@ impl Scene {
                 cursor: self.input.cursor.filter(|&[x, y]| shown.contains(x, y)).map(|[x, y]| shown.local(x, y)),
                 time: self.time(),
             };
-            let orders = self.latest.as_ref().map(|l| l.debug.orders.as_slice()).unwrap_or(&[]);
+            // Only while Shift is held (`FrameInput::show_orders`).
+            let orders = self.latest.as_ref().filter(|_| self.input.show_orders).map(|l| l.debug.orders.as_slice()).unwrap_or(&[]);
+            // Orders just given, on their units ahead of the sim.
+            let pending = (self.input.show_orders && !self.input.pending_orders.is_empty()).then(|| self.input.pending_orders.apply(orders));
+            let orders = pending.as_deref().unwrap_or(orders);
             // A waypoint being dragged draws where it's going.
             let dragged: Option<Vec<(u32, Vec<rts_core_engine::engine::snapshot::OrderMarker>)>> = self.input.command_drag.map(|(command, node, _)| {
                 orders.iter().map(|(u, marks)| (*u, marks.iter().map(|m| if m.command == command { super::player::moved_marker(m, node) } else { m.clone() }).collect())).collect()
@@ -1913,7 +1932,7 @@ impl Scene {
             // Units are lit from the map's sun once it is known.
             let light = self.map.sun_direction().map_or(Vec3::new(-0.4, -1.0, -0.3), |s| -Vec3::from_array(s)).normalize();
             // Sun shadow cascades around what the camera sees.
-            let cascades = super::shadows::fit(c, -light, self.height_range, self.shadows.size, self.input.settings.shadow_lod / c.lod_scale.max(1e-3), self.shadow_cascades());
+            let cascades = super::shadows::fit(c, -light, self.height_range, self.shadows.size, self.input.settings.shadow_lod / c.lod_factor().max(1e-3), self.shadow_cascades());
             v.lights.write(queue, &cascades, self.frame_game_seconds / TICK_SECONDS);
             v.cascades = Some(cascades);
             // Casters per cascade: only those in its column along the sun.
@@ -1931,7 +1950,7 @@ impl Scene {
                     // shield techniques have no shadow pass).
                     use crate::engine::api::mesh::Shading;
                     // (Nor does the border round the map.)
-                    if m.effect || matches!(m.shading, Shading::NormalMappedGlow | Shading::MapImager) || m.shading.effect_only() || m.shading.is_shield() {
+                    if m.effect || matches!(m.shading, Shading::NormalMappedGlow | Shading::MapImager | Shading::ShieldFill) || m.shading.effect_only() || m.shading.is_shield() {
                         continue;
                     }
                     let model = Mat4::from_cols_array_2d(&inst.model);
@@ -1971,8 +1990,9 @@ impl Scene {
                     Some((_, mode, ext)) => [1.0, mode, ext[0], ext[1]],
                     None => [0.0, 0.0, 1.0, 1.0],
                 },
-                // w: the LOD scale, for the shaders' cutoffs.
-                forward: (c.target - c.eye()).normalize().extend(c.lod_scale).to_array(),
+                // w: the LOD factor (depth to LOD metric), for the
+                // shaders' cutoffs.
+                forward: (c.target - c.eye()).normalize().extend(c.lod_factor()).to_array(),
                 light_vp: cascades.view_proj.map(|m| m.to_cols_array_2d()),
                 shadow: [cascades.ends[0], cascades.ends[1], if self.shadows_on() { cascades.count as f32 } else { 0.0 }, 1.0 / self.shadows.size as f32],
                 horizon: [1.0 / mw, 1.0 / mh, self.horizon_bound as u32 as f32, 0.0],
@@ -2363,7 +2383,7 @@ impl Scene {
     /// Queued builds' ghosts drawn this frame (render-state tests).
     #[allow(dead_code)]
     pub fn queued_ghosts(&self) -> usize {
-        self.queued_ghost_draws.len()
+        self.queued_ghost_draws.iter().map(|(_, r)| r.len()).sum()
     }
 
 
@@ -2522,7 +2542,7 @@ impl Scene {
                         }
                         continue;
                     }
-                    if m.shading.is_shield() || m.shading.effect_only() {
+                    if m.shading.is_shield() || m.shading == crate::engine::api::mesh::Shading::ShieldFill || m.shading.effect_only() {
                         continue; // after the water
                     }
                     let kind = if m.effect { 2 } else { m.cutout as u8 };
@@ -2554,32 +2574,40 @@ impl Scene {
                 pass.timed_pop();
             }
             // Shield bubbles and effect techniques, after the water (FA's
-            // `STAGE_POSTWATER`).
+            // `STAGE_POSTWATER`), by `SortOrder`. From the first shield
+            // fill on they draw against a copy of the depth that the fills
+            // write into (moho's fill stays in its depth buffer; ours is
+            // dropped after the shields so it hides none of the passes
+            // below).
             if !self.model_draws.is_empty() {
                 use crate::engine::api::mesh::Shading;
+                let models = &self.stage.models;
+                let fill = self.model_draws.iter().position(|(mesh, _)| models.ready(*mesh).is_some_and(|m| m.shading == Shading::ShieldFill)).unwrap_or(self.model_draws.len());
                 // (The water pass binds its own group 0.)
                 pass.timed_push("models: shields + effect techniques");
                 pass.set_bind_group(0, &v.bind_group, &[]);
-                let mut bound = self.stage.models.begin(&mut pass, &self.model_instances);
-                for (mesh, range) in &self.model_draws {
-                    let Some(m) = self.stage.models.ready(*mesh) else { continue };
-                    // Effect techniques (and the two-pass ones' overlays).
-                    if let Some(effect) = m.shading.effect_pass() {
-                        pass.set_pipeline(self.stage.models.effect_pipeline(effect));
-                        self.stage.models.draw(&mut pass, &mut bound, *mesh, range.clone());
-                        continue;
-                    }
-                    if !m.shading.is_shield() {
-                        continue;
-                    }
-                    pass.set_pipeline(if m.shading == Shading::ShieldSeraphim { &self.stage.models.shield_add_pipeline } else { &self.stage.models.shield_pipeline });
-                    self.stage.models.draw(&mut pass, &mut bound, *mesh, range.clone());
-                    if m.shading == Shading::ShieldCybran {
-                        pass.set_pipeline(&self.stage.models.shield_offset_pipeline);
-                        self.stage.models.draw(&mut pass, &mut bound, *mesh, range.clone());
-                    }
+                let mut bound = models.begin(&mut pass, &self.model_instances);
+                for (mesh, range) in &self.model_draws[..fill] {
+                    self.draw_after_water(&mut pass, &mut bound, *mesh, range.clone());
                 }
                 pass.timed_pop();
+                if fill < self.model_draws.len() {
+                    drop(pass);
+                    encoder.copy_texture_to_texture(self.depth_texture.as_image_copy(), self.shield_depth.0.as_image_copy(), self.depth_texture.size());
+                    let mut shields = self.resume_pass_with(encoder, "world (shields: fill depth)", &self.shield_depth.1);
+                    shown.bind(&mut shields);
+                    shields.set_bind_group(0, &v.bind_group, &[]);
+                    shields.timed_push("models: shield fills + shields");
+                    let mut bound = models.begin(&mut shields, &self.model_instances);
+                    for (mesh, range) in &self.model_draws[fill..] {
+                        self.draw_after_water(&mut shields, &mut bound, *mesh, range.clone());
+                    }
+                    shields.timed_pop();
+                    drop(shields);
+                    pass = self.resume_pass(encoder, "world (after shields)");
+                    shown.bind(&mut pass);
+                    pass.set_bind_group(0, &v.bind_group, &[]);
+                }
             }
             // The range overlays, over the ground and water and under the
             // particles and order lines.
@@ -2613,8 +2641,8 @@ impl Scene {
                 pass.timed_push("ghosts: queued builds");
                 pass.set_pipeline(&self.stage.models.place_pipeline);
                 let mut bound = self.stage.models.begin(&mut pass, &self.model_instances);
-                for &(mesh, slot) in &self.queued_ghost_draws {
-                    self.stage.models.draw(&mut pass, &mut bound, mesh, slot..slot + 1);
+                for (mesh, range) in &self.queued_ghost_draws {
+                    self.stage.models.draw(&mut pass, &mut bound, *mesh, range.clone());
                 }
                 pass.timed_pop();
             }
@@ -2624,8 +2652,23 @@ impl Scene {
             pass.timed_pop();
             // Order lines and waypoints, on the ground and over the models
             // (as the base game draws them).
-            pass.timed_push("command graph (order lines)");
-            self.command_graph.draw(&mut pass, &v.graph);
+            // The lines go through a layer of their own (overlapping lines
+            // don't pile up): a pass for them, then the frame's again.
+            pass.timed_push("command graph: build sites");
+            self.command_graph.draw_under(&mut pass, &v.graph);
+            pass.timed_pop();
+            if self.command_graph.has_lines(&v.graph) {
+                drop(pass);
+                self.command_graph.draw_lines(encoder, &self.bloom.glow, shown, &v.bind_group, &v.graph);
+                pass = self.resume_pass(encoder, "world (after order lines)");
+                shown.bind(&mut pass);
+                pass.set_bind_group(0, &v.bind_group, &[]);
+                pass.timed_push("command graph: line layer");
+                self.command_graph.composite_lines(&mut pass);
+                pass.timed_pop();
+            }
+            pass.timed_push("command graph: waypoints + brackets");
+            self.command_graph.draw_over(&mut pass, &v.graph);
             pass.timed_pop();
             // Scripts' debug lines, over everything in the world.
             pass.timed_push("debug lines");
@@ -2791,16 +2834,50 @@ impl Scene {
 
     /// The scene pass again, keeping what it drew (frame, glow, depth).
     fn resume_pass<'e>(&'e self, encoder: &'e mut wgpu::CommandEncoder, label: &str) -> wgpu::RenderPass<'e> {
+        self.resume_pass_with(encoder, label, &self.depth)
+    }
+
+    /// [`Self::resume_pass`] against depth target `depth`.
+    fn resume_pass_with<'e>(&'e self, encoder: &'e mut wgpu::CommandEncoder, label: &str, depth: &'e wgpu::TextureView) -> wgpu::RenderPass<'e> {
         let keep = wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store };
         let target = |view| Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, depth_slice: None, ops: keep });
         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(label),
             color_attachments: &[target(&self.bloom.scene), target(&self.bloom.glow)],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &self.depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }), stencil_ops: None }),
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }), stencil_ops: None }),
             timestamp_writes: super::gpu_prof::pass_writes(label),
             occlusion_query_set: None,
             multiview_mask: None,
         })
+    }
+}
+
+impl Scene {
+    /// One after-water model draw: an effect technique (or a two-pass
+    /// one's overlay), a shield fill (depth only) or a shield's colour.
+    fn draw_after_water<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, bound: &mut super::models::Bound, mesh: u32, range: std::ops::Range<u32>) {
+        use crate::engine::api::mesh::Shading;
+        let models = &self.stage.models;
+        let Some(m) = models.ready(mesh) else { return };
+        if let Some(effect) = m.shading.effect_pass() {
+            pass.set_pipeline(models.effect_pipeline(effect));
+            models.draw(pass, bound, mesh, range);
+            return;
+        }
+        if m.shading == Shading::ShieldFill {
+            pass.set_pipeline(&models.shield_fill_pipeline);
+            models.draw(pass, bound, mesh, range);
+            return;
+        }
+        if !m.shading.is_shield() {
+            return;
+        }
+        pass.set_pipeline(if m.shading == Shading::ShieldSeraphim { &models.shield_add_pipeline } else { &models.shield_pipeline });
+        models.draw(pass, bound, mesh, range.clone());
+        if m.shading == Shading::ShieldCybran {
+            pass.set_pipeline(&models.shield_offset_pipeline);
+            models.draw(pass, bound, mesh, range);
+        }
     }
 }
 

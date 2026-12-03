@@ -141,7 +141,10 @@ like any other input, and recorded in replays ([sim.md](sim.md)).
   to plain data when called and is sent in order with the orders.
 - **Questions the renderer can't answer** (can a structure go here?) go to the sim as a
   `DebugRequest` and come back in a later snapshot, e.g. the build ghost's green / red
-  ([rendering.md](rendering.md)).
+  ([rendering.md](rendering.md)). A click doesn't wait for that answer (until it comes, the spot's
+  last answer stands), so rules the interface can test itself from the snapshot are tested there at
+  once: a deposit-bound structure (extractor, hydrocarbon plant) off every deposit is red and isn't
+  ordered (`frame.rs` `off_deposit`).
 
 The engine also calls FAF's user-layer hooks, as moho does: `commandmode.OnCommandIssued` for every
 order, `gamemain.OnPause` / `OnResume`, `gamemain.OnQueueChanged`, `commandgraph.OnCommandGraphShow`,
@@ -175,6 +178,23 @@ At start it loads the first file that exists (`install::choose_prefs`):
 3. the engine's own `Game.prefs` beside `settings.ini` (`install::config_dir`);
 4. on Windows, Forged Alliance's own (`%LOCALAPPDATA%\Gas Powered Games\Supreme Commander Forged
    Alliance\Game.prefs`), so a FAF player keeps their options and hotkeys. It's only ever read.
+
+Once the engine has its own file, Forged Alliance's is still read at each windowed start
+(`install::Prefs::import`, `ui::prefs::import_faf_file`), so FAF hotkeys set up after the first
+run, or before an engine version that didn't import them, come over. Only what ours lacks is
+taken, and nothing in ours changes:
+
+- the current profile's key bindings (`UserKeyMap` with its `UserKeyActions`), when our current
+  profile has no key map of its own (none, or empty);
+- each option in that profile's `options` that ours doesn't have, except the display and
+  graphics ones (FAF's "video" group: adapters, fidelity, shadows, vsync, ...) and `ui_scale`
+  (the engine scales by the window's scale factor or `--ui-scale`);
+- `active_mods`, when ours has none: only the UI-only mods found in the `--vault` folder's `mods/`.
+  FAF's `SessionInit.lua` (`mods.lua` `GetUiMods`) then runs them in game. Sim mods are left out:
+  they change the game for every player, and may not run on the engine yet.
+
+The file is written back only when something came over, and the log says what
+(`imported Forged Alliance preferences`).
 
 `SavePreferences` and the game ending (however it ends: the window closed, the interface's Exit, a
 `--ticks` run done) write the store back in moho's format to the file it came from (or the

@@ -17,7 +17,7 @@
 //! - H stops; T and P arm attack-move and patrol for the next click (Alt+right
 //!   click is attack-move too); Esc cancels or clears.
 
-use std::sync::mpsc::Sender;
+use crate::engine::sim::input::OrderSender;
 use std::time::{Duration, Instant};
 
 use glam::Vec3;
@@ -160,7 +160,7 @@ pub struct PlayerControl {
     pub switch_right_click: bool,
     last_click: Option<(Instant, u32)>,
     last_group: Option<(Instant, usize)>,
-    orders: Option<Sender<PlayerCommand>>,
+    orders: Option<OrderSender>,
     pub markers: Vec<Marker>,
     /// Camera centre requested by a double-tapped group (x, z).
     pub focus: Option<(f32, f32)>,
@@ -180,6 +180,9 @@ pub struct Issued {
     pub units: Vec<u32>,
     /// A script order's `LuaParams` (`TaskName`, `Enhancement`, ...).
     pub script: Option<LuaData>,
+    /// Commands sent by then, this one's included (`OrderSender::sent`): a
+    /// snapshot whose `local_acked` reaches it has had its tick run.
+    pub sent: u64,
 }
 
 fn sorted(mut v: Vec<u32>) -> Vec<u32> {
@@ -274,7 +277,7 @@ pub enum SessionEnd {
 }
 
 impl PlayerControl {
-    pub fn new(player: Option<u32>, select: Vec<u32>, orders: Option<Sender<PlayerCommand>>) -> Self {
+    pub fn new(player: Option<u32>, select: Vec<u32>, orders: Option<OrderSender>) -> Self {
         Self {
             player,
             view_only: false,
@@ -816,17 +819,30 @@ impl PlayerControl {
     /// selection splits (0x103e7960): units that can move and aren't on
     /// ground fire (fire state 2, UserUnit +0x1b8) attack-move there, the
     /// rest attack the ground.
+    ///
+    /// Ours, not measured (the real game's clicks couldn't be probed):
+    /// - a click whose pick finds only a prop (a tree, a rock) counts as a
+    ///   click on the ground there. The real game's aircraft drop an attack
+    ///   on a prop at once and its tanks shoot the tree (FAF probe
+    ///   probe_rf_combat), neither of which a player clicking at a bomber
+    ///   over a forest means;
+    /// - factories take the attack-move as their rally (a factory command,
+    ///   `api::player_input`), as a right click's move does, rather than an
+    ///   attack on the ground they can't carry out: their units roll off
+    ///   attack-moving.
     #[allow(clippy::too_many_arguments)]
     fn attack_mode(&mut self, scene: &World, units: &[EntityView], target: Option<EntityView>, ground: Vec3, queue: bool, formation: Option<String>, facing: Option<i32>) {
+        use crate::engine::snapshot::order_categories as oc;
         use crate::engine::snapshot::order_flags as of;
-        if let Some(t) = target {
+        if let Some(t) = target.filter(|t| t.kind != ViewKind::Prop) {
             let ids: Vec<u32> = units.iter().map(|u| u.id).collect();
             self.send_split(scene, &ids, CommandKind::Attack, CommandTarget::Entity(t.id), queue, None, None, None, 0);
             self.markers.push(Marker { at: Vec3::from_array(t.position), kind: CommandKind::Attack, when: Instant::now() });
             return;
         }
         let at = CommandTarget::Ground(FxVec3::from_f64(ground.x as f64, ground.y as f64, ground.z as f64));
-        let (movers, firers): (Vec<&EntityView>, Vec<&EntityView>) = units.iter().partition(|u| u.kind == ViewKind::Unit && u.order_flags & of::GROUND_FIRE == 0);
+        let factory = |u: &EntityView| u.kind == ViewKind::Structure && Self::order_categories(scene, u) & oc::FACTORY != 0;
+        let (movers, firers): (Vec<&EntityView>, Vec<&EntityView>) = units.iter().partition(|u| (u.kind == ViewKind::Unit && u.order_flags & of::GROUND_FIRE == 0) || factory(u));
         let ids = |v: &[&EntityView]| v.iter().map(|u| u.id).collect::<Vec<u32>>();
         if !movers.is_empty() {
             self.send_split(scene, &ids(&movers), CommandKind::AggressiveMove, at, queue, formation, facing, None, 0);
@@ -900,7 +916,8 @@ impl PlayerControl {
         // construction panel's progress there (`OnScriptIssued`).
         if !sent.is_empty() {
             sent.sort_unstable();
-            self.issued.push(Issued { kind: CommandKind::Script, target, queue, blueprint: None, units: sent, script: Some(script) });
+            let count = self.orders.as_ref().map_or(0, OrderSender::sent);
+            self.issued.push(Issued { kind: CommandKind::Script, target, queue, blueprint: None, units: sent, script: Some(script), sent: count });
         }
     }
 
@@ -955,8 +972,9 @@ impl PlayerControl {
             kind,
             CommandKind::Attack | CommandKind::Guard | CommandKind::Repair | CommandKind::Reclaim | CommandKind::Capture | CommandKind::TransportLoadUnits | CommandKind::TransportReverseLoadUnits
         );
+        // (An attack onto a prop is the ground there: `attack_mode`.)
         let target = match under {
-            Some(t) if takes_entity => CommandTarget::Entity(t.id),
+            Some(t) if takes_entity && !(kind == CommandKind::Attack && t.kind == ViewKind::Prop) => CommandTarget::Entity(t.id),
             _ => CommandTarget::Ground(FxVec3::from_f64(ground.x as f64, ground.y as f64, ground.z as f64)),
         };
         let ids = self.selection.clone();
@@ -1025,7 +1043,8 @@ impl PlayerControl {
         // there (`OnCommandIssued` -> `SimCallback CheatSpawnUnit`).
         if !sent.is_empty() || kind == CommandKind::BuildMobile {
             sent.sort_unstable();
-            self.issued.push(Issued { kind, target, queue, blueprint: blueprint.map(String::from), units: sent, script: None });
+            let count = self.orders.as_ref().map_or(0, OrderSender::sent);
+            self.issued.push(Issued { kind, target, queue, blueprint: blueprint.map(String::from), units: sent, script: None, sent: count });
         }
     }
 }
@@ -1079,11 +1098,37 @@ mod tests {
             view(7, 1, -30.0, 2, 1.0),
         ]);
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut p = PlayerControl::new(Some(1), vec![1, 2, 3], Some(tx));
+        let mut p = PlayerControl::new(Some(1), vec![1, 2, 3], Some(tx.into()));
         p.issue_dock(&w, None, false);
         let sent: Vec<PlayerCommand> = rx.try_iter().collect();
         assert_eq!(sent.len(), 1);
         assert_eq!((sent[0].kind, sent[0].target, sent[0].units.clone(), sent[0].queue), (CommandKind::TransportLoadUnits, CommandTarget::Entity(7), vec![1, 2], false), "from x 10: 7 is 40 away, 4 is 50");
+    }
+
+    /// The attack command mode clicked on a prop: a click on the ground
+    /// there, so the tank and the factory get an attack-move (the factory's
+    /// as its rally), not an attack on the tree; on a unit, an attack.
+    #[test]
+    fn attack_mode_on_a_prop_attack_moves_factories_too() {
+        use crate::engine::snapshot::{order_categories as oc, Sighting};
+        let view = |id, kind, x: f32, bp| EntityView { id, kind, army: 1, position: [x, 0.0, 0.0], rotation: [0.0, 0.0, 0.0, 1.0], center: [0.0; 3], half: [0.5; 3], health: 1.0, max_health: 100.0, build_rate: 0.0, build: 1.0, work: 0.0, shield: -1.0, blueprint: bp, mesh: 0, scale: [1.0; 3], pose_start: 0, pose_len: 0, sighting: Sighting::Seen, in_builder: false, attached: false, scroll: [0.0; 4], order_flags: 0 };
+        // Blueprints: 0 a tank, 1 a factory, 2 a tree.
+        let mut w = World::new(64, 64);
+        w.blueprint_caps = Some(std::sync::Arc::new(vec![caps::MOVE | caps::ATTACK, caps::STOP, 0]));
+        w.blueprint_order_categories = Some(std::sync::Arc::new(vec![0, oc::FACTORY, 0]));
+        let (tank, fac, tree) = (view(1, ViewKind::Unit, 0.0, 0), view(2, ViewKind::Structure, 10.0, 1), EntityView { army: 0, ..view(3, ViewKind::Prop, 20.0, 2) });
+        w.frame.entities = std::sync::Arc::new(vec![tank, fac, tree]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut p = PlayerControl::new(Some(1), vec![1, 2], Some(tx.into()));
+        let ground = Vec3::new(20.0, 0.0, 0.0);
+        p.attack_mode(&w, &[tank, fac], Some(tree), ground, false, None, None);
+        let sent: Vec<(CommandKind, CommandTarget, Vec<u32>)> = rx.try_iter().map(|c| (c.kind, c.target, c.units)).collect();
+        assert_eq!(sent, vec![(CommandKind::AggressiveMove, CommandTarget::Ground(FxVec3::from_f64(20.0, 0.0, 0.0)), vec![1, 2])]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut p = PlayerControl::new(Some(1), vec![1], Some(tx.into()));
+        let enemy = EntityView { army: 2, ..view(4, ViewKind::Unit, 30.0, 0) };
+        p.attack_mode(&w, &[tank], Some(enemy), ground, false, None, None);
+        assert_eq!(rx.try_iter().map(|c| (c.kind, c.target)).collect::<Vec<_>>(), vec![(CommandKind::Attack, CommandTarget::Entity(4))]);
     }
 
     #[test]

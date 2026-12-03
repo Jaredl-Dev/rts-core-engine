@@ -378,28 +378,40 @@ pub fn faf_prefs_path() -> Option<PathBuf> {
 pub struct Prefs {
     pub load: Option<PathBuf>,
     pub save: Option<PathBuf>,
+    /// Forged Alliance's `Game.prefs`, when the engine's own is loaded:
+    /// what ours lacks of it (key bindings, interface options, UI mods) is
+    /// brought over before the interface starts
+    /// (`ui::prefs::import_faf_file`).
+    pub import: Option<PathBuf>,
 }
 
 /// Picks the preference files: an explicit `--prefs` file is both read and
 /// written. Otherwise the first that exists of `dev/Game.prefs` (a source
 /// checkout's), the engine's own ([`prefs_path`]) and Forged Alliance's
 /// ([`faf_prefs_path`]: imported, never written) is read, and the engine's
-/// own is written. `fixed` (a `--screenshot` run) reads and writes no saved
-/// file, so it looks the same on every machine.
+/// own is written. When the engine's own is read, Forged Alliance's is
+/// [`Prefs::import`]ed from. `fixed` (a `--screenshot` run) reads and
+/// writes no saved file, so it looks the same on every machine.
 pub fn choose_prefs(explicit: Option<PathBuf>, fixed: bool) -> Prefs {
+    let dev = is_dev_checkout().then(|| PathBuf::from("dev/Game.prefs"));
+    choose_prefs_from(explicit, fixed, dev, prefs_path(), faf_prefs_path())
+}
+
+fn choose_prefs_from(explicit: Option<PathBuf>, fixed: bool, dev: Option<PathBuf>, own: Option<PathBuf>, faf: Option<PathBuf>) -> Prefs {
     if let Some(p) = explicit {
-        return Prefs { load: Some(p.clone()).filter(|p| p.is_file()), save: Some(p) };
+        return Prefs { load: Some(p.clone()).filter(|p| p.is_file()), save: Some(p), import: None };
     }
     if fixed {
         return Prefs::default();
     }
-    let dev = is_dev_checkout().then(|| PathBuf::from("dev/Game.prefs"));
     if let Some(dev) = dev.filter(|p| p.is_file()) {
-        return Prefs { load: Some(dev.clone()), save: Some(dev) };
+        return Prefs { load: Some(dev.clone()), save: Some(dev), import: None };
     }
-    let own = prefs_path();
-    let load = own.iter().cloned().chain(faf_prefs_path()).find(|p| p.is_file());
-    Prefs { load, save: own }
+    let faf = faf.filter(|p| p.is_file());
+    match own.clone().filter(|p| p.is_file()) {
+        Some(own) => Prefs { load: Some(own.clone()), save: Some(own), import: faf },
+        None => Prefs { load: faf, save: own, import: None },
+    }
 }
 
 /// The settings file the found locations can be saved to.
@@ -506,11 +518,34 @@ mod tests {
     #[test]
     fn chooses_preference_files() {
         let given = PathBuf::from("no/such/Game.prefs");
-        assert_eq!(choose_prefs(Some(given.clone()), true), Prefs { load: None, save: Some(given) });
+        assert_eq!(choose_prefs(Some(given.clone()), true), Prefs { load: None, save: Some(given), import: None });
         assert_eq!(choose_prefs(None, true), Prefs::default());
         let chosen = choose_prefs(None, false);
         assert!(chosen.save.is_some());
         assert_ne!(chosen.save, faf_prefs_path());
+    }
+
+    /// The engine's own file, once there, is read and written, and Forged
+    /// Alliance's imported from; before that FAF's is read and ours
+    /// written; a source checkout's `dev/Game.prefs` and `--prefs` import
+    /// nothing.
+    #[test]
+    fn imports_from_faf_prefs_once_ours_exists() {
+        let dir = std::env::temp_dir().join(format!("rts-prefs-choice-{}", std::process::id()));
+        let (own, faf, dev) = (dir.join("own/Game.prefs"), dir.join("faf/Game.prefs"), dir.join("dev/Game.prefs"));
+        let pick = || choose_prefs_from(None, false, Some(dev.clone()), Some(own.clone()), Some(faf.clone()));
+        assert_eq!(pick(), Prefs { load: None, save: Some(own.clone()), import: None }, "neither there");
+        std::fs::create_dir_all(faf.parent().unwrap()).unwrap();
+        std::fs::write(&faf, "profile = {}\n").unwrap();
+        assert_eq!(pick(), Prefs { load: Some(faf.clone()), save: Some(own.clone()), import: None }, "FAF's read whole");
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, "profile = {}\n").unwrap();
+        assert_eq!(pick(), Prefs { load: Some(own.clone()), save: Some(own.clone()), import: Some(faf.clone()) }, "ours, FAF's imported");
+        assert_eq!(choose_prefs_from(Some(own.clone()), false, None, Some(own.clone()), Some(faf.clone())).import, None, "--prefs");
+        std::fs::create_dir_all(dev.parent().unwrap()).unwrap();
+        std::fs::write(&dev, "profile = {}\n").unwrap();
+        assert_eq!(pick(), Prefs { load: Some(dev.clone()), save: Some(dev.clone()), import: None }, "a checkout's");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

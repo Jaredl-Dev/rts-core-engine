@@ -91,8 +91,13 @@ fn take_networked_input(lua: &Lua, now: u64) -> bool {
     }
     if let Some(mut lockstep) = lua.remove_app_data::<crate::net::lockstep::Lockstep>() {
         // Out of app data while it runs: it takes the command stream.
-        lockstep.tick(lua, now, local);
+        let sent = lockstep.tick(lua, now, local);
         lua.set_app_data(lockstep);
+        // Sent as a turn: what it held runs on that turn's tick (for the
+        // renderer's drawn-ahead orders; not sim state).
+        if let (Some(sched), Some(mut link)) = (sent, lua.app_data_mut::<InputLink>()) {
+            link.mark_scheduled(sched);
+        }
     }
     true
 }
