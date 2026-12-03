@@ -17,6 +17,10 @@
 //!
 //! Textures many models name (a faction's lookup and build textures) load
 //! once through a [`Cache`].
+//!
+//! `skip` (`ren_MipSkipLevels`, FAF's Texture Detail) drops that many of
+//! the largest levels at load, as moho does: they never reach the GPU, so
+//! a 2048 texture at Medium (1) takes a quarter of the memory ([`skip_for`]).
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -35,48 +39,68 @@ use super::models::{texture_format, upload_texture};
 pub fn load(device: &wgpu::Device, queue: &wgpu::Queue, vfs: &RwLock<Vfs>, path: &str, srgb: bool, bc: bool, label: &str) -> Option<wgpu::TextureView> {
     let vfs = vfs.read().ok()?;
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(&format!("upload: {label} {path}")) });
-    let view = load_into(device, queue, &mut encoder, &vfs, path, srgb, bc, label);
+    let view = load_into(device, queue, &mut encoder, &vfs, path, srgb, bc, 0, label);
     queue.submit([encoder.finish()]);
     view
 }
 
 /// [`load`], its GPU copy recorded in `encoder` (to submit several
-/// textures' at once: a submit costs as much as streaming a texture).
+/// textures' at once: a submit costs as much as streaming a texture), its
+/// `skip` largest levels left out (see the module docs).
 #[allow(clippy::too_many_arguments)]
-pub fn load_into(device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, vfs: &Vfs, path: &str, srgb: bool, bc: bool, label: &str) -> Option<wgpu::TextureView> {
-    load_with_cache(device, queue, encoder, vfs, path, srgb, bc, label, mip_cache())
+pub fn load_into(device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, vfs: &Vfs, path: &str, srgb: bool, bc: bool, skip: u32, label: &str) -> Option<wgpu::TextureView> {
+    load_with_cache(device, queue, encoder, vfs, path, srgb, bc, skip, label, mip_cache())
 }
 
 /// [`load_into`] with `cache` holding generated mip levels. A mod's `X.bc7.dds` beside `X.dds` ([`dds::bc7_override`]) loads in its
 /// place; if it won't load, `X.dds` does.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn load_with_cache(device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, vfs: &Vfs, path: &str, srgb: bool, bc: bool, label: &str, cache: Option<&MipCache>) -> Option<wgpu::TextureView> {
+pub(super) fn load_with_cache(device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, vfs: &Vfs, path: &str, srgb: bool, bc: bool, skip: u32, label: &str, cache: Option<&MipCache>) -> Option<wgpu::TextureView> {
     if let Some(bc7) = dds::bc7_override(vfs, path) {
-        if let Some(view) = load_file(device, queue, encoder, vfs, &bc7, srgb, bc, label, cache) {
+        if let Some(view) = load_file(device, queue, encoder, vfs, &bc7, srgb, bc, skip, label, cache) {
             return Some(view);
         }
         tracing::warn!("{label} {bc7}: won't load, using {path}");
     }
-    load_file(device, queue, encoder, vfs, path, srgb, bc, label, cache)
+    load_file(device, queue, encoder, vfs, path, srgb, bc, skip, label, cache)
 }
 
 /// [`load_with_cache`] of exactly `path`.
 #[allow(clippy::too_many_arguments)]
-fn load_file(device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, vfs: &Vfs, path: &str, srgb: bool, bc: bool, label: &str, cache: Option<&MipCache>) -> Option<wgpu::TextureView> {
+fn load_file(device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, vfs: &Vfs, path: &str, srgb: bool, bc: bool, skip: u32, label: &str, cache: Option<&MipCache>) -> Option<wgpu::TextureView> {
     let label = &format!("{label} {path}");
-    if let Ok(Some(view)) = vfs.with_reader(path, |r| stream(device, encoder, r, srgb, bc, label)) {
+    if let Ok(Some(view)) = vfs.with_reader(path, |r| stream(device, encoder, r, srgb, bc, skip, label)) {
         return Some(view);
     }
     // Stored without a full chain (or not streamable): the cached copy
     // with its generated levels streams instead, if there is one.
     let slot = cache.and_then(|cache| MipSlot::new(cache, vfs.fingerprint(path), path, srgb, bc));
-    if let Some(view) = slot.and_then(|s| stream_cached(device, encoder, s, srgb, bc, label)) {
+    if let Some(view) = slot.and_then(|s| stream_cached(device, encoder, s, srgb, bc, skip, label)) {
         return Some(view);
     }
     let _s = rts_core_engine::prof_span!("texture: read + decode + upload (old path)");
     let mut t = dds::read(&vfs.read(path).ok()?, bc).ok()?;
     fill_mips(&mut t, srgb, bc, label, slot);
+    skip_levels(&mut t, skip);
     upload_texture(device, queue, &t, srgb, label)
+}
+
+/// How many of the largest levels to leave out of a texture whose levels
+/// are `sizes` (largest first) when asked to skip `skip`: never the last
+/// level, and a BC texture's new top level must be whole blocks.
+pub(super) fn skip_for(format: dds::Format, sizes: impl Iterator<Item = (u32, u32)>, skip: u32) -> usize {
+    let sizes: Vec<(u32, u32)> = sizes.collect();
+    let max = (skip as usize).min(sizes.len().saturating_sub(1));
+    (0..=max).rev().find(|&k| !format.is_compressed() || (sizes[k].0 % 4 == 0 && sizes[k].1 % 4 == 0)).unwrap_or(0)
+}
+
+/// Drops `t`'s largest levels as [`skip_for`] says.
+pub(super) fn skip_levels(t: &mut dds::Texture, skip: u32) {
+    let k = skip_for(t.format, (0..t.levels.len()).map(|l| ((t.width >> l).max(1), (t.height >> l).max(1))), skip);
+    if k > 0 {
+        t.levels.drain(..k);
+        (t.width, t.height) = ((t.width >> k).max(1), (t.height >> k).max(1));
+    }
 }
 
 /// The cache of generated mip levels ([`MipCache`]), in the engine's cache
@@ -107,11 +131,11 @@ impl<'a> MipSlot<'a> {
 
 /// [`stream`]s the cached copy in `slot`, if there is a good one (a bad one
 /// is dropped).
-fn stream_cached(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, slot: MipSlot, srgb: bool, bc: bool, label: &str) -> Option<wgpu::TextureView> {
+fn stream_cached(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, slot: MipSlot, srgb: bool, bc: bool, skip: u32, label: &str) -> Option<wgpu::TextureView> {
     let (cache, key) = (slot.cache, slot.key);
     let path = cache.get(key)?;
     let _s = rts_core_engine::prof_span!("texture: stream cached mips");
-    match std::fs::File::open(&path).and_then(|f| stream(device, encoder, &mut std::io::BufReader::new(f), srgb, bc, label)) {
+    match std::fs::File::open(&path).and_then(|f| stream(device, encoder, &mut std::io::BufReader::new(f), srgb, bc, skip, label)) {
         Ok(Some(view)) => {
             tracing::warn!("{label}: has no full mip chain, using the cached generated levels");
             Some(view)
@@ -222,11 +246,11 @@ pub(super) fn fill_mips(t: &mut dds::Texture, srgb: bool, bc: bool, what: &str, 
     }
 }
 
-/// Textures by path and colour space, each loaded once however many
-/// loaders ask for it (172 models name the Seraphim lookup texture). A
-/// loader asking for one another is loading waits for it.
+/// Textures by path, colour space and levels skipped, each loaded once
+/// however many loaders ask for it (172 models name the Seraphim lookup
+/// texture). A loader asking for one another is loading waits for it.
 #[derive(Clone, Default)]
-pub struct Cache(Arc<Mutex<HashMap<(String, bool), Arc<OnceLock<Option<wgpu::TextureView>>>>>>);
+pub struct Cache(Arc<Mutex<HashMap<(String, bool, u32), Arc<OnceLock<Option<wgpu::TextureView>>>>>>);
 
 impl Cache {
     /// Drops `path` (changed on disk: `--enable-disk-watch`), so the next
@@ -235,7 +259,7 @@ impl Cache {
     /// the old view keep it.
     pub fn forget(&self, path: &str) {
         if let Ok(mut map) = self.0.lock() {
-            map.retain(|(p, _), _| {
+            map.retain(|(p, _, _), _| {
                 let p = rts_core_engine::engine::vfs::normalise(p);
                 p != path && dds::bc7_sibling(&p).as_deref() != Some(path)
             });
@@ -252,15 +276,25 @@ impl Cache {
     /// tied the two into a deadlock (the window stopped drawing for good,
     /// LOUD's textures without mips). Two loaders of one texture at once
     /// may both load it; the first stored is kept.
-    pub fn load(&self, device: &wgpu::Device, queue: &wgpu::Queue, vfs: &Vfs, path: &str, srgb: bool, bc: bool, label: &str) -> Option<wgpu::TextureView> {
-        let cell = self.0.lock().ok()?.entry((path.to_owned(), srgb)).or_default().clone();
+    #[allow(clippy::too_many_arguments)]
+    pub fn load(&self, device: &wgpu::Device, queue: &wgpu::Queue, vfs: &Vfs, path: &str, srgb: bool, bc: bool, skip: u32, label: &str) -> Option<wgpu::TextureView> {
+        let cell = self.0.lock().ok()?.entry((path.to_owned(), srgb, skip)).or_default().clone();
         if let Some(view) = cell.get() {
             return view.clone();
         }
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(&format!("upload: {label} {path}")) });
-        let view = load_into(device, queue, &mut encoder, vfs, path, srgb, bc, label);
+        let view = load_into(device, queue, &mut encoder, vfs, path, srgb, bc, skip, label);
         queue.submit([encoder.finish()]);
         cell.get_or_init(|| view).clone()
+    }
+
+    /// Drops the textures loaded with other than `skip` levels skipped (the
+    /// Texture Detail changed): their GPU memory goes once no model holds
+    /// them.
+    pub fn keep_skip(&self, skip: u32) {
+        if let Ok(mut map) = self.0.lock() {
+            map.retain(|(_, _, s), _| *s == skip);
+        }
     }
 }
 
@@ -279,9 +313,10 @@ const CHUNK: usize = 64 * 1024;
 const ROW_ALIGN: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 
 /// Streams a `.dds` the GPU samples as stored ([`dds::layout`]; BC only
-/// if `bc`) from `r` into a new texture; `None` when it isn't one (the
-/// caller decodes it instead).
-pub(super) fn stream(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, r: &mut dyn Read, srgb: bool, bc: bool, label: &str) -> std::io::Result<Option<wgpu::TextureView>> {
+/// if `bc`) from `r` into a new texture, its `skip` largest levels read
+/// past ([`skip_for`]); `None` when it isn't one (the caller decodes it
+/// instead).
+pub(super) fn stream(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, r: &mut dyn Read, srgb: bool, bc: bool, skip: u32, label: &str) -> std::io::Result<Option<wgpu::TextureView>> {
     // 128 bytes, or 148 with the DX10 extended header (BC7).
     let mut header = [0u8; 148];
     r.read_exact(&mut header[..128])?;
@@ -297,11 +332,16 @@ pub(super) fn stream(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, 
     if compressed && (!bc || layout.width % 4 != 0 || layout.height % 4 != 0) {
         return Ok(None);
     }
+    let k = skip_for(layout.format, layout.levels.iter().map(|&(w, h, _)| (w, h)), skip);
+    let skipped: u64 = layout.levels[..k].iter().map(|&(_, _, n)| n as u64).sum();
+    if skipped > 0 && std::io::copy(&mut r.take(skipped), &mut std::io::sink())? != skipped {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    let (width, height, _) = layout.levels[k];
     // Per level: offset in the staging buffer, the row as stored, the row
     // as copied (padded), rows (of blocks, if compressed), extent.
     let mut at = 0u64;
-    let levels: Vec<(u64, u32, u32, u32, (u32, u32))> = layout
-        .levels
+    let levels: Vec<(u64, u32, u32, u32, (u32, u32))> = layout.levels[k..]
         .iter()
         .map(|&(w, h, _)| {
             let (row, rows, extent) = match layout.format {
@@ -351,7 +391,7 @@ pub(super) fn stream(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, 
     staging.unmap();
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
-        size: wgpu::Extent3d { width: layout.width, height: layout.height, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         mip_level_count: levels.len() as u32,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,

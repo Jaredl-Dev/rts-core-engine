@@ -319,6 +319,19 @@ pub fn apply_displays(s: &mut RenderState) {
     }
 }
 
+/// The profile's Texture Detail (`ren_MipSkipLevels`), read as the first
+/// interface boots: textures load at that detail, so it's set before the
+/// game's models are drawn (the rest of the profile waits for the
+/// interface to start, by when they'd have loaded whole, to load again).
+/// Unset, the engine's default stays.
+pub fn apply_texture_detail(s: &mut RenderState) {
+    let Some(vm) = s.ui.as_ref().or(s.ui_booting.as_ref()) else { return };
+    let level = vm.lua().load("local v = GetOptions('texture_level') return v ~= nil and tostring(v) or nil").eval::<Option<String>>().ok().flatten();
+    if let Some(level) = level {
+        run(s, &format!("ren_MipSkipLevels {level}"));
+    }
+}
+
 /// Puts `modes` (width, height, Hz) in FAF's Primary Adapter option as its
 /// choices after Windowed (moho fills them from the device's caps; FAF's
 /// list is an example), Windowed and `second` (another monitor's) in

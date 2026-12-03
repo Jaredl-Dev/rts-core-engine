@@ -79,8 +79,6 @@ pub const VERTEX_LAYOUTS: [wgpu::VertexBufferLayout<'static>; 2] = [
 ];
 
 pub struct GpuModel {
-    /// Its mesh's path (GPU labels).
-    name: String,
     /// Where its vertices and indices sit in the store's geometry
     /// ([`Geometry`]): the chunk, the first vertex (the draw's base vertex)
     /// and the first index.
@@ -89,11 +87,6 @@ pub struct GpuModel {
     first_index: u32,
     index_count: u32,
     textures: wgpu::BindGroup,
-    /// Its albedo, spec-team, normal and lookup textures (fallbacks in
-    /// place) and build secondary, kept to rebind them with a new sampler
-    /// (Texture Detail).
-    views: [wgpu::TextureView; 4],
-    secondary_view: Option<wgpu::TextureView>,
     pub wreck: bool,
     pub cutout: bool,
     pub effect: bool,
@@ -230,13 +223,18 @@ enum Done {
 /// A worker's decoded files.
 struct Loaded {
     index: u32,
-    mesh: std::io::Result<MeshData>,
+    /// `None`: its textures only, loaded again for a ready model (the
+    /// Texture Detail changed).
+    mesh: Option<std::io::Result<MeshData>>,
     /// Uploaded by the loader ([`super::texture_load`]).
     albedo: Option<wgpu::TextureView>,
     specteam: Option<wgpu::TextureView>,
     normals: Option<wgpu::TextureView>,
     secondary: Option<wgpu::TextureView>,
     lookup: Option<wgpu::TextureView>,
+    /// The levels its textures were loaded without (`ren_MipSkipLevels`
+    /// when the load started).
+    skip: u32,
 }
 
 pub struct Models {
@@ -282,6 +280,8 @@ pub struct Models {
     failures: Vec<String>,
     /// The GPU samples BC1-3 directly.
     bc: bool,
+    /// `ren_MipSkipLevels`: each texture's largest levels left out at load.
+    skip: u32,
     pub(super) layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     /// Stand-ins for a texture that failed to load: white albedo, no team
@@ -388,10 +388,9 @@ pub(super) fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, t: &dds
     Some(tex.create_view(&wgpu::TextureViewDescriptor { label: Some(label), ..Default::default() }))
 }
 
-/// The models' texture sampler: `mip_skip` is `ren_MipSkipLevels` (FAF's
-/// Texture Detail: 0 high, 1 medium, 2 low), the finest mip levels never
-/// sampled.
-fn model_sampler(device: &wgpu::Device, mip_skip: u32) -> wgpu::Sampler {
+/// The models' texture sampler (`ren_MipSkipLevels` leaves levels out at
+/// load instead: [`Models::set_mip_skip`]).
+fn model_sampler(device: &wgpu::Device) -> wgpu::Sampler {
     device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("models: sampler"),
         address_mode_u: wgpu::AddressMode::Repeat,
@@ -399,7 +398,6 @@ fn model_sampler(device: &wgpu::Device, mip_skip: u32) -> wgpu::Sampler {
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
         mipmap_filter: wgpu::MipmapFilterMode::Linear,
-        lod_min_clamp: mip_skip as f32,
         anisotropy_clamp: 4,
         ..Default::default()
     })
@@ -444,14 +442,14 @@ pub const INTERFACE_BASE: u32 = 1 << 30;
 /// `base`: for a far level of detail, its LOD0's `.scm`, whose bones the
 /// mesh is rebound to ([`MeshData::rebind`]).
 #[allow(clippy::too_many_arguments)]
-fn load(gpu: &(wgpu::Device, wgpu::Queue), shared: &super::texture_load::Cache, share_all: bool, vfs: &RwLock<Vfs>, index: u32, asset: &RenderAsset, base: Option<&str>, bc: bool) -> Loaded {
+fn load(gpu: &(wgpu::Device, wgpu::Queue), shared: &super::texture_load::Cache, share_all: bool, vfs: &RwLock<Vfs>, index: u32, asset: &RenderAsset, base: Option<&str>, bc: bool, skip: u32, with_mesh: bool) -> Loaded {
     let _s = rts_core_engine::prof_span!("load model");
     let read = |path: &str| vfs.read().ok().and_then(|v| v.read(path).ok());
-    let mut mesh = match read(&asset.mesh) {
+    let mut mesh = with_mesh.then(|| match read(&asset.mesh) {
         Some(b) => scm::read_mesh(&b),
         None => Err(std::io::Error::new(std::io::ErrorKind::NotFound, asset.mesh.clone())),
-    };
-    if let (Ok(m), Some(base)) = (&mut mesh, base.filter(|b| !b.eq_ignore_ascii_case(&asset.mesh)))
+    });
+    if let (Some(Ok(m)), Some(base)) = (&mut mesh, base.filter(|b| !b.eq_ignore_ascii_case(&asset.mesh)))
         && let Some(Ok(bones)) = read(base).map(|b| scm::read_bones(&b))
     {
         m.rebind(bones);
@@ -460,9 +458,9 @@ fn load(gpu: &(wgpu::Device, wgpu::Queue), shared: &super::texture_load::Cache, 
     // are submitted as they load, before another model can use them).
     let mut encoder = gpu.0.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(&format!("upload: model textures {}", asset.mesh)) });
     let loaded = {
-        let Ok(vfs) = vfs.read() else { return Loaded { index, mesh, albedo: None, specteam: None, normals: None, secondary: None, lookup: None } };
-        let shared = |path: &str, srgb: bool, label: &str| shared.load(&gpu.0, &gpu.1, &vfs, path, srgb, bc, label);
-        let mut texture = |path: &str, srgb: bool, label: &str| if share_all { shared(path, srgb, label) } else { super::texture_load::load_into(&gpu.0, &gpu.1, &mut encoder, &vfs, path, srgb, bc, label) };
+        let Ok(vfs) = vfs.read() else { return Loaded { index, mesh, albedo: None, specteam: None, normals: None, secondary: None, lookup: None, skip } };
+        let shared = |path: &str, srgb: bool, label: &str| shared.load(&gpu.0, &gpu.1, &vfs, path, srgb, bc, skip, label);
+        let mut texture = |path: &str, srgb: bool, label: &str| if share_all { shared(path, srgb, label) } else { super::texture_load::load_into(&gpu.0, &gpu.1, &mut encoder, &vfs, path, srgb, bc, skip, label) };
         Loaded {
             index,
             albedo: texture(&asset.albedo, true, "albedo"),
@@ -471,6 +469,7 @@ fn load(gpu: &(wgpu::Device, wgpu::Queue), shared: &super::texture_load::Cache, 
             secondary: asset.secondary.as_deref().and_then(|p| shared(p, true, "build secondary")),
             lookup: asset.lookup.as_deref().and_then(|p| shared(p, false, "lookup")),
             mesh,
+            skip,
         }
     };
     gpu.1.submit([encoder.finish()]);
@@ -500,7 +499,7 @@ impl Models {
             label: Some("models: textures layout"),
             entries: &[tex_entry(0), tex_entry(1), wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None }, tex_entry(3), tex_entry(4)],
         });
-        let sampler = model_sampler(device, 0);
+        let sampler = model_sampler(device);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("models: shader"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
         let palette_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("models: bone palette layout"),
@@ -673,6 +672,7 @@ impl Models {
             done_tx,
             done_rx,
             bc: device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
+            skip: 0,
             white: solid(device, queue, "models: white (missing albedo)", [255; 4], wgpu::TextureFormat::Rgba8UnormSrgb),
             plain_spec: solid(device, queue, "models: black (missing spec / lookup)", [0; 4], wgpu::TextureFormat::Rgba8Unorm),
             flat_normals: solid(device, queue, "models: flat normals (missing)", [128, 128, 255, 128], wgpu::TextureFormat::Rgba8Unorm),
@@ -797,15 +797,25 @@ impl Models {
         }
     }
 
-    /// `ren_MipSkipLevels`: samples every model from `skip` mips down (the
-    /// textures stay loaded whole, so a change rebinds them, no reload).
-    pub fn set_mip_skip(&mut self, device: &wgpu::Device, skip: u32) {
-        self.sampler = model_sampler(device, skip);
-        let (layout, secondary_layout, sampler) = (&self.layout, &self.secondary_layout, &self.sampler);
+    /// `ren_MipSkipLevels`: every texture loads without its `skip` largest
+    /// levels, as moho's do, so they never take GPU memory (a 2048 texture
+    /// at 1 takes a quarter). A change loads every ready model's textures
+    /// again, each drawn with its old ones until the new are in.
+    pub fn set_mip_skip(&mut self, skip: u32) {
+        if skip == self.skip {
+            return;
+        }
+        self.skip = skip;
+        self.shared.keep_skip(skip);
+        let loaded: Vec<u32> = (0..self.slots.len() as u32).chain((0..self.interface_slots.len() as u32).map(|k| INTERFACE_BASE + k)).filter(|&i| matches!(self.slot(i), Some(Slot::Ready(_)))).collect();
+        tracing::info!(skip, models = loaded.len(), "texture detail: reloading the drawn models' textures");
+        for i in loaded {
+            self.spawn_load(i, false);
+        }
+        // (A failed one may load at another detail: it's tried again.)
         for slot in self.slots.iter_mut().chain(&mut self.interface_slots) {
-            if let Slot::Ready(m) = slot {
-                m.textures = texture_group(device, layout, sampler, &m.views, &m.name);
-                m.secondary = m.secondary_view.as_ref().map(|v| secondary_group(device, secondary_layout, sampler, v, &m.name));
+            if matches!(slot, Slot::Failed) {
+                *slot = Slot::Idle;
             }
         }
     }
@@ -827,14 +837,9 @@ impl Models {
         match self.slot(index)? {
             Slot::Ready(_) => {}
             Slot::Idle => {
-                let (Some(vfs), Some(asset)) = (self.vfs.clone(), self.asset(index).cloned()) else { return None };
-                *self.slot_mut(index)? = Slot::Loading;
-                // A far level of detail: the LOD0 mesh it belongs to.
-                let base = self.assets.iter().enumerate().find_map(|(i, a)| a.as_ref().filter(|a| i as u32 != index && a.lods.iter().any(|l| l.1 == index)).map(|a| a.mesh.clone()));
-                let (tx, bc, gpu, shared, share_all) = (self.done_tx.clone(), self.bc, self.gpu.clone(), self.shared.clone(), self.share_all);
-                rayon::spawn(move || {
-                    let _ = tx.send(Done::Model(load(&gpu, &shared, share_all, &vfs, index, &asset, base.as_deref(), bc)));
-                });
+                if self.spawn_load(index, true) {
+                    *self.slot_mut(index)? = Slot::Loading;
+                }
                 return None;
             }
             Slot::Loading | Slot::Failed => return None,
@@ -843,6 +848,20 @@ impl Models {
             Slot::Ready(m) => Some(m),
             _ => None,
         }
+    }
+
+    /// Starts loading mesh `index` on a worker (`with_mesh`, else only its
+    /// textures); false if it can't (no VFS or asset). The slot is left as
+    /// it is.
+    fn spawn_load(&self, index: u32, with_mesh: bool) -> bool {
+        let (Some(vfs), Some(asset)) = (self.vfs.clone(), self.asset(index).cloned()) else { return false };
+        // A far level of detail: the LOD0 mesh it belongs to.
+        let base = self.assets.iter().enumerate().find_map(|(i, a)| a.as_ref().filter(|a| i as u32 != index && a.lods.iter().any(|l| l.1 == index)).map(|a| a.mesh.clone()));
+        let (tx, bc, skip, gpu, shared, share_all) = (self.done_tx.clone(), self.bc, self.skip, self.gpu.clone(), self.shared.clone(), self.share_all);
+        rayon::spawn(move || {
+            let _ = tx.send(Done::Model(load(&gpu, &shared, share_all, &vfs, index, &asset, base.as_deref(), bc, skip, with_mesh)));
+        });
+        true
     }
 
     /// The model index of an interface mesh by its files and technique,
@@ -999,11 +1018,28 @@ impl Models {
                 Err(_) => break,
             };
             let index = l.index;
+            // Started before the Texture Detail changed: load it again.
+            if l.skip != self.skip {
+                if !self.spawn_load(index, l.mesh.is_some())
+                    && let Some(slot) = self.slot_mut(index)
+                {
+                    *slot = Slot::Idle;
+                }
+                continue;
+            }
             let asset = self.asset(index).cloned();
             let asset = asset.as_ref();
             let (wreck, cutout, effect) = asset.map_or((false, false, false), |a| (a.wreck, a.cutout, a.effect));
             let build = asset.and_then(|a| a.build);
-            let loaded = match l.mesh {
+            let Some(mesh) = l.mesh else {
+                // New textures for a ready model.
+                let (textures, secondary) = self.texture_groups(device, asset, build.is_some(), [l.albedo, l.specteam, l.normals, l.lookup], l.secondary);
+                if let Some(Slot::Ready(m)) = self.slot_mut(index) {
+                    (m.textures, m.secondary) = (textures, secondary);
+                }
+                continue;
+            };
+            let loaded = match mesh {
                 Ok(mesh) if !mesh.indices.is_empty() => {
                     if index < INTERFACE_BASE {
                         let mut b = [f32::MAX, f32::MAX, f32::MAX, f32::MIN, f32::MIN, f32::MIN];
@@ -1035,40 +1071,14 @@ impl Models {
                     if indices.len() % 2 == 1 {
                         indices.push(0);
                     }
-                    let albedo = l.albedo;
-                    if albedo.is_none() {
-                        let path = asset.map_or("?", |a| a.albedo.as_str());
-                        let name = asset.map_or("?", |a| a.mesh.as_str());
-                        tracing::warn!("model {name}: albedo {path} not found (white stand-in)");
-                        self.failures.push(format!("albedo {path}"));
-                    }
-                    let (spec, normals, lookup) = (l.specteam, l.normals, l.lookup);
-                    let views = [
-                        albedo.unwrap_or_else(|| self.white.clone()),
-                        spec.unwrap_or_else(|| self.plain_spec.clone()),
-                        normals.unwrap_or_else(|| self.flat_normals.clone()),
-                        lookup.unwrap_or_else(|| self.plain_spec.clone()),
-                    ];
-                    let name = asset.map_or("?", |a| a.mesh.as_str()).to_owned();
-                    let textures = texture_group(device, &self.layout, &self.sampler, &views, &name);
-                    let secondary_view = build.map(|_| {
-                        let view = l.secondary.clone();
-                        if view.is_none() {
-                            self.failures.push(format!("secondary {}", asset.and_then(|a| a.secondary.as_deref()).unwrap_or("?")));
-                        }
-                        view.unwrap_or_else(|| self.white.clone())
-                    });
-                    let secondary = secondary_view.as_ref().map(|v| secondary_group(device, &self.secondary_layout, &self.sampler, v, &name));
+                    let (textures, secondary) = self.texture_groups(device, asset, build.is_some(), [l.albedo, l.specteam, l.normals, l.lookup], l.secondary);
                     let (chunk, base_vertex, first_index) = self.geometry.push(device, queue, &verts, &indices);
                     Slot::Ready(GpuModel {
-                        name,
                         chunk,
                         base_vertex,
                         first_index,
                         index_count: mesh.indices.len() as u32,
                         textures,
-                        views,
-                        secondary_view,
                         wreck,
                         cutout,
                         effect,
@@ -1096,6 +1106,34 @@ impl Models {
                 *slot = loaded;
             }
         }
+    }
+
+    /// A loaded model's texture bind groups (and its build secondary's, if
+    /// it has a build-in technique), fallbacks standing in for those that
+    /// failed: `views` are its albedo, spec-team, normals and lookup.
+    fn texture_groups(&mut self, device: &wgpu::Device, asset: Option<&RenderAsset>, build: bool, views: [Option<wgpu::TextureView>; 4], secondary: Option<wgpu::TextureView>) -> (wgpu::BindGroup, Option<wgpu::BindGroup>) {
+        let name = asset.map_or("?", |a| a.mesh.as_str());
+        let [albedo, spec, normals, lookup] = views;
+        if albedo.is_none() {
+            let path = asset.map_or("?", |a| a.albedo.as_str());
+            tracing::warn!("model {name}: albedo {path} not found (white stand-in)");
+            self.failures.push(format!("albedo {path}"));
+        }
+        let views = [
+            albedo.unwrap_or_else(|| self.white.clone()),
+            spec.unwrap_or_else(|| self.plain_spec.clone()),
+            normals.unwrap_or_else(|| self.flat_normals.clone()),
+            lookup.unwrap_or_else(|| self.plain_spec.clone()),
+        ];
+        let textures = texture_group(device, &self.layout, &self.sampler, &views, name);
+        let secondary = build.then(|| {
+            if secondary.is_none() {
+                self.failures.push(format!("secondary {}", asset.and_then(|a| a.secondary.as_deref()).unwrap_or("?")));
+            }
+            let view = secondary.unwrap_or_else(|| self.white.clone());
+            secondary_group(device, &self.secondary_layout, &self.sampler, &view, name)
+        });
+        (textures, secondary)
     }
 
     /// Starts drawing models in `pass` from `instances`: binds what every

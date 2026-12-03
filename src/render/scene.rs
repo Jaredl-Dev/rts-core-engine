@@ -2091,7 +2091,7 @@ impl Scene {
     /// models and the terrain's strata sampled from that many mips down.
     pub fn set_mip_skip(&mut self, device: &wgpu::Device, skip: u32) {
         tracing::info!(skip, "texture mip skip");
-        self.stage.models.set_mip_skip(device, skip);
+        self.stage.models.set_mip_skip(skip);
         self.map.set_mip_skip(device, skip);
     }
 
