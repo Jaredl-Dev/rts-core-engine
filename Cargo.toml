@@ -208,7 +208,7 @@ libc = "0.2"
 wgpu = { version = "29", default-features = false, features = ["std", "vulkan", "wgsl", "parking_lot", "counters"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 # Luau with moho-compat VM patches (see vendor/luau0-src/MOHO_PATCHES.md).
 [patch.crates-io]

@@ -186,6 +186,9 @@ function chart(height, n, yMax, yTicks, yLabel) {
 
 const path = (pts) => pts.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join("");
 
+// ", 32 GB DDR4 3200 MHz": the memory, with what's known of it (older reports have none).
+const ram = (m) => m.ram_gb ? `, ${[`${m.ram_gb} GB`, m.ram_type, m.ram_mhz && `${m.ram_mhz} MHz`].filter(Boolean).join(" ")}` : "";
+
 function renderCase(r) {
   const ms = r.tick_ms || [], ents = r.entities || [], n = ms.length, warmup = r.warmup_ticks || 0;
   const sec = el("section");
@@ -198,7 +201,7 @@ function renderCase(r) {
     sec.append(el("p", { class: "game" }, `${g.map} · ${int(g.armies)} armies, ${int(g.ais)} AIs${ai.length ? ` (${ai.join(", ")})` : ""}${g.map_file ? ` · ${g.map_file}` : ""}`));
   }
   sec.append(el("p", { class: "meta" },
-    `${int(r.ticks)} measured ticks after ${int(warmup)} warmup${short} · checksum ${r.checksum} · ${m.cpu}, ${m.threads} threads, ${m.os} ${m.arch} · build ${m.build}`));
+    `${int(r.ticks)} measured ticks after ${int(warmup)} warmup${short} · checksum ${r.checksum} · ${m.cpu}, ${m.threads} threads${ram(m)}${m.gpu ? `, GPU ${m.gpu}` : ""}, ${m.os} ${m.arch} · build ${m.build}`));
 
   const stats = el("div", { class: "stats" });
   const stat = (v, k) => { const s = el("div", { class: "stat" }); s.append(el("div", { class: "v" }, v), el("div", { class: "k" }, k)); stats.append(s); };
