@@ -12,8 +12,8 @@
 //! A unit walks downhill from its cell a few steps and steers for the
 //! farthest of them it can see, so it needs no path of its own.
 //!
-//! Fields live while some unit uses them and are rebuilt when the grid
-//! changes. Everything is integer and built in key order (fields and
+//! Fields live while some unit uses them and are rebuilt when their
+//! class's grid changes. Everything is integer and built in key order (fields and
 //! sectors in parallel, merged by key), so steering is the same on every
 //! machine.
 
@@ -30,8 +30,11 @@ const LOOKAHEAD: usize = 8;
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Field {
     goal: (u32, u32),
-    /// Nav grid version it was built on.
+    /// Nav grid version its sectors were built on.
     version: u32,
+    /// Its class's grid version (`NavGrid::class_version`) its node costs
+    /// were built on: a change to another class's cells can't change them.
+    class_version: u32,
     /// Cost to the goal of each graph node (by `Hier::node_index`;
     /// `u32::MAX`: it can't reach the goal).
     nodes: Vec<u32>,
@@ -114,7 +117,17 @@ impl Flows {
         use rayon::prelude::*;
         let w = nav.width;
         let keys: BTreeSet<(u8, u32)> = wants.iter().map(|(c, g, _)| (c.0, g.1 * w + g.0)).collect();
-        self.fields.retain(|k, f| keys.contains(k) && f.version == nav.version);
+        // A field whose class's cells changed is rebuilt. One whose class
+        // didn't change keeps its node costs (a rebuild would give the same)
+        // but drops its sectors on any grid change, so the sectors it holds
+        // are exactly those a rebuilt field would (only this tick's).
+        self.fields.retain(|k, f| keys.contains(k) && f.class_version == nav.class_version(NavClass(k.0)));
+        for f in self.fields.values_mut() {
+            if f.version != nav.version {
+                f.version = nav.version;
+                f.sectors.clear();
+            }
+        }
         let missing: Vec<(u8, u32)> = keys.iter().copied().filter(|k| !self.fields.contains_key(k)).collect();
         let built: Vec<((u8, u32), Field, u64)> = missing
             .par_iter()
@@ -125,7 +138,7 @@ impl Flows {
                 let goal = (g % w, g / w);
                 let mut work = 0;
                 let nodes = h.costs_to(&nav.open_fn(class), &mut hpa::Scratch::default(), goal, &mut work);
-                Some(((c, g), Field { goal, version: nav.version, nodes, sectors: BTreeMap::new() }, work))
+                Some(((c, g), Field { goal, version: nav.version, class_version: nav.class_version(class), nodes, sectors: BTreeMap::new() }, work))
             })
             .collect();
         let mut stats = (0u64, 0u64);

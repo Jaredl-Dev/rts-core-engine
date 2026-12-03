@@ -3598,38 +3598,41 @@ fn advance_all(world: &EntityWorld, commands: &Commands, env: Env, units: &[Enti
 pub fn candidates(world: &EntityWorld, commands: &Commands, out: &mut Vec<EntityId>) {
     out.clear();
     out.extend(commands.busy_units());
-    out.extend(
-        world
-            .units()
-            // Moving, or in the air short of flying height (just took off).
-            .filter(|e| {
-                !e.destroyed
-                    && e.unit.as_deref().is_some_and(|u| {
-                        u.motion_state.speed != Fx::ZERO
-                            || u.navigator_goal.is_some()
-                            // Was turning to face a target: the turn ends.
-                            || u.motion_state.facing
-                            // Diving or surfacing, or levelling off after.
-                            || u.dive.is_some()
-                            || dive_tilting(u.dive_tilt)
-                            || (u.layer == crate::engine::sim::layer::Layer::Air && u.motion_state.vertical != VerticalMotion::Top && e.attachment.is_none())
-                            // Idle aircraft count down to landing.
-                            || (u.layer == crate::engine::sim::layer::Layer::Air
-                                && u.motion_params.kind == MotionKind::Air
-                                && u.motion_params.air.auto_land_time > Fx::ZERO
-                                && e.attachment.is_none()
-                                && e.fraction_complete >= Fx::ONE)
-                            // Hover units wobble at rest, and level out of a lean.
-                            || (u.motion_params.kind == MotionKind::Hover
-                                && (u.motion_params.ground.wobble_factor > Fx::ZERO || leaning(u.motion_state.bank))
-                                && e.attachment.is_none()
-                                && e.fraction_complete >= Fx::ONE)
-                    })
-                    // Not yet standing on the ground (made, finished, set down).
-                    || needs_ground(e)
+    let wanted = |e: &crate::engine::sim::entity::Entity| {
+        !e.destroyed
+            && e.unit.as_deref().is_some_and(|u| {
+                u.motion_state.speed != Fx::ZERO
+                    || u.navigator_goal.is_some()
+                    // Was turning to face a target: the turn ends.
+                    || u.motion_state.facing
+                    // Diving or surfacing, or levelling off after.
+                    || u.dive.is_some()
+                    || dive_tilting(u.dive_tilt)
+                    || (u.layer == crate::engine::sim::layer::Layer::Air && u.motion_state.vertical != VerticalMotion::Top && e.attachment.is_none())
+                    // Idle aircraft count down to landing.
+                    || (u.layer == crate::engine::sim::layer::Layer::Air
+                        && u.motion_params.kind == MotionKind::Air
+                        && u.motion_params.air.auto_land_time > Fx::ZERO
+                        && e.attachment.is_none()
+                        && e.fraction_complete >= Fx::ONE)
+                    // Hover units wobble at rest, and level out of a lean.
+                    || (u.motion_params.kind == MotionKind::Hover
+                        && (u.motion_params.ground.wobble_factor > Fx::ZERO || leaning(u.motion_state.bank))
+                        && e.attachment.is_none()
+                        && e.fraction_complete >= Fx::ONE)
             })
-            .map(|e| e.id),
-    );
+            // Not yet standing on the ground (made, finished, set down).
+            || needs_ground(e)
+    };
+    // (One pass over every unit: in parallel on big games, gathered in id
+    // order.)
+    if world.unit_count() >= PARALLEL_MIN * 4 {
+        use rayon::prelude::*;
+        let ids: Vec<EntityId> = world.par_units().with_min_len(1024).filter(|e| wanted(e)).map(|e| e.id).collect();
+        out.extend(ids);
+    } else {
+        out.extend(world.units().filter(|e| wanted(e)).map(|e| e.id));
+    }
     out.sort_unstable();
     out.dedup();
 }

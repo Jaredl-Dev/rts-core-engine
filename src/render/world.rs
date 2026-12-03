@@ -752,7 +752,7 @@ impl World {
             self.tick_ms = if self.tick_ms == 0.0 { snap.tick_ms } else { self.tick_ms * 0.9 + snap.tick_ms * 0.1 };
             let arrived = Instant::now();
             self.arrivals.push_back((arrived, snap.tick));
-            let _ = _s;
+            drop(_s);
             let _s = rts_core_engine::prof_span!("snapshot: props");
             if let Some(p) = snap.props.take() {
                 self.prop_views = p.as_ref().clone();
@@ -779,7 +779,7 @@ impl World {
                 }
             }
             self.entity_counts = counts;
-            let _ = _s;
+            drop(_s);
             let delta = SceneDelta {
                 arrived,
                 vfs: snap.vfs.take(),

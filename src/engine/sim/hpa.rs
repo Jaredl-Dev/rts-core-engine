@@ -61,6 +61,8 @@ pub const SECTOR: u32 = 32;
 const LONG_RUN: u32 = 6;
 /// Rebuilding fewer sectors than this runs serially (rayon wake-up).
 const PARALLEL_MIN: usize = 16;
+/// A twin cell that isn't a node of its sector (`Sector::twins`).
+const NO_TWIN: (u32, u16) = (u32::MAX, u16::MAX);
 
 /// A cell rectangle `[x0, x1) x [z0, z1)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -98,6 +100,8 @@ struct Node {
     intra: Vec<(u16, u32)>,
     /// Twin cells across the sector's borders.
     inter: Vec<u32>,
+    /// Where this node's twins start in its sector's `twins`.
+    twin0: u32,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -109,6 +113,12 @@ struct Sector {
     nodes: Vec<Node>,
     /// (cell, node index) sorted by cell: `node_of` by binary search.
     by_cell: Vec<(u32, u16)>,
+    /// Each node's `inter` twins resolved to (sector, node index) (`NO_TWIN`
+    /// if the cell isn't a node), node by node from `Node::twin0`. Links
+    /// name cells so sectors rebuild independently; this caches what they
+    /// resolve to, redone by a refresh for the sectors it rebuilt and their
+    /// neighbours (the only sectors twins lie in).
+    twins: Vec<(u32, u16)>,
     /// Local regions (labels 1..=regions in `local`).
     regions: u16,
 }
@@ -231,6 +241,37 @@ impl Hier {
             self.sectors[s] = sector;
             self.dirty[s] = false;
         }
+        // Twins resolved again where they may have moved: in the rebuilt
+        // sectors and their neighbours.
+        let mut resolve: Vec<usize> = Vec::with_capacity(list.len() * 2);
+        let sw = self.sw as usize;
+        for &s in &list {
+            let (sx, sz) = (s % sw, s / sw);
+            resolve.push(s);
+            if sx > 0 {
+                resolve.push(s - 1);
+            }
+            if sx + 1 < sw {
+                resolve.push(s + 1);
+            }
+            if sz > 0 {
+                resolve.push(s - sw);
+            }
+            if sz + 1 < self.sh as usize {
+                resolve.push(s + sw);
+            }
+        }
+        resolve.sort_unstable();
+        resolve.dedup();
+        let this = &*self;
+        let twins: Vec<Vec<(u32, u16)>> = if resolve.len() >= PARALLEL_MIN {
+            resolve.par_iter().map(|&s| this.resolve_twins(s)).collect()
+        } else {
+            resolve.iter().map(|&s| this.resolve_twins(s)).collect()
+        };
+        for (&s, t) in resolve.iter().zip(twins) {
+            self.sectors[s].twins = t;
+        }
         self.node_base.clear();
         let mut total = 0u32;
         for sector in &self.sectors {
@@ -240,6 +281,16 @@ impl Hier {
         self.node_base.push(total);
         self.components();
         list.len()
+    }
+
+    /// Sector `s`'s twins resolved (`Sector::twins`), from the current
+    /// sectors.
+    fn resolve_twins(&self, s: usize) -> Vec<(u32, u16)> {
+        let mut out = Vec::with_capacity(self.sectors[s].twins.len());
+        for n in &self.sectors[s].nodes {
+            out.extend(n.inter.iter().map(|&t| self.node_of(t).map_or(NO_TWIN, |(ts, ti)| (ts as u32, ti as u16))));
+        }
+        out
     }
 
     fn build_sector(&self, s: usize, open: &impl Fn(u32, u32) -> bool) -> Sector {
@@ -293,7 +344,7 @@ impl Hier {
             let twin = tz * w + tx;
             match nodes.iter_mut().find(|n| n.cell == cell) {
                 Some(n) => n.inter.push(twin),
-                None => nodes.push(Node { cell, region: local[((z - r.z0) * rw + x - r.x0) as usize], intra: Vec::new(), inter: vec![twin] }),
+                None => nodes.push(Node { cell, region: local[((z - r.z0) * rw + x - r.x0) as usize], intra: Vec::new(), inter: vec![twin], twin0: 0 }),
             }
         };
         let mut border = |len: u32, here: &dyn Fn(u32) -> (u32, u32), there: &dyn Fn(u32) -> (u32, u32)| {
@@ -372,7 +423,13 @@ impl Hier {
         }
         let mut by_cell: Vec<(u32, u16)> = nodes.iter().enumerate().map(|(i, n)| (n.cell, i as u16)).collect();
         by_cell.sort_unstable();
-        Sector { local, comp: Vec::new(), nodes, by_cell, regions }
+        let mut twin0 = 0;
+        for n in &mut nodes {
+            n.twin0 = twin0;
+            twin0 += n.inter.len() as u32;
+        }
+        // (Resolved by the refresh, once every rebuilt sector is in.)
+        Sector { local, comp: Vec::new(), nodes, by_cell, twins: Vec::new(), regions }
     }
 
     /// Connected components: local regions joined by portal links
@@ -455,8 +512,8 @@ impl Hier {
     /// Cost to `goal` from every graph node that can reach it: a Dijkstra
     /// over the whole graph, seeded with the goal sector's in-sector costs
     /// (flow fields, `flow`). By dense node index (`node_index`;
-    /// `u32::MAX` = can't reach it). Ties pop by cell, as before the
-    /// dense layout.
+    /// `u32::MAX` = can't reach it). Costs are shortest distances, so the
+    /// order ties pop in can't change them (or the nodes settled).
     pub fn costs_to(&self, open: &impl Fn(u32, u32) -> bool, scratch: &mut Scratch, goal: (u32, u32), work: &mut u64) -> Vec<u32> {
         let _s = crate::prof_span!("hpa costs_to");
         let w = self.w;
@@ -467,35 +524,37 @@ impl Hier {
         let at = |cell: u32| dist[((cell / w - gr.z0) * gr.width() + cell % w - gr.x0) as usize];
         let base = &self.node_base;
         let mut cost = vec![u32::MAX; base.last().copied().unwrap_or(0) as usize];
-        // (cost, cell, sector, node).
-        let mut queue: BinaryHeap<(Reverse<u32>, Reverse<u32>, u32, u16)> = BinaryHeap::new();
+        // (cost, sector, node).
+        let mut queue: BinaryHeap<(Reverse<u32>, u32, u16)> = BinaryHeap::new();
         for (i, n) in self.sectors[gs].nodes.iter().enumerate() {
             let c = at(n.cell);
             if c != u32::MAX {
                 cost[base[gs] as usize + i] = c;
-                queue.push((Reverse(c), Reverse(n.cell), gs as u32, i as u16));
+                queue.push((Reverse(c), gs as u32, i as u16));
             }
         }
-        while let Some((Reverse(c), Reverse(_), s, i)) = queue.pop() {
+        while let Some((Reverse(c), s, i)) = queue.pop() {
             let (s, i) = (s as usize, i as usize);
             if cost[base[s] as usize + i] < c {
                 continue;
             }
             *work += 8;
-            let node = &self.sectors[s].nodes[i];
-            let mut relax = |ts: usize, ti: usize, step: u32| {
+            let sector = &self.sectors[s];
+            let node = &sector.nodes[i];
+            let mut relax = |ts: u32, ti: u16, step: u32| {
                 let nc = c + step;
-                let k = base[ts] as usize + ti;
+                let k = (base[ts as usize] + ti as u32) as usize;
                 if nc < cost[k] {
                     cost[k] = nc;
-                    queue.push((Reverse(nc), Reverse(self.sectors[ts].nodes[ti].cell), ts as u32, ti as u16));
+                    queue.push((Reverse(nc), ts, ti));
                 }
             };
             for &(j, step) in &node.intra {
-                relax(s, j as usize, step);
+                relax(s as u32, j, step);
             }
-            for &t in &node.inter {
-                if let Some((ts, ti)) = self.node_of(t) {
+            let t0 = node.twin0 as usize;
+            for &(ts, ti) in &sector.twins[t0..t0 + node.inter.len()] {
+                if (ts, ti) != NO_TWIN {
                     relax(ts, ti, 10);
                 }
             }
@@ -727,6 +786,41 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// After rebuilding only the sectors a change marked, the cached twins
+    /// are what resolving every sector afresh gives, and `costs_to` matches
+    /// a fresh graph's.
+    #[test]
+    fn twins_stay_resolved_across_partial_rebuilds() {
+        let mut rng = crate::engine::sim::rng::SimRng::new(11);
+        let (w, h) = (130u32, 100u32);
+        let mut cells: Vec<bool> = (0..w * h).map(|_| rng.next_u64() % 100 >= 20).collect();
+        let mut g = Hier::new(w, h);
+        g.refresh(&|x: u32, z: u32| x < w && z < h && cells[(z * w + x) as usize]);
+        for round in 0..20 {
+            // Flip a small rect (often across a sector border).
+            let (x0, z0) = ((rng.next_u64() % w as u64) as u32, (rng.next_u64() % h as u64) as u32);
+            let r = Rect { x0, z0, x1: (x0 + 1 + (rng.next_u64() % 6) as u32).min(w), z1: (z0 + 1 + (rng.next_u64() % 6) as u32).min(h) };
+            for z in r.z0..r.z1 {
+                for x in r.x0..r.x1 {
+                    let c = &mut cells[(z * w + x) as usize];
+                    *c = !*c;
+                }
+            }
+            g.mark(r);
+            let open = |x: u32, z: u32| x < w && z < h && cells[(z * w + x) as usize];
+            g.refresh(&open);
+            for s in 0..g.sectors.len() {
+                assert_eq!(g.sectors[s].twins, g.resolve_twins(s), "round {round} sector {s}");
+            }
+            let mut fresh = Hier::new(w, h);
+            fresh.refresh(&open);
+            let goal = ((rng.next_u64() % w as u64) as u32, (rng.next_u64() % h as u64) as u32);
+            let (mut a, mut b) = (0, 0);
+            assert_eq!(g.costs_to(&open, &mut Scratch::default(), goal, &mut a), fresh.costs_to(&open, &mut Scratch::default(), goal, &mut b), "round {round}");
+            assert_eq!(a, b);
         }
     }
 }

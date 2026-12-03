@@ -1545,7 +1545,7 @@ impl Scene {
         // effect and projectile vectors.
         let _s = rts_core_engine::prof_span!("snapshot: replace (drop old)");
         self.previous = self.latest.replace(snap);
-        let _ = _s;
+        drop(_s);
         self.arrived = delta.arrived;
     }
 
