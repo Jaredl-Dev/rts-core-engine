@@ -235,19 +235,47 @@ pub struct Machine {
     pub arch: String,
     pub cpu: String,
     pub threads: usize,
+    /// Installed memory (GiB), and its type ("DDR4") and speed (MHz) where
+    /// the machine tells (`hardware::ram`: not the speed on Apple silicon,
+    /// neither on Linux unless root).
+    pub ram_gb: f64,
+    pub ram_type: Option<String>,
+    pub ram_mhz: Option<u32>,
+    /// The GPU the game would draw with (`hardware::gpu`; the bench itself
+    /// draws nothing).
+    pub gpu: Option<String>,
 }
 
 impl Machine {
     fn this() -> Self {
         let mut sys = sysinfo::System::new();
         sys.refresh_cpu_list(sysinfo::CpuRefreshKind::nothing());
+        sys.refresh_memory();
+        let ram = crate::hardware::ram();
         Self {
             build: concat!(env!("CARGO_PKG_VERSION"), "+", env!("RTS_BUILD_ID")).to_string(),
             os: sysinfo::System::long_os_version().unwrap_or_else(|| std::env::consts::OS.to_string()),
             arch: std::env::consts::ARCH.to_string(),
             cpu: sys.cpus().first().map_or_else(|| "unknown".to_string(), |c| c.brand().trim().to_string()),
             threads: std::thread::available_parallelism().map_or(0, |n| n.get()),
+            ram_gb: (sys.total_memory() as f64 / (1u64 << 30) as f64 * 10.0).round() / 10.0,
+            ram_type: ram.kind,
+            ram_mhz: ram.mhz,
+            gpu: crate::hardware::gpu(),
         }
+    }
+
+    /// "64 GB LPDDR5", "32 GB DDR4 3200 MHz", "16 GB": the memory, with as
+    /// much of its type and speed as is known.
+    fn ram_text(&self) -> String {
+        let mut text = format!("{} GB", self.ram_gb);
+        if let Some(kind) = &self.ram_type {
+            text += &format!(" {kind}");
+        }
+        if let Some(mhz) = self.ram_mhz {
+            text += &format!(" {mhz} MHz");
+        }
+        text
     }
 }
 
@@ -455,13 +483,13 @@ impl Report {
              \x20 stages    {stages}{process}\n\
              \x20 time      startup {:.1} s, whole run {:.1} s\n\
              \x20 checksum  {}  (runs only compare when this matches)\n\
-             \x20 machine   {}, {} threads, {} {}, build {}",
+             \x20 machine   {}, {} threads, {}, {}{} {}, build {}",
             self.case, self.ticks, self.warmup_ticks, self.entities_peak,
             self.game.text(),
             self.mean_ms, self.p50_ms, self.p95_ms, self.p99_ms, self.worst_ms, self.worst_tick,
             self.startup_s, self.wall_s,
             self.checksum,
-            m.cpu, m.threads, m.os, m.arch, m.build,
+            m.cpu, m.threads, m.ram_text(), m.gpu.as_ref().map_or_else(String::new, |g| format!("GPU {g}, ")), m.os, m.arch, m.build,
         )
     }
 }

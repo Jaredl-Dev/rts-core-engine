@@ -5,6 +5,7 @@ pub mod audio;
 pub mod debug_ui;
 pub mod diagnostics;
 pub mod engine;
+pub mod hardware;
 pub mod install;
 pub mod lua_api;
 pub mod net;
