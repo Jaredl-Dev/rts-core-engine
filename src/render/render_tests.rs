@@ -8,6 +8,7 @@
 //! Skips without a GPU adapter; fails without the game data (`../fa`, the
 //! FA install) unless `RTS_SKIP_DATA_TESTS=1`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,14 +20,21 @@ use rts_core_engine::engine;
 
 use super::scene::Scene;
 
-/// A windowless device for a test, with [`GpuErrors`] watching it.
+/// Whether a test in this run has had a GPU device. Until one has, a test
+/// that gets none skips (no GPU, as in CI, or one that can't run them).
+/// After, the GPU demonstrably works, so getting none is a failure (out of
+/// memory, with many tests at once), not a skip that reads as a pass.
+static HAD_DEVICE: AtomicBool = AtomicBool::new(false);
+
+/// A windowless device for a test, with [`GpuErrors`] watching it; `None`
+/// (skip, saying why) without a GPU.
 fn device() -> Option<(wgpu::Device, wgpu::Queue, GpuErrors)> {
-    let (device, queue) = pollster::block_on(async {
+    let got = pollster::block_on(async {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, compatible_surface: None, force_fallback_adapter: false })
             .await
-            .ok()?;
+            .map_err(|e| format!("no GPU adapter: {e}"))?;
         adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("render tests"),
@@ -35,8 +43,17 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue, GpuErrors)> {
                 ..Default::default()
             })
             .await
-            .ok()
-    })?;
+            .map_err(|e| format!("{} gave no device: {e}", adapter.get_info().name))
+    });
+    let (device, queue) = match got {
+        Ok(got) => got,
+        Err(why) if HAD_DEVICE.load(Ordering::Relaxed) => panic!("{why}\nanother test in this run had a device{}", memory_hint(true)),
+        Err(why) => {
+            eprintln!("skipping render tests: {why}");
+            return None;
+        }
+    };
+    HAD_DEVICE.store(true, Ordering::Relaxed);
     let errors = GpuErrors::watch(&device);
     Some((device, queue, errors))
 }
@@ -131,10 +148,7 @@ impl Harness {
         if !rts_core_engine::test_data::require_game("render tests") {
             return None;
         }
-        let Some((device, queue, gpu_errors)) = device() else {
-            eprintln!("skipping render tests: no GPU adapter");
-            return None;
-        };
+        let (device, queue, gpu_errors) = device()?;
         let mut engine = engine::Engine::new_with_vault(crate::INIT_LUA_PATH, crate::FA_PATH, Arc::new(Mutex::new(DebugUiState::new())), vault.exists().then_some(vault)).expect("engine");
         let (sink, rx, request) = crate::engine::snapshot::channel();
         engine.set_snapshot_sink(sink);
