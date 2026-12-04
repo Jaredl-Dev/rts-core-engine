@@ -19,8 +19,9 @@ use rts_core_engine::engine;
 
 use super::scene::Scene;
 
-fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
-    pollster::block_on(async {
+/// A windowless device for a test, with [`GpuErrors`] watching it.
+fn device() -> Option<(wgpu::Device, wgpu::Queue, GpuErrors)> {
+    let (device, queue) = pollster::block_on(async {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, compatible_surface: None, force_fallback_adapter: false })
@@ -35,7 +36,67 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
             })
             .await
             .ok()
-    })
+    })?;
+    let errors = GpuErrors::watch(&device);
+    Some((device, queue, errors))
+}
+
+/// The wgpu errors a test's device hit on rayon's workers. wgpu's own
+/// handler panics where the error happens, and on a `rayon::spawn` task
+/// (the model and texture loaders) a panic aborts the whole test binary,
+/// naming no test: on a GPU without the memory for every test at once, the
+/// loaders run out of it. So an error there is kept, and the test fails
+/// with it at its next frame or at its end, with the worker's backtrace
+/// when `RUST_BACKTRACE` asks for one. On any other thread it panics as
+/// wgpu's handler does.
+struct GpuErrors(Arc<Mutex<Vec<KeptError>>>);
+
+struct KeptError {
+    out_of_memory: bool,
+    message: String,
+    backtrace: std::backtrace::Backtrace,
+}
+
+/// What a failure adds when it ran out of GPU memory.
+fn memory_hint(out_of_memory: bool) -> &'static str {
+    if out_of_memory { "\nthe GPU ran out of memory: fewer tests at once leave each more (`cargo test --bin rts-core-engine -- --test-threads=4`, docs/guides/testing.md)" } else { "" }
+}
+
+impl GpuErrors {
+    fn watch(device: &wgpu::Device) -> Self {
+        let errors = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&errors);
+        device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
+            let out_of_memory = matches!(e, wgpu::Error::OutOfMemory { .. });
+            if rayon::current_thread_index().is_none() {
+                panic!("wgpu error: {e}{}", memory_hint(out_of_memory));
+            }
+            let error = KeptError { out_of_memory, message: e.to_string(), backtrace: std::backtrace::Backtrace::capture() };
+            kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(error);
+        }));
+        Self(errors)
+    }
+
+    /// Fails the test with the errors kept since the last check.
+    fn check(&self) {
+        let errors = std::mem::take(&mut *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        let Some(first) = errors.first() else { return };
+        let count = if errors.len() > 1 { format!(" ({} in all)", errors.len()) } else { String::new() };
+        let hint = memory_hint(errors.iter().any(|e| e.out_of_memory));
+        let backtrace = match first.backtrace.status() {
+            std::backtrace::BacktraceStatus::Captured => format!("\nworker backtrace:\n{}", first.backtrace),
+            _ => String::new(),
+        };
+        panic!("wgpu error on a worker thread{count}: {}{hint}{backtrace}", first.message.trim_end());
+    }
+}
+
+impl Drop for GpuErrors {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.check();
+        }
+    }
 }
 
 struct Harness {
@@ -51,6 +112,8 @@ struct Harness {
     request: crate::engine::snapshot::SharedDebugRequest,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    /// Last, so it checks after the rest have dropped.
+    gpu_errors: GpuErrors,
 }
 
 impl Harness {
@@ -68,7 +131,7 @@ impl Harness {
         if !rts_core_engine::test_data::require_game("render tests") {
             return None;
         }
-        let Some((device, queue)) = device() else {
+        let Some((device, queue, gpu_errors)) = device() else {
             eprintln!("skipping render tests: no GPU adapter");
             return None;
         };
@@ -85,7 +148,7 @@ impl Harness {
         scene.record_all_bones = true;
         scene.stage.particles.record_anchors = true;
         let world = super::world::World::new(640, 480);
-        Some(Self { engine, scene, world, input: Default::default(), settings: Default::default(), rx, request, device, queue })
+        Some(Self { engine, scene, world, input: Default::default(), settings: Default::default(), rx, request, device, queue, gpu_errors })
     }
 
     fn frame(&mut self) {
@@ -97,6 +160,7 @@ impl Harness {
         self.world.frame = self.scene.results();
         let bounds = self.scene.take_new_mesh_bounds();
         self.world.add_mesh_bounds(&bounds);
+        self.gpu_errors.check();
     }
 
     /// Hands the scene the world's cameras, views and tables with the
@@ -2960,7 +3024,7 @@ fn device_texture_levels(device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu
 #[test]
 fn bc7_textures_stream_as_stored() {
     use rts_core_engine::engine::assets::{dds, mips};
-    let Some((device, queue)) = device() else { return };
+    let Some((device, queue, _gpu_errors)) = device() else { return };
     let (w, h) = (64u32, 32u32);
     let rgba: Vec<u8> = (0..w * h).flat_map(|i| [(i % w * 4) as u8, (i / w * 8) as u8, 90, 255]).collect();
     let mut t = dds::read(&dds::write(&dds::Texture { width: w, height: h, format: dds::Format::Rgba8, levels: vec![rgba] }), false).unwrap();

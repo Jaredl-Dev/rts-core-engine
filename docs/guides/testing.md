@@ -68,6 +68,12 @@ not on pixels, so results don't depend on the GPU. They check, for example:
 
 They skip without a GPU adapter and fail without the game data.
 
+Each test loads the game's textures onto a device of its own, so with every core running one, a GPU
+with little memory (4 GB) runs out and those tests fail, naming wgpu's error. Run them fewer at a
+time there: `cargo test --bin rts-core-engine -- --test-threads=4`. A wgpu error on one of the
+loaders' rayon workers fails the test whose device it was at its next frame, because a panic there
+would abort the whole test binary.
+
 ## Scenario tests
 
 Each `tests/scenarios/<name>.lua` sets up a situation with FAF's real unit scripts and records checks in
