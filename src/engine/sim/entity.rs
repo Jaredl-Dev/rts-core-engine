@@ -449,6 +449,16 @@ pub struct UnitData {
     /// `Economy.NeedToFaceTargetToBuild` (the Mantis): turns to face what
     /// it repairs before it starts (`api::construction`).
     pub face_to_build: bool,
+    /// Category `REPAIR` or `REBUILDER`: what moho's guard task asks of the
+    /// guarding unit before it looks for repair / assist work
+    /// (`CUnitGuardTask`'s repair scan, MohoEngine.dll 0x101fda10: the two
+    /// `IsInCategory` tests at 0x101fda33..0x101fdaac, else no work). Not
+    /// its build rate, a command cap or a builder object: the base game's
+    /// Cybran build bot (`ura0001`, `BuildRate = 0`, `REPAIR`) helps the
+    /// engineer it guards, at no speed (the work step divides `BuildTime`
+    /// by the rate, 0x101e1ad6: zero progress); a tank doesn't (dev/probes
+    /// probe_re2_orders ST).
+    pub repairs: bool,
     pub guard_scan_radius: Fx,
     pub guard_return_radius: Fx,
     pub leash: Option<crate::engine::sim::math::FxVec3>,
@@ -514,6 +524,14 @@ pub struct UnitData {
     /// Don't stop at the goal (`navigator:SetSpeedThroughGoal`): an attack
     /// on the dest unit closes to contact instead of weapon range.
     pub speed_through_goal: bool,
+}
+
+impl UnitData {
+    /// Whether the unit, guarding, works on what its guarded unit is
+    /// building or repairs it ([`Self::repairs`]).
+    pub fn helps_build(&self) -> bool {
+        self.repairs
+    }
 }
 
 /// `slot` value of an id whose entity has been removed.

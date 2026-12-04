@@ -828,7 +828,7 @@ fn goal(cmd: Option<&crate::engine::sim::command::Command>, world: &EntityWorld,
         // then holds the way out, marked `NO_REACH`).
         K::Guard | K::Repair if build_site.is_some_and(|(_, s)| s == NO_REACH) => build_site.map(|(p, _)| (p, Fx::from_num(0.5), false)),
         K::Guard => {
-            let builder = world.get(unit).and_then(|e| e.unit.as_deref()).is_some_and(|u| u.build_rate > Fx::ZERO);
+            let builder = world.get(unit).and_then(|e| e.unit.as_deref()).is_some_and(|u| u.helps_build());
             let building = me.filter(|_| builder).and_then(|me| match cmd.target {
                 CommandTarget::Entity(id) => world
                     .get(id)
@@ -3808,7 +3808,7 @@ pub fn apply(world: &mut EntityWorld, commands: &mut Commands, moved: &[Moved], 
             let current = commands.current(m.unit).map(|c| c.kind);
             let shows = match current {
                 Some(K::Attack | K::FormAttack | K::Patrol | K::FormPatrol | K::AggressiveMove | K::FormAggressiveMove) => false,
-                Some(K::Guard) => u.build_rate > Fx::ZERO,
+                Some(K::Guard) => u.helps_build(),
                 _ => true,
             };
             u.states.set(moving, m.state.speed != Fx::ZERO && shows);
@@ -4012,7 +4012,7 @@ mod tests {
         w.get_mut(site).unwrap().fraction_complete = Fx::from_num(0.1);
         w.get_mut(helper).unwrap().unit.as_mut().unwrap().build_range = Fx::from_num(5);
         // (A builder: one that can't build guards the unit, not its work.)
-        w.get_mut(helper).unwrap().unit.as_mut().unwrap().build_rate = Fx::from_num(5);
+        w.get_mut(helper).unwrap().unit.as_mut().unwrap().repairs = true;
         w.get_mut(builder).unwrap().unit.as_mut().unwrap().focus = Some(site);
         c.issue(&[helper], CommandKind::Guard, CommandTarget::Entity(builder), None, 0);
         run(&mut w, &mut c, 100, usize::MAX);
@@ -4034,7 +4034,7 @@ mod tests {
         w.get_mut(site).unwrap().unit.as_mut().unwrap().build_skirt = (Fx::from_num(-18), Fx::from_num(-6), Fx::from_num(18), Fx::from_num(6));
         w.get_mut(helper).unwrap().unit.as_mut().unwrap().build_range = Fx::from_num(5);
         // (A builder: one that can't build guards the unit, not its work.)
-        w.get_mut(helper).unwrap().unit.as_mut().unwrap().build_rate = Fx::from_num(5);
+        w.get_mut(helper).unwrap().unit.as_mut().unwrap().repairs = true;
         w.get_mut(builder).unwrap().unit.as_mut().unwrap().focus = Some(site);
         c.issue(&[helper], CommandKind::Guard, CommandTarget::Entity(builder), None, 0);
         run(&mut w, &mut c, 100, usize::MAX);
