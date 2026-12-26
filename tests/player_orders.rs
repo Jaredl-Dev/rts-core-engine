@@ -1298,6 +1298,77 @@ fn engineers_assisting_the_acu_help_what_it_assists() {
     }
 }
 
+/// Engineers assisting the ACU walk over and reclaim what it reclaims,
+/// carry on when it's told to stop, then go back to assisting it.
+#[test]
+fn engineers_assisting_the_acu_help_it_reclaim() {
+    let Some((mut engine, _tanks, _)) = setup() else { return };
+    let ids: mlua::Table = engine
+        .sim_lua()
+        .load(
+            r#"
+            ArmyBrains[1]:__engine_SetStorage('MASS', 50000)
+            local acu = CreateUnitHPR('uel0001', 'ARMY_1', 446, GetTerrainHeight(446, 640), 640, 0, 0, 0)
+            local e1 = CreateUnitHPR('uel0105', 'ARMY_1', 470, GetTerrainHeight(470, 636), 636, 0, 0, 0)
+            local e2 = CreateUnitHPR('uel0105', 'ARMY_1', 470, GetTerrainHeight(470, 644), 644, 0, 0, 0)
+            local rock = CreateProp({ 440, GetTerrainHeight(440, 640), 640 }, '/env/evergreen/props/rocks/fieldstone01_prop.bp')
+            rock:SetMaxReclaimValues(1, 4000, 0)
+            local id = function(x) return tonumber(x:GetEntityId()) end
+            return { id(rock), id(acu), id(e1), id(e2) }
+            "#,
+        )
+        .eval()
+        .unwrap();
+    let ids: Vec<u32> = ids.sequence_values::<u32>().map(Result::unwrap).collect();
+    let (rock, acu, engineers) = (ids[0], ids[1], &ids[2..]);
+    send(&engine, tick_now(&engine) + 1, 0, guard_order(engineers.to_vec(), acu, false));
+    send(&engine, tick_now(&engine) + 2, 1, PlayerCommand { kind: CommandKind::Reclaim, ..guard_order(vec![acu], rock, false) });
+    let reclaims = |e: &engine::Engine, id: u32| {
+        let state = engine::sim::unit_state::UnitStates::index("Reclaiming").unwrap();
+        e.sim_lua().app_data_ref::<EntityWorld>().unwrap().get(id).and_then(|x| x.unit.as_deref()).is_some_and(|u| u.states.contains(state) && u.focus == Some(rock))
+    };
+    let left = |e: &engine::Engine| e.sim_lua().app_data_ref::<EntityWorld>().unwrap().get(rock).filter(|x| !x.destroyed).map(|x| x.fraction_complete.to_num::<f64>());
+    let mut alone = None;
+    for _ in 0..200 {
+        let before = left(&engine);
+        engine.tick().unwrap();
+        if alone.is_none() && reclaims(&engine, acu) && before < Some(1.0) {
+            alone = Some(before.unwrap() - left(&engine).unwrap());
+        }
+        if engineers.iter().all(|&e| reclaims(&engine, e)) {
+            break;
+        }
+    }
+    assert!(engineers.iter().all(|&e| reclaims(&engine, e)), "both engineers reclaim the rock too");
+    let before = left(&engine).expect("some rock left");
+    engine.tick().unwrap();
+    let together = before - left(&engine).expect("some rock left");
+    assert!(together > alone.unwrap() * 1.5, "faster together: {together} a tick, the ACU alone {alone:?}");
+    // The ACU walks off: they finish the rock, then follow it.
+    send(&engine, tick_now(&engine) + 1, 0, PlayerCommand { kind: CommandKind::Move, target: ground(470.0, 640.0), ..move_to(1, &[acu], 0.0, 0.0) });
+    for _ in 0..3 {
+        engine.tick().unwrap();
+    }
+    assert!(!reclaims(&engine, acu) && engineers.iter().all(|&e| reclaims(&engine, e)), "they carry on without it");
+    for _ in 0..1500 {
+        engine.tick().unwrap();
+        if left(&engine).is_none() {
+            break;
+        }
+    }
+    assert_eq!(left(&engine), None, "the rock is used up");
+    for _ in 0..100 {
+        engine.tick().unwrap();
+    }
+    for &e in engineers {
+        assert_eq!(engine.sim_lua().app_data_ref::<Commands>().unwrap().current(e).map(|c| c.kind), Some(CommandKind::Guard), "still assisting");
+        let w = engine.sim_lua().app_data_ref::<EntityWorld>().unwrap();
+        let (a, b) = (w.get(e).unwrap().position(), w.get(acu).unwrap().position());
+        let d = ((a.x - b.x).to_num::<f64>()).hypot((a.z - b.z).to_num::<f64>());
+        assert!(d < 12.0, "back by the ACU: {d}");
+    }
+}
+
 /// Upgrades queued from the construction panel: a T1 extractor
 /// upgrading to T2 is clicked for T3, and FAF's panel sends the chain T2,
 /// T3 queued behind the upgrade in progress. The T2 extractor carries on

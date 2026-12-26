@@ -882,6 +882,8 @@ fn goal(cmd: Option<&crate::engine::sim::command::Command>, world: &EntityWorld,
         // A builder inside a structure leaves it first (`Env::build_sites`
         // then holds the way out, marked `NO_REACH`).
         K::Guard | K::Repair if build_site.is_some_and(|(_, s)| s == NO_REACH) => build_site.map(|(p, _)| (p, Fx::from_num(0.5), false)),
+        // Helping its guarded unit reclaim (`api::reclaim::GuardReclaims`).
+        K::Guard if build_site.is_some() => build_site.map(|(p, _)| (p, build_range, false)),
         K::Guard => {
             let building = me.filter(|_| helps(world, unit)).and_then(|me| match cmd.target {
                 CommandTarget::Entity(id) => world

@@ -837,6 +837,14 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
                 }
             }
         }
+        // Guards helping to reclaim walk to what they reclaim.
+        if let Some(g) = lua.app_data_ref::<crate::engine::api::reclaim::GuardReclaims>() {
+            for (u, t) in g.targets() {
+                if let (Some(e), Some(t)) = (world.get(u), world.get(t).filter(|t| !t.destroyed)) {
+                    sites.entry(u).or_insert((t.skirt_point(e.position()), Fx::ZERO));
+                }
+            }
+        }
         let build_sites: movement::UnitMap<(FxVec3, Fx)> = sites.into();
         // Units in a fall don't drive or get stood on the ground: the fall
         // moves them (`crash_tick`).

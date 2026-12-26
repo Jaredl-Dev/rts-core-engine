@@ -2077,6 +2077,15 @@ fn assists(lua: &Lua) -> LuaResult<()> {
         // never helps (dev/probes probe_re2_orders ST).
         let builder = entity::world(lua).get(assister).and_then(|e| e.unit.as_deref()).is_some_and(|u| u.helps_build());
         let work = work_target(lua, kind, target).filter(|_| builder);
+        // Helping its guarded unit reclaim comes after helping it build and
+        // before repairing it, but a repair under way is finished first.
+        if kind == CommandKind::Guard {
+            let free = work.is_none_or(|w| w == target) && !lua.app_data_ref::<Assists>().is_some_and(|a| a.0.contains_key(&assister));
+            if crate::engine::api::reclaim::guard_helps(lua, assister, target, command, free)? {
+                set_state(lua, assister, "GuardBusy", true);
+                continue;
+            }
+        }
         // An engineer's guard with nothing to work on ends when an order is
         // queued behind it (or its guarded unit, once built, went idle).
         if kind == CommandKind::Guard && work.is_none() && guard_ends(lua, assister, target, command)? {

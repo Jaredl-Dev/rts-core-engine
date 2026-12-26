@@ -30,8 +30,9 @@
 //! Reclaim order at once. Auto-reclaimers (RULEUCC_Reclaim, current order an
 //! aggressive move / patrol, not already reclaiming) look for a prop with
 //! reclaim value in range every `SCAN_TICKS`, staggered by id; movement holds
-//! them while a job runs (`reclaiming`). Everything runs in reclaimer id
-//! order.
+//! them while a job runs (`reclaiming`). A `RECLAIM` unit guarding one that
+//! reclaims walks over and reclaims the same thing ([`guard_helps`]).
+//! Everything runs in reclaimer id order.
 //!
 //! Resources per fraction, for units as well as props, are moho's: the
 //! reclaim task (MohoEngine.dll 0x10209d30..0x1020a1a5) gains `(energy,
@@ -81,6 +82,44 @@ impl Reclaims {
     pub fn reclaiming(&self) -> impl Iterator<Item = EntityId> + '_ {
         self.0.keys().copied()
     }
+}
+
+/// Guards helping the unit they guard reclaim: what they reclaim, and their
+/// Guard order. Kept until the target is gone or the order changes, whether
+/// or not the guarded unit goes on with it.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub struct GuardReclaims(BTreeMap<EntityId, (EntityId, CommandId)>);
+
+impl GuardReclaims {
+    /// Each helper and what it reclaims, id order (movement walks it there).
+    pub fn targets(&self) -> impl Iterator<Item = (EntityId, EntityId)> + '_ {
+        self.0.iter().map(|(&u, &(t, _))| (u, t))
+    }
+}
+
+/// Whether `guard`, on Guard order `command` of `guarded`, helps it reclaim
+/// (moho's guard task, MohoEngine.dll 0x101fd7a0, called between its scans
+/// for a build and for a repair to help with): it carries on with what it
+/// is reclaiming, or, when `free`, takes up the focus of a guarded unit in
+/// the `Reclaiming` state, if it has the `RECLAIM` category itself.
+pub(crate) fn guard_helps(lua: &Lua, guard: EntityId, guarded: EntityId, command: CommandId, free: bool) -> LuaResult<bool> {
+    let there = |t: EntityId| entity::world(lua).get(t).is_some_and(|e| !e.destroyed);
+    let current = lua.app_data_ref::<GuardReclaims>().and_then(|g| g.0.get(&guard).copied());
+    if current.is_some_and(|(t, c)| c == command && there(t)) {
+        return Ok(true);
+    }
+    let reclaiming = UnitStates::index("Reclaiming").expect("unit state");
+    let target = entity::world(lua).get(guarded).filter(|e| free && !e.destroyed).and_then(|e| e.unit.as_deref()).filter(|u| u.states.contains(reclaiming)).and_then(|u| u.focus);
+    let target = match target.filter(|&t| t != guard && there(t)) {
+        Some(t) if crate::engine::api::construction::has_category(lua, guard, "RECLAIM")? => Some(t),
+        _ => None,
+    };
+    let mut helping = lua.app_data_mut::<GuardReclaims>().expect("GuardReclaims");
+    match target {
+        Some(t) => helping.0.insert(guard, (t, command)),
+        None => helping.0.remove(&guard),
+    };
+    Ok(target.is_some())
 }
 
 fn set_state(lua: &Lua, unit: EntityId, name: &str, on: bool) {
@@ -249,6 +288,19 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
             }
         }
     }
+    // Guards helping their guarded unit reclaim start once in reach. (The
+    // assist pass drops those whose target is gone: `guard_helps`.)
+    {
+        let c = lua.app_data_ref::<Commands>().expect("Commands");
+        lua.app_data_mut::<GuardReclaims>().expect("GuardReclaims").0.retain(|&u, &mut (_, command)| c.current(u).is_some_and(|c| c.id == command));
+    }
+    let helping: Vec<(EntityId, (EntityId, CommandId))> = lua.app_data_ref::<GuardReclaims>().map(|g| g.0.iter().map(|(&u, &t)| (u, t)).collect()).unwrap_or_default();
+    for (guard, (target, command)) in helping {
+        let idle = lua.app_data_ref::<Reclaims>().is_some_and(|r| !r.0.contains_key(&guard));
+        if idle && in_reach(&entity::world(lua), guard, target) {
+            start(lua, guard, Job { target, command, ordered: false, site: false })?;
+        }
+    }
     // Auto-reclaim: pick up props in reach during aggressive moves / patrols.
     let busy = lua.app_data_ref::<Reclaims>().map(|r| r.0.clone()).unwrap_or_default();
     let mut buf = Vec::new();
@@ -385,6 +437,9 @@ fn drain(lua: &Lua, reclaimer: EntityId, mut job: Job, step: Fx, r_obj: &LuaTabl
     };
     // On to the wreck, under the same order.
     job.target = prop;
+    if let Some(g) = lua.app_data_mut::<GuardReclaims>().expect("GuardReclaims").0.get_mut(&reclaimer) {
+        g.0 = prop;
+    }
     if job.ordered {
         lua.app_data_mut::<Commands>().expect("Commands").set_target(job.command, CommandTarget::Entity(prop));
     }
@@ -416,5 +471,6 @@ fn start(lua: &Lua, reclaimer: EntityId, job: Job) -> LuaResult<()> {
 
 pub fn register(lua: &Lua) -> LuaResult<()> {
     lua.set_app_data(Reclaims::default());
+    lua.set_app_data(GuardReclaims::default());
     Ok(())
 }
