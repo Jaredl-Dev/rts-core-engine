@@ -23,10 +23,12 @@
 //! it was let go ([`PendingOrders::order_moved`]). One drawn from here isn't
 //! the sim's yet: the command itself is changed on its way
 //! ([`PendingOrders::move_pending`], `OrderSender::amend`), so orders given
-//! while the game is paused can be put right before it goes on.
+//! while the game is paused can be put right before it goes on. One
+//! cancelled stops being drawn at once, the same two ways
+//! ([`PendingOrders::order_cancelled`], [`PendingOrders::cancel_pending`]).
 
 use crate::engine::sim::command::{CommandKind, CommandTarget};
-use crate::engine::snapshot::{OrderMarker, Snapshot};
+use crate::engine::snapshot::{OrderMarker, QueuedBuild, Snapshot};
 
 /// Command ids for drawn-ahead orders, counting down from the top (the
 /// sim's count up from 1).
@@ -43,6 +45,8 @@ struct Pending {
     /// Commands sent by then, this one's included; the last so many are it.
     sent: u64,
     commands: u64,
+    /// Cancelled before the sim took it.
+    withdrawn: bool,
 }
 
 /// An order of the sim's let go elsewhere, until the sim has moved it.
@@ -60,6 +64,9 @@ struct Moved {
 pub struct PendingOrders {
     list: Vec<Pending>,
     moved: Vec<Moved>,
+    /// Orders of the sim's cancelled, until it has: (command, commands sent
+    /// by then, the cancel included).
+    cancelled: Vec<(u32, u64)>,
     next_id: u32,
 }
 
@@ -98,7 +105,7 @@ impl PendingOrders {
         self.next_id -= 1;
         // (No ETA until the sim works it out: no label.)
         let marker = OrderMarker { kind: kind as u8, command, at: node, node, site, blueprint: index.and(blueprint.map(str::to_lowercase)), eta: -1.0, target: on, movable };
-        self.list.push(Pending { marker, blueprint: index, queue, units: units.to_vec(), sent, commands });
+        self.list.push(Pending { marker, blueprint: index, queue, units: units.to_vec(), sent, commands, withdrawn: false });
     }
 
     /// Drops the orders the latest snapshot covers: their tick has run.
@@ -106,6 +113,7 @@ impl PendingOrders {
         let Some(latest) = latest else { return };
         self.list.retain(|p| p.sent > latest.local_acked);
         self.moved.retain(|m| m.sent > latest.local_acked);
+        self.cancelled.retain(|&(_, sent)| sent > latest.local_acked);
     }
 
     /// Whether `command` is one drawn from here, not (or not known by that
@@ -158,19 +166,50 @@ impl PendingOrders {
         self.moved.iter().find(|m| m.command == command).map(|m| m.node)
     }
 
+    /// The order drawn from here as `command` cancelled: `withdraw` takes
+    /// back the commands it went as, if the sim hasn't taken them. Its units
+    /// and number (`OrderSender::sent` with it) if so.
+    pub fn cancel_pending(&mut self, command: u32, withdraw: impl FnOnce(std::ops::RangeInclusive<u64>) -> bool) -> Option<(Vec<u32>, u64)> {
+        let i = self.list.iter().position(|p| p.marker.command == command)?;
+        let p = &self.list[i];
+        if p.commands == 0 || !withdraw(p.sent + 1 - p.commands..=p.sent) {
+            return None;
+        }
+        // (One that replaced its units' orders still does.)
+        self.list[i].withdrawn = true;
+        let p = &self.list[i];
+        Some((p.units.clone(), p.sent))
+    }
+
+    /// Order `command` of the sim's cancelled, and that sent (`sent`:
+    /// `OrderSender::sent` with it).
+    pub fn order_cancelled(&mut self, command: u32, sent: u64) {
+        self.cancelled.push((command, sent));
+    }
+
     /// The session ended: its commands never run.
     pub fn clear(&mut self) {
         self.list.clear();
         self.moved.clear();
+        self.cancelled.clear();
     }
 
     pub fn is_empty(&self) -> bool {
-        self.list.is_empty() && self.moved.is_empty()
+        self.list.is_empty() && self.moved.is_empty() && self.cancelled.is_empty()
+    }
+
+    /// Every build whose structure isn't started, as the player sees them:
+    /// `queued` (a snapshot's) where they were let go, less those cancelled,
+    /// then those just ordered.
+    pub fn plans<'a>(&'a self, queued: &'a [QueuedBuild]) -> impl Iterator<Item = QueuedBuild> + 'a {
+        let sims = queued.iter().filter(|q| !self.cancelled.iter().any(|&(c, _)| c == q.command));
+        let sims = sims.map(|q| QueuedBuild { position: self.moved_to(q.command).unwrap_or(q.position), ..*q });
+        sims.chain(self.builds().map(|(command, blueprint, position)| QueuedBuild { command, blueprint, position }))
     }
 
     /// The builds' ghosts: (command, blueprint index, site).
     pub fn builds(&self) -> impl Iterator<Item = (u32, u32, [f32; 3])> + '_ {
-        self.list.iter().filter_map(|p| Some((p.marker.command, p.blueprint?, p.marker.node)))
+        self.list.iter().filter(|p| !p.withdrawn).filter_map(|p| Some((p.marker.command, p.blueprint?, p.marker.node)))
     }
 
     /// `orders` (a snapshot's, by unit, ascending), those moved since where
@@ -181,6 +220,11 @@ impl PendingOrders {
         for m in out.iter_mut().flat_map(|(_, marks)| marks).filter(|_| !self.moved.is_empty()) {
             if let Some(to) = self.moved.iter().find(|to| to.command == m.command) {
                 *m = OrderMarker { target: to.on, ..super::player::moved_marker(m, to.node) };
+            }
+        }
+        if !self.cancelled.is_empty() {
+            for (_, marks) in &mut out {
+                marks.retain(|m| !self.cancelled.iter().any(|&(c, _)| c == m.command));
             }
         }
         for p in &self.list {
@@ -196,7 +240,9 @@ impl PendingOrders {
                 if !p.queue {
                     marks.clear();
                 }
-                marks.push(p.marker.clone());
+                if !p.withdrawn {
+                    marks.push(p.marker.clone());
+                }
             }
         }
         out
@@ -248,6 +294,34 @@ mod tests {
         p.resolve(Some(&Snapshot { local_acked: 6, ..Default::default() }));
         assert_eq!(p.builds().count(), 1);
         p.resolve(Some(&Snapshot { local_acked: 7, ..Default::default() }));
+        assert!(p.is_empty());
+    }
+
+    /// A cancelled order stops drawing, and being in the way, at once: the
+    /// sim's until its cancel has run, one still on its way for good (it
+    /// still replaces its units' orders if it was to).
+    #[test]
+    fn cancelled_orders_draw_no_more() {
+        let blueprints = vec!["ueb1101".to_owned()];
+        let mut p = PendingOrders::default();
+        let queued = [1, 2, 3].map(|command| QueuedBuild { command, blueprint: 0, position: [command as f32 * 10.0, 0.0, 0.0] });
+        let mark = |command: u32| OrderMarker { kind: CommandKind::BuildMobile as u8, command, at: [0.0; 3], node: [0.0; 3], site: None, blueprint: None, eta: 0.0, target: None, movable: true };
+        let orders = [(7, vec![mark(1), mark(2), mark(3)])];
+        let at = |p: &PendingOrders| p.plans(&queued).map(|q| q.position[0]).collect::<Vec<_>>();
+        p.order_cancelled(1, 5);
+        p.order_moved(2, ground(25.0, 0.0), [25.0, 0.0, 0.0], 6);
+        p.add(CommandKind::BuildMobile, ground(40.0, 0.0), true, Some("ueb1101"), &[7], 7, 1, Some(&blueprints), None, |_| None);
+        p.add(CommandKind::BuildMobile, ground(50.0, 0.0), false, Some("ueb1101"), &[8], 8, 1, Some(&blueprints), None, |_| None);
+        assert_eq!(at(&p), [25.0, 30.0, 40.0, 50.0]);
+        assert_eq!(p.apply(&orders)[0].1.len(), 3, "2, 3 and the one on its way");
+        let ids: Vec<u32> = p.builds().map(|b| b.0).collect();
+        assert_eq!(p.cancel_pending(ids[0], |_| false), None, "the sim has it");
+        assert_eq!(p.cancel_pending(ids[0], |n| n == (7..=7)), Some((vec![7], 7)));
+        assert_eq!(p.cancel_pending(ids[1], |_| true), Some((vec![8], 8)));
+        assert_eq!(at(&p), [25.0, 30.0]);
+        let drawn = p.apply(&[orders[0].clone(), (8, vec![mark(4)])]);
+        assert_eq!(drawn.iter().map(|(_, m)| m.len()).collect::<Vec<_>>(), [2, 0], "unit 8's own order was replaced");
+        p.resolve(Some(&Snapshot { local_acked: 8, ..Default::default() }));
         assert!(p.is_empty());
     }
 

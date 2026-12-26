@@ -626,6 +626,12 @@ fn issued_orders_end_command_mode() {
     assert!(vm.command_mode().unwrap().is_some(), "a queued order keeps the mode");
     vm.command_issued(CommandKind::Attack, at, false, None, 1, &[], None, 1).unwrap();
     assert_eq!(vm.command_mode().unwrap(), None, "an order ends it");
+    // A build mode click on a spot that is refused.
+    vm.lua().load("import('/lua/ui/game/commandmode.lua').StartCommandMode('build', { name = 'ueb1101' })").exec().unwrap();
+    vm.build_refused(true).unwrap();
+    assert!(vm.command_mode().unwrap().is_some(), "kept with Shift held");
+    vm.build_refused(false).unwrap();
+    assert_eq!(vm.command_mode().unwrap(), None, "ended without");
 }
 
 /// Pause both ways: FAF's pause button asks the engine

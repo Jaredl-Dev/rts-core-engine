@@ -680,7 +680,8 @@ impl GhostChecks {
     /// (once all are in, the checks close), then any it asked since take
     /// their place. The placement query's part for them: `None` unchanged.
     /// `army`: whose checks (the focus army that asked; -1 an observer).
-    pub(crate) fn beat(&mut self, world: &crate::render::world::World, vm: &rts_core_engine::ui::UserVm, army: i64) -> Option<Vec<(String, [f32; 3])>> {
+    /// `in_way`: whether a queued build is in the way of a structure there.
+    pub(crate) fn beat(&mut self, world: &crate::render::world::World, vm: &rts_core_engine::ui::UserVm, army: i64, in_way: impl Fn(&str, glam::Vec3) -> bool) -> Option<Vec<(String, [f32; 3])>> {
         let mut query = None;
         if self.open {
             let answers: Vec<(String, [f32; 3], bool)> = self
@@ -688,7 +689,7 @@ impl GhostChecks {
                 .iter()
                 .filter_map(|(bp, at, spot)| match spot {
                     None => Some((bp.clone(), *at, false)),
-                    Some(p) => placement_exact(&world.placement, bp, *p).map(|ok| (bp.clone(), *at, ok && !off_deposit(world, vm, bp, *p))),
+                    Some(p) => placement_exact(&world.placement, bp, *p).map(|ok| (bp.clone(), *at, ok && !off_deposit(world, vm, bp, *p) && !in_way(bp, *p))),
                 })
                 .collect();
             if answers.len() == self.spots.len() {
@@ -718,6 +719,35 @@ impl GhostChecks {
 /// The sim's verdict on exactly `bp` at `position`, if it has given one.
 fn placement_exact(answers: &[(String, [f32; 3], Option<[f32; 4]>, bool)], bp: &str, position: glam::Vec3) -> Option<bool> {
     answers.iter().find(|a| a.0 == bp && (a.1[0] - position.x).abs() < 1e-3 && (a.1[2] - position.z).abs() < 1e-3).map(|a| a.3)
+}
+
+/// Whether a build already queued is in the way of `bp` at `at`: their build
+/// skirts overlap (touching edges don't), whoever of the army builds it.
+/// `moving`: the command being dragged, not in its own way. The interface's
+/// rule only, as moho's (`USERUNIT_CanBeBuiltAt`, MohoEngine.dll
+/// 0x10482e10): the sim takes such an order, and drops it if the first
+/// structure stands there by then.
+pub(crate) fn queued_in_way(world: &crate::render::world::World, pending: &crate::render::pending_orders::PendingOrders, bp: &str, at: glam::Vec3, moving: Option<u32>) -> bool {
+    let (Some(latest), Some(blueprints), Some(skirts)) = (&world.latest, &world.blueprints, &world.blueprint_skirts) else { return false };
+    let Some(index) = blueprints.iter().position(|b| b.eq_ignore_ascii_case(bp)) else { return false };
+    let skirts = Some(skirts.as_slice());
+    let Some(skirt) = ghost_outline(skirts, index, at) else { return false };
+    pending
+        .plans(&latest.debug.queued_builds)
+        .filter(|q| Some(q.command) != moving)
+        .any(|q| ghost_outline(skirts, q.blueprint as usize, glam::Vec3::from_array(q.position)).is_some_and(|other| rects_overlap(skirt, other)))
+}
+
+/// Whether two outlines (x0, z0, x1, z1) overlap; edges that touch don't.
+fn rects_overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+}
+
+/// Whether build mode may put `bp` at `at` (spot `i` of the placement
+/// query): the sim allows it there ([`placement_allows`]), it isn't a
+/// deposit-bound one off its deposit, and no queued build is in the way.
+fn spot_allowed(s: &RenderState, i: usize, bp: &str, at: glam::Vec3, moving: Option<u32>) -> bool {
+    placement_allows(&s.world.placement, i, bp, at) && !s.ui.as_ref().is_some_and(|vm| off_deposit(&s.world, vm, bp, at)) && !queued_in_way(&s.world, &s.pending_orders, bp, at, moving)
 }
 
 /// A deposit-bound structure (mass extractor, hydrocarbon plant) goes
@@ -803,15 +833,40 @@ fn ground_target(p: glam::Vec3) -> CommandTarget {
     CommandTarget::Ground(rts_core_engine::engine::sim::math::FxVec3::from_f64(p.x as f64, p.y as f64, p.z as f64))
 }
 
+/// The order whose waypoint is under the cursor is cancelled (Shift+Ctrl+
+/// right click): taken off every unit that has it, whatever kind it is; the
+/// rest of their orders carry on. False with no such order of the player's.
+fn cancel_hovered_order(s: &mut RenderState) -> bool {
+    let Some((owner, marker)) = s.hover_command.clone().filter(|(owner, _)| s.player.commands(&s.world, *owner)) else { return false };
+    let mut command = marker.command;
+    if s.pending_orders.drawn_ahead(command) {
+        // Still on its way (any order given while paused is).
+        if let Some((units, sent)) = s.pending_orders.cancel_pending(command, |numbers| s.player.withdraw(numbers)) {
+            if let Some(vm) = &s.ui
+                && let Err(e) = vm.order_withdrawn(&units, sent)
+            {
+                tracing::warn!("UI order withdrawn: {e}");
+            }
+            return true;
+        }
+        // The sim's by now, if it is known by its own number yet.
+        let Some(known) = s.world.latest.as_ref().and_then(|l| s.pending_orders.now_known(owner, &marker, &l.debug.orders)) else { return true };
+        command = known.command;
+    }
+    if let Some(sent) = s.player.cancel_order(&s.world, owner, command) {
+        s.pending_orders.order_cancelled(command, sent);
+    }
+    true
+}
+
 /// The drag let go at `at`: the order moves where it was shown going (a
 /// build site only where the sim allows the structure: not on a red ghost),
 /// and the interface hears the drag end (`OnCommandDragEnd(event, cmdId)`).
 fn end_command_drag(s: &mut RenderState, at: (f64, f64)) {
     let Some(drag) = s.command_drag.take() else { return };
     s.frame_input.command_drag = None;
-    let allowed = |bp: &str, p: glam::Vec3| placement_allows(&s.world.placement, 0, bp, p) && !s.ui.as_ref().is_some_and(|vm| off_deposit(&s.world, vm, bp, p));
     if let Some((target, p)) = drag.to.filter(|_| drag.moved)
-        && drag.marker.blueprint.as_deref().is_none_or(|bp| allowed(bp, p)) {
+        && drag.marker.blueprint.as_deref().is_none_or(|bp| spot_allowed(s, 0, bp, p, Some(drag.marker.command))) {
         let (command, node) = (drag.marker.command, p.to_array());
         if s.pending_orders.drawn_ahead(command) {
             // Still on its way (any order given while paused is): it goes
@@ -835,6 +890,7 @@ fn end_command_drag(s: &mut RenderState, at: (f64, f64)) {
 /// latest answer for that structure). Its outline is always there.
 fn update_build_ghost(s: &mut RenderState) {
     let builds = template_builds(s);
+    let moving = s.command_drag.as_ref().map(|d| d.marker.command);
     let dragged_site = s.command_drag.as_ref().filter(|d| d.moved).and_then(|d| Some((d.marker.blueprint.clone()?, d.to.as_ref()?.1)));
     let spots: Vec<(String, glam::Vec3)> = match (&s.ui, s.input.cursor) {
         // A queued build's site being dragged: its ghost where it would go.
@@ -869,7 +925,7 @@ fn update_build_ghost(s: &mut RenderState) {
         .filter_map(|(i, (bp, position))| {
             let index = s.world.blueprints.as_ref()?.iter().position(|b| b == bp)?;
             let (blueprint, site) = (index as u32, ghost_outline(s.world.blueprint_skirts.as_deref().map(Vec::as_slice), index, *position));
-            let ok = placement_allows(&s.world.placement, i, bp, *position) && !s.ui.as_ref().is_some_and(|vm| off_deposit(&s.world, vm, bp, *position));
+            let ok = spot_allowed(s, i, bp, *position, moving);
             Some(crate::render::scene::Ghost { blueprint, position: *position, color: if ok { GHOST_OK } else { GHOST_BLOCKED }, site })
         })
         .collect();
@@ -894,16 +950,25 @@ fn ghost_outline(skirts: Option<&[Option<[f32; 4]>]>, index: usize, position: gl
     Some([position.x + x0, position.z + z0, position.x + x1, position.z + z1])
 }
 
-/// The structures of `builds` the sim allows where they are (red ghosts
-/// are left out: the rest are still ordered), less deposit-bound ones off a
-/// deposit ([`off_deposit`]).
+/// The structures of `builds` that may go where they are ([`spot_allowed`]):
+/// red ghosts are left out, the rest are still ordered.
 fn placeable(s: &RenderState, builds: Vec<(String, glam::Vec3)>) -> Vec<(String, glam::Vec3)> {
     builds
         .into_iter()
         .enumerate()
-        .filter(|(i, (bp, p))| placement_allows(&s.world.placement, *i, bp, *p) && !s.ui.as_ref().is_some_and(|vm| off_deposit(&s.world, vm, bp, *p)))
+        .filter(|(i, (bp, p))| spot_allowed(s, *i, bp, *p, None))
         .map(|(_, b)| b)
         .collect()
+}
+
+/// A build mode click with nowhere to build: no order, and the interface
+/// hears so (`queue`: Shift held).
+fn build_refused(s: &RenderState, queue: bool) {
+    if let Some(vm) = &s.ui
+        && let Err(e) = vm.build_refused(queue)
+    {
+        tracing::warn!("UI OnCommandIssued: {e}");
+    }
 }
 
 /// The structures build mode would order now: a drag build's line from
@@ -1819,7 +1884,7 @@ fn update_ui(s: &mut RenderState, dt: f32) {
         let _ = vm.refresh_held_units(&s.ui_selection);
         drop(known_span);
         // (Asked of the sim with the cursor's ghost: `update_build_ghost`.)
-        let _ = s.ghost_checks.beat(&s.world, vm, vm.focus_army().map_or(-1, i64::from));
+        let _ = s.ghost_checks.beat(&s.world, vm, vm.focus_army().map_or(-1, i64::from), |bp, at| queued_in_way(&s.world, &s.pending_orders, bp, at, None));
 
         {
             let _s = rts_core_engine::prof_span!("beat: selection refresh");
@@ -2495,6 +2560,21 @@ pub fn render_frame(s: &mut RenderState) {
                 s.player.handle(&mut s.world, ev, mods, s.input.cursor);
                 continue;
             }
+            // Shift+Ctrl+right click on a waypoint cancels that order, in any
+            // mode (moho's world view, on the button coming up:
+            // MohoEngine.dll 0x104358e7; the press does nothing else).
+            if mods.shift && mods.ctrl && s.command_drag.is_none() && s.hover_command.is_some() {
+                match ev {
+                    crate::render::player::Event::RightDown(..) => continue,
+                    crate::render::player::Event::RightUp(..) if cancel_hovered_order(s) => {
+                        s.hover_command = None;
+                        s.patrol_converting = false;
+                        s.player.drop_right_press();
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             match ev {
                 crate::render::player::Event::RightDown(..) if s.patrol_convert.is_some() => {
                     s.patrol_converting = true;
@@ -2514,7 +2594,9 @@ pub fn render_frame(s: &mut RenderState) {
             if matches!(ev, crate::render::player::Event::LeftUp(..)) && s.build_drag.is_some() {
                 let builds = placeable(s, template_builds(s));
                 s.build_drag = None;
-                if !builds.is_empty() {
+                if builds.is_empty() {
+                    build_refused(s, mods.shift);
+                } else {
                     s.player.issue_builds(&s.world, &builds, mods.shift);
                 }
                 continue;
@@ -2555,13 +2637,18 @@ pub fn render_frame(s: &mut RenderState) {
                         let builds = if mode == "build" { template_builds(s) } else { Vec::new() };
                         if !builds.is_empty() {
                             let builds = placeable(s, builds);
-                            if !builds.is_empty() {
+                            if builds.is_empty() {
+                                build_refused(s, mods.shift);
+                            } else {
                                 s.player.issue_builds(&s.world, &builds, mods.shift);
                             }
                             continue;
                         }
                         // A spot the sim refused (the ghost is red): no order.
-                        if mode == "build" && s.frame_input.ghost.is_some_and(|g| g.color == GHOST_BLOCKED) {
+                        // (Or the last click's plan, given since the ghost
+                        // was coloured, is in the way.)
+                        if mode == "build" && s.frame_input.ghost.is_some_and(|g| g.color == GHOST_BLOCKED || queued_in_way(&s.world, &s.pending_orders, &name, g.position, None)) {
+                            build_refused(s, mods.shift);
                             continue;
                         }
                         // An extractor goes on the deposit its ghost snapped
@@ -3207,5 +3294,16 @@ mod tests {
         assert!(placement_allows(&answers, 0, "ueb1101", at), "that spot's own answer");
         assert!(!placement_allows(&answers, 0, "ueb1101", at + glam::Vec3::X), "else the slot's last");
         assert!(placement_allows(&answers, 0, "ueb0101", at), "never another structure's");
+    }
+
+    /// Queued builds block where their skirts overlap, not where they only
+    /// touch (real game, `probe_queuecancel` O2, O3, O4).
+    #[test]
+    fn skirts_that_touch_do_not_overlap() {
+        let skirt = [9.0, 9.0, 11.0, 11.0];
+        assert!(rects_overlap(skirt, skirt));
+        assert!(rects_overlap(skirt, [10.0, 9.0, 12.0, 11.0]));
+        assert!(!rects_overlap(skirt, [11.0, 9.0, 13.0, 11.0]) && !rects_overlap(skirt, [9.0, 7.0, 11.0, 9.0]));
+        assert!(rects_overlap([0.0, 0.0, 20.0, 20.0], skirt), "one round another");
     }
 }

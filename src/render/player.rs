@@ -1230,6 +1230,27 @@ impl PlayerControl {
         Some(tx.sent())
     }
 
+    /// Takes order `command` (one of `owner`'s) off every unit that has it
+    /// (`Toggle::CancelOrder`). `OrderSender::sent` with it, if it was sent.
+    pub fn cancel_order(&mut self, scene: &World, owner: u32, command: u32) -> Option<u64> {
+        let tx = self.orders.as_ref()?;
+        let army = Self::view(scene, owner).filter(|e| self.commandable(scene, e)).map(|e| e.army)?;
+        let toggle = Some(crate::engine::sim::input::Toggle::CancelOrder(command));
+        tx.send(PlayerCommand { army, kind: CommandKind::Stop, units: Vec::new(), target: CommandTarget::None, queue: true, formation: None, facing: None, blueprint: None, count: 0, toggle, script: None, callback: None, category: None, retarget: None, spawn: None }).ok()?;
+        Some(tx.sent())
+    }
+
+    /// Orders `numbers` are taken back, if the sim hasn't taken them yet
+    /// ([`OrderSender::withdraw`]).
+    pub fn withdraw(&self, numbers: std::ops::RangeInclusive<u64>) -> bool {
+        self.orders.as_ref().is_some_and(|tx| tx.withdraw(numbers))
+    }
+
+    /// The held right button gives no order when it comes up.
+    pub fn drop_right_press(&mut self) {
+        (self.right_press, self.right_pressed_at, self.drag) = (None, None, None);
+    }
+
     /// Commands `numbers` go to `target` instead, if the sim hasn't taken
     /// them yet ([`OrderSender::amend`]).
     pub fn amend(&self, numbers: std::ops::RangeInclusive<u64>, target: CommandTarget) -> bool {

@@ -61,6 +61,22 @@ impl PredictedOrders {
         settled
     }
 
+    /// The orders sent as `sent` to `unit` were cancelled before the sim had
+    /// them: one that was to replace its queue still clears it.
+    pub fn withdraw(&mut self, unit: u32, sent: u64) {
+        let Some(list) = self.0.get_mut(&unit) else { return };
+        list.retain_mut(|p| match &mut p.change {
+            Change::Order { order, clear } if p.sent == sent => {
+                order.0 = CommandKind::Stop as u8;
+                *clear
+            }
+            _ => true,
+        });
+        if list.is_empty() {
+            self.0.remove(&unit);
+        }
+    }
+
     pub fn has(&self, unit: u32) -> bool {
         self.0.contains_key(&unit)
     }
@@ -160,6 +176,13 @@ mod tests {
         p.add(7, given(K::Stop, "", true), 3);
         assert_eq!(shape(&p.queue(7, &sim)), "", "Stop clears and adds nothing");
         assert!(p.settle(7, 3) && !p.has(7));
+        // Cancelled before the sim had them.
+        p.add(7, given(K::BuildMobile, "ueb1101", true), 4);
+        p.add(7, given(K::BuildMobile, "ueb1103", false), 5);
+        p.withdraw(7, 4);
+        assert_eq!(shape(&p.queue(7, &sim)), "BuildMobile ueb1103 1", "it still replaced the move");
+        p.withdraw(7, 5);
+        assert_eq!(shape(&p.queue(7, &sim)), "");
     }
 
     /// The panel's edits on what is still on its way: FAF's drag to reorder

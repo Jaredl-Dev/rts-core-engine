@@ -1374,6 +1374,24 @@ impl UserVm {
         })
     }
 
+    /// An order to `units`, sent as `sent`, was cancelled before the sim had
+    /// it: it leaves their queues.
+    pub fn order_withdrawn(&self, units: &[u32], sent: u64) -> LuaResult<()> {
+        let fresh: LuaFunction = self.lua.globals().raw_get("__engine_unit_fresh")?;
+        for &u in units {
+            let queue = {
+                let Some(mut p) = self.lua.app_data_mut::<PredictedOrders>().filter(|p| p.has(u)) else { continue };
+                p.withdraw(u, sent);
+                let written = self.lua.app_data_ref::<WrittenDetails>();
+                p.queue(u, written.as_ref().and_then(|w| w.0.get(&u)).map_or(&[], |d| d.commands.as_slice()))
+            };
+            if let Some(t) = fresh.call::<Option<LuaTable>>(u)? {
+                write_queue(&self.lua, &t, &queue)?;
+            }
+        }
+        self.check_queue()
+    }
+
     /// The construction panel's edit of `units`' build queues, sent
     /// (`Toggle::BuildCount`; `sent` as [`Self::command_issued`]'s).
     pub fn build_count_changed(&self, units: &[u32], index: u16, delta: i32, sent: u64) -> LuaResult<bool> {
@@ -2325,6 +2343,19 @@ impl UserVm {
         let cm: LuaTable = import.call(callbacks::Commandmode::PATH)?;
         callbacks::Commandmode::on_command_issued(&cm, cmd)?;
         Ok(upgrades_changed)
+    }
+
+    /// A build mode click that placed nothing (every spot refused): the
+    /// interface hears of a command of type `None`, as from moho, so FAF ends
+    /// the mode unless Shift is held (real game: `probe_queuecancel` O2, O11).
+    pub fn build_refused(&self, queue: bool) -> LuaResult<()> {
+        use crate::engine::sim::command::{CommandKind, CommandTarget};
+        let cmd = self.user_command(CommandKind::Stop, CommandTarget::None, queue, None, &[], None)?;
+        cmd.set("CommandType", "None")?;
+        let import: LuaFunction = self.lua.globals().get("import")?;
+        let cm: LuaTable = import.call(callbacks::Commandmode::PATH)?;
+        callbacks::Commandmode::on_command_issued(&cm, cmd)?;
+        Ok(())
     }
 
     /// A click on the world at `at` in the script command mode

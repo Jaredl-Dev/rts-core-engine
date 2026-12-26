@@ -128,6 +128,10 @@ pub enum Toggle {
     /// order, so every client changes speed at the same tick, in the same
     /// order (`net::lockstep::apply_game_speed`).
     GameSpeed(i32),
+    /// Not a unit setting: order `id` is taken off every unit that has it,
+    /// wherever it stands in their queues (the interface's Shift+Ctrl+right
+    /// click on its waypoint). The command's `units` aren't read.
+    CancelOrder(CommandId),
 }
 
 /// A command and when it runs.
@@ -209,6 +213,12 @@ impl InputLink {
         if let Some(target) = moves.targets.remove(&self.received) {
             command.target = target;
         }
+        if moves.withdrawn.remove(&self.received) {
+            // (It still counts as a command, and still replaces the orders
+            // it would have.)
+            command.units.retain(|_| !command.queue);
+            (command.kind, command.target, command.blueprint, command.formation, command.facing) = (super::command::CommandKind::Stop, CommandTarget::None, None, None, None);
+        }
         Some(command)
     }
 
@@ -264,6 +274,8 @@ struct Moves {
     /// Commands the [`InputLink`] has taken: too late for those.
     taken: u64,
     targets: BTreeMap<u64, CommandTarget>,
+    /// Commands taken back ([`OrderSender::withdraw`]).
+    withdrawn: std::collections::BTreeSet<u64>,
 }
 
 /// The renderer's end of the local client's input channel: counts what it
@@ -301,6 +313,19 @@ impl OrderSender {
             return false;
         }
         moves.targets.extend(numbers.map(|n| (n, target)));
+        true
+    }
+
+    /// Orders `numbers` are taken back before the sim has them, as any
+    /// cancelled while the game is paused is: a queued one does nothing, any
+    /// other only clears the orders it was to replace. False, and nothing
+    /// changed, once the sim has taken them ([`Toggle::CancelOrder`] then).
+    pub fn withdraw(&self, numbers: std::ops::RangeInclusive<u64>) -> bool {
+        let mut moves = self.moves.lock().unwrap_or_else(|e| e.into_inner());
+        if *numbers.start() <= moves.taken {
+            return false;
+        }
+        moves.withdrawn.extend(numbers);
         true
     }
 }
@@ -364,6 +389,7 @@ pub fn encode(s: &Scheduled) -> String {
             Some(Toggle::AutoMode(on)) => format!("a{}", on as u8),
             Some(Toggle::AutoSurfaceMode(on)) => format!("u{}", on as u8),
             Some(Toggle::GameSpeed(step)) => format!("w{step}"),
+            Some(Toggle::CancelOrder(id)) => format!("c{id}"),
         },
         c.script.as_ref().map_or("-".to_string(), |d| {
             let mut bytes = Vec::new();
@@ -467,6 +493,7 @@ pub fn decode(line: &str) -> Result<Scheduled, String> {
             (Some(b'v'), v) => Toggle::StagingVo(v == "1"),
             (Some(b'a'), v) => Toggle::AutoMode(v == "1"),
             (Some(b'u'), v) => Toggle::AutoSurfaceMode(v == "1"),
+            (Some(b'c'), v) => Toggle::CancelOrder(v.parse().map_err(|e| format!("`{t}`: {e}"))?),
             (Some(b'w'), v) => Toggle::GameSpeed(v.parse().map_err(|e| format!("`{t}`: {e}"))?),
             (Some(b'q'), v) => {
                 let (i, d) = v.split_once(':').ok_or_else(|| format!("bad toggle `{t}`"))?;
@@ -583,6 +610,22 @@ mod tests {
         assert!(!tx.amend(4..=4, to(4)));
     }
 
+    /// One taken back does nothing if it was queued, else only clears what
+    /// it was to replace; both still count as commands.
+    #[test]
+    fn an_order_not_yet_taken_can_be_withdrawn() {
+        let (tx, mut link) = channel();
+        for queue in [true, false, true] {
+            tx.send(PlayerCommand { queue, ..cmd(1) }).unwrap();
+        }
+        assert!(tx.withdraw(1..=1) && tx.withdraw(2..=2));
+        let taken = link.drain(None);
+        assert!(!tx.withdraw(3..=3), "taken");
+        assert!(taken[0].units.is_empty());
+        assert_eq!((taken[1].kind, &taken[1].units, taken[1].queue), (CommandKind::Stop, &cmd(1).units, false));
+        assert_eq!(taken[2], PlayerCommand { queue: true, ..cmd(1) });
+    }
+
     /// In lockstep with a headless interface the sim takes only the
     /// commands it was told of; later ones wait for a later tick.
     #[test]
@@ -638,6 +681,7 @@ mod tests {
             PlayerCommand { kind: CommandKind::Stop, toggle: Some(Toggle::BuildCount(2, -5)), ..cmd(1) },
             PlayerCommand { kind: CommandKind::Stop, units: vec![], toggle: Some(Toggle::GameSpeed(-3)), ..cmd(1) },
             PlayerCommand { kind: CommandKind::Stop, units: vec![], toggle: Some(Toggle::GameSpeed(4)), ..cmd(1) },
+            PlayerCommand { kind: CommandKind::Stop, units: vec![], toggle: Some(Toggle::CancelOrder(4123)), ..cmd(1) },
             PlayerCommand { kind: CommandKind::Stop, units: vec![], target: CommandTarget::Ground(FxVec3 { x: Fx::from_num(3), y: Fx::ZERO, z: Fx::from_num(-7) }), retarget: Some(41), ..cmd(1) },
             PlayerCommand { kind: CommandKind::Script, script: Some(strings(&[("Enhancement", "AdvancedEngineering"), ("TaskName", "EnhanceTask")])), ..cmd(1) },
             // A targeted script order (`VerifyScriptCommand`'s table).
