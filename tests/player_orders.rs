@@ -1997,7 +1997,8 @@ fn aboard_of(engine: &engine::Engine, unit: u32) -> Option<u32> {
 /// Killed by the engine's own `Unit::Kill` (FAF's `KillCargo` out of the
 /// way, as in the base game's Lua), a transport takes its cargo with it:
 /// each let go (`OnTransportDetach`), then killed 10 times over, before the
-/// transport's own `OnKilled` (`probe_trans_death`).
+/// transport's own `OnKilled` (`probe_trans_death`). Each unit's `SetDead`
+/// comes before its death does anything else.
 #[test]
 fn a_killed_transport_takes_its_cargo_with_it() {
     let Some((mut engine, transport, cargo)) = loaded_transport() else { return };
@@ -2015,16 +2016,16 @@ fn a_killed_transport_takes_its_cargo_with_it() {
                  local f = u[cb] \
                  u[cb] = function(self, a, b, c) table.insert(heard, name .. cb .. (cb == 'OnKilled' and c or '')) return f(self, a, b, c) end \
              end \
-             note(tr, 'tr ', 'OnTransportDetach') note(tr, 'tr ', 'OnKilled') \
-             for _, id in {{ {list} }} do note(GetUnitById(id), '', 'OnKilled') end \
+             note(tr, 'tr ', 'OnTransportDetach') note(tr, 'tr ', 'SetDead') note(tr, 'tr ', 'OnKilled') \
+             for _, id in {{ {list} }} do note(GetUnitById(id), '', 'SetDead') note(GetUnitById(id), '', 'OnKilled') end \
              moho.entity_methods.Kill(tr) \
              return table.concat(heard, ', ')"
         ))
         .eval()
         .expect("kill");
     // (1 in 100 is let go alive, by the sim's own random numbers: none here.)
-    let each = "tr OnTransportDetach, OnKilled10, ";
-    assert_eq!(heard, format!("{}tr OnKilled0", each.repeat(3)));
+    let each = "tr OnTransportDetach, SetDead, OnKilled10, ";
+    assert_eq!(heard, format!("tr SetDead, {}tr OnKilled0", each.repeat(3)));
     let w = engine.sim_lua().app_data_ref::<EntityWorld>().unwrap();
     assert!(cargo.iter().all(|&c| w.get(c).is_none_or(|e| e.cold.killed && e.attachment.is_none())), "all dead, none still hanging on");
 }

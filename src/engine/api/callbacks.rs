@@ -76,6 +76,9 @@ callbacks! {
     moho::Unit {
         OnPreCreate();
         OnCreate();
+        /// Being killed: before the units attached to it or carrying it hear
+        /// of it, and before `OnKilled`. The scripts' sets `self.Dead`.
+        SetDead();
         /// The unit changed layer (`old` is `"None"` at creation).
         OnLayerChange(new: &str, old: &str);
         /// The terrain type under the unit changed (terrain type tables).
