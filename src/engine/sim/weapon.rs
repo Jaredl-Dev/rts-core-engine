@@ -808,8 +808,9 @@ pub struct Weapons {
 struct AirPatrol {
     unit: EntityId,
     command: u32,
-    /// The tick of its next step.
+    /// The tick of its next step, and how many it has taken.
     next: u64,
+    steps: u32,
     /// What it attacks, where it was when it began (its guarded position),
     /// and the tick from which it may engage.
     attack: Option<(EntityId, FxVec3, u64)>,
@@ -1398,7 +1399,7 @@ impl Weapons {
             // (The first step is the tick the order starts, one before it's
             // seen here: it runs now, the later ones 6 apart from then.)
             let started = self.tick.saturating_sub(1);
-            let mut p = old.next_if(|p| p.unit == unit && p.command == command).unwrap_or(AirPatrol { unit, command, next: started, attack: None });
+            let mut p = old.next_if(|p| p.unit == unit && p.command == command).unwrap_or(AirPatrol { unit, command, next: started, steps: 0, attack: None });
             let (scan, back) = (data.guard_scan_radius, data.guard_return_radius);
             p.attack = p.attack.filter(|&(t, from, _)| {
                 let away = me.position() - from;
@@ -1406,6 +1407,7 @@ impl Weapons {
             });
             if p.attack.is_none() && self.tick >= p.next {
                 p.next = if p.next == started { started } else { self.tick } + crate::engine::sim::movement::PATROL_STEP_TICKS;
+                p.steps = p.steps.saturating_add(1);
                 if let Some(w) = self.of(unit).iter().find(|w| !w.manual_fire && w.max_radius > Fx::ZERO && !w.targets_projectiles) {
                     // The weapon's own search, reaching as far as the scan.
                     let mut w = WeaponState { target: None, target_from_order: false, primary_target: None, check_countdown: 0, order_seen: None, tracking_radius: scan / w.max_radius, ..w.clone() };
@@ -1424,6 +1426,15 @@ impl Weapons {
             patrols.push(p);
         }
         (self.patrols, self.patrolling, self.cells) = (patrols, patrolling, cells);
+    }
+
+    /// Aircraft whose patrol or aggressive move may end at its point on
+    /// `tick`, id order: at its steps from the fourth on, while it attacks
+    /// nothing (moho's `CUnitPatrolTask` counts them, +0xc0,
+    /// MohoEngine.dll 0x102066f2). Read after this tick's step (weapons go before
+    /// movement).
+    pub fn patrol_checks(&self, tick: u64) -> impl Iterator<Item = EntityId> + '_ {
+        self.patrols.iter().filter(move |p| p.attack.is_none() && p.steps > 3 && p.next == tick + crate::engine::sim::movement::PATROL_STEP_TICKS).map(|p| p.unit)
     }
 
     /// What each aircraft on patrol is attacking, id order.
@@ -2115,6 +2126,7 @@ fn advance_target(
     // Keep or drop the current target.
     if let Some(WeaponTarget::Entity(t)) = w.target.filter(|_| from_primary.is_none()) {
         let reach = w.max_radius.saturating_mul(w.tracking_radius.max(Fx::ONE));
+        let flies_to = w.target_from_order && data.motion_params.kind == crate::engine::sim::movement::MotionKind::Air;
         let keep = if !enabled {
             // Only a target that's gone is dropped.
             if w.targets_projectiles { view_of(t).is_some() } else { world.get(t).is_some_and(|e| !e.destroyed) }
@@ -2126,7 +2138,7 @@ fn advance_target(
         } else {
             world.get(t).is_some_and(|e| {
                 let d = dist2_xz(e.position(), at);
-                (if w.target_from_order { takes(e) } else { targetable(e) }) && d <= reach.saturating_mul(reach) && (w.target_from_order || accepts(range_at(e.position(), d)))
+                (if w.target_from_order { takes(e) } else { targetable(e) }) && (flies_to || d <= reach.saturating_mul(reach)) && (w.target_from_order || accepts(range_at(e.position(), d)))
             })
         };
         if !keep {
@@ -2140,15 +2152,19 @@ fn advance_target(
     // target (above; taken from the update after it's set) and in the
     // weapon's reach; until then the weapon engages whatever is near. When
     // the order stops forcing a target, that target is dropped.
-    // (An aircraft's order is in range from `EngageDistance` too,
-    // MohoEngine.dll 0x101df170.)
-    let reach = w.max_radius.saturating_mul(w.tracking_radius.max(Fx::ONE)).max(engage_distance(unit));
+    // An aircraft's weapon takes it at any distance: the target task skips
+    // its range test for a unit with an `Air` blueprint block (+0x368,
+    // MohoEngine.dll 0x101c61d3), so a fighter turning back at its target
+    // keeps it however far it overshot.
+    let any_distance = data.motion_params.kind == crate::engine::sim::movement::MotionKind::Air;
+    let reach = w.max_radius.saturating_mul(w.tracking_radius.max(Fx::ONE));
+    let reaches = |p: FxVec3| any_distance || dist2_xz(p, at) <= reach.saturating_mul(reach);
     let order = ordered.get(&w.unit);
     let overcharging = order.is_some_and(|o| o.overcharge == Some(w.index));
     let is_desired = |o: &OrderedTarget| o.silo.is_some() || w.order_seen == Some(o.target);
     let forced = order.filter(|o| enabled && !order_reset && is_desired(o) && o.overcharge.map_or(o.silo == w.silo, |i| i == w.index) && from_primary.is_none()).map(|o| o.target).filter(|t| match *t {
-        WeaponTarget::Entity(id) => world.get(id).is_some_and(|e| takes(e) && dist2_xz(e.position(), at) <= reach.saturating_mul(reach)),
-        WeaponTarget::Ground(p) => !w.cannot_attack_ground && dist2_xz(p, at) <= reach.saturating_mul(reach),
+        WeaponTarget::Entity(id) => world.get(id).is_some_and(|e| takes(e) && reaches(e.position())),
+        WeaponTarget::Ground(p) => !w.cannot_attack_ground && reaches(p),
     });
     if enabled && w.target_from_order && w.target.is_some() && forced != w.target && from_primary.is_none() {
         if forced.is_some() {
@@ -2203,6 +2219,16 @@ fn advance_target(
     // fired on at every reload (`ueb2101` every 3 ticks through scans every
     // 4), as FAF's carpet bomb does before every bomb. Dropped quietly:
     // setting it ran no `OnLostTarget` for the target it replaced either.
+    // While its unit is attacking, an `AutoInitiateAttackCommand` weapon
+    // doesn't search at all: its target task returns first (MohoEngine.dll
+    // 0x101c6283..0x101c62b2, unit state 3 and not 0x101c5da0). So a
+    // fighter on patrol shoots nothing between a kill and the attack on its
+    // next target (`probe_air_fights`: 7 ticks after 39 of 41 kills).
+    let attacking = w.auto_initiate
+        && ordered.get(&w.unit).is_some_and(|o| o.silo.is_none() && o.overcharge.is_none() && match o.target {
+            WeaponTarget::Entity(t) => world.get(t).is_some_and(|e| !e.destroyed && !e.cold.killed),
+            WeaponTarget::Ground(_) => true,
+        });
     let ground_set = std::mem::take(&mut w.ground_set);
     if enabled && !order_reset && !w.target_from_order && !w.manual_fire && matches!(w.target, Some(WeaponTarget::Ground(_))) {
         if w.check_countdown > 0 {
@@ -2252,7 +2278,7 @@ fn advance_target(
             took_target = true;
             push(&mut events, WeaponEventKind::GotTarget);
         }
-    } else if enabled && !order_reset && (w.target.is_none() || rechecks) && !w.manual_fire && !w.targets_projectiles {
+    } else if enabled && !order_reset && !attacking && (w.target.is_none() || rechecks) && !w.manual_fire && !w.targets_projectiles {
         // An `AI.NeedUnpack` unit doesn't search while it moves, loads onto
         // or waits for a transport: its target task returns at once and
         // waits out its interval again (MohoEngine.dll 0x101c5f01..0x101c5f38,
@@ -3653,6 +3679,46 @@ mod tests {
         assert_eq!(run(&mut ws, &w, 22), (Some(foe), Some(WeaponTarget::Entity(foe))), "engaged a step later");
         w.set_position(me, FxVec3::from_f64(100.0, 0.0, 20.0));
         assert_eq!(run(&mut ws, &w, 23).0, None, "80 from where it began");
+    }
+
+    /// An aircraft's weapon keeps the target it's ordered onto at any
+    /// distance, and an `AutoInitiateAttackCommand` one looks for none of
+    /// its own while that lives.
+    #[test]
+    fn an_aircrafts_weapon_keeps_its_ordered_target_at_any_distance() {
+        use crate::engine::sim::movement::MotionKind;
+        for (kind, layer, kept) in [(MotionKind::Air, Layer::Air, true), (MotionKind::Land, Layer::Land, false)] {
+            let mut w = EntityWorld::default();
+            w.set_bounds(512, 512);
+            let me = unit(&mut w, 1, 100.0, 100.0);
+            {
+                let u = w.get_mut(me).unwrap().unit.as_mut().unwrap();
+                (u.layer, u.motion_params.kind) = (layer, kind);
+            }
+            let foe = unit(&mut w, 2, 100.0, 110.0);
+            let other = unit(&mut w, 2, 105.0, 100.0);
+            let mut ws = Weapons::default();
+            gun(&mut ws, me);
+            ws.get_mut(me, 1).auto_initiate = true;
+            let order = |t, in_range| OrderedTarget { target: WeaponTarget::Entity(t), silo: None, overcharge: None, in_range };
+            let mut out = Vec::new();
+            ws.ordered.insert(me, order(foe, true));
+            for _ in 0..3 {
+                step(&mut ws, &w, None, None, &mut out);
+            }
+            assert_eq!(ws.get(me, 1).unwrap().target, Some(WeaponTarget::Entity(foe)), "{kind:?}");
+            w.set_position(foe, FxVec3::from_f64(100.0, 0.0, 190.0));
+            step(&mut ws, &w, None, None, &mut out);
+            step(&mut ws, &w, None, None, &mut out);
+            assert_eq!(ws.get(me, 1).unwrap().target == Some(WeaponTarget::Entity(foe)), kept, "{kind:?}: 90 away, its range 18");
+            assert_ne!(ws.get(me, 1).unwrap().target, Some(WeaponTarget::Entity(other)), "{kind:?}: none of its own while it attacks");
+            // Its target dead, it looks again.
+            w.destroy(foe);
+            for _ in 0..12 {
+                step(&mut ws, &w, None, None, &mut out);
+            }
+            assert_eq!(ws.get(me, 1).unwrap().target, Some(WeaponTarget::Entity(other)), "{kind:?}");
+        }
     }
 
     /// Moho's attack task is in range only when the picked weapon's whole

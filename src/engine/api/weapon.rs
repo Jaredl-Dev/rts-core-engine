@@ -288,7 +288,7 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
             weapons.patrolling.clear();
             weapons.patrolling.extend(commands.units_doing(&[K::Patrol, K::FormPatrol, K::AggressiveMove, K::FormAggressiveMove]).into_iter().filter_map(|u| {
                 let d = world.get(u)?.unit.as_deref()?;
-                (d.layer == crate::engine::sim::layer::Layer::Air && d.guard_scan_radius > Fx::ZERO).then_some((u, commands.current(u)?.id))
+                (d.layer == crate::engine::sim::layer::Layer::Air).then_some((u, commands.current(u)?.id))
             }));
             // Overcharge orders point their overcharge weapon (`api::overcharge`).
             if let Some(tasks) = lua.app_data_ref::<crate::engine::api::overcharge::OverchargeTasks>() {
