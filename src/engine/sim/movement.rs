@@ -407,8 +407,8 @@ pub struct MotionState {
     pub combat_engaged: bool,
     /// Ticks spent manoeuvring (states 3-5) since the last break-off.
     pub turn_ticks: u16,
-    /// A hovering aircraft's vertical speed (per second) and the ground
-    /// height it follows, smoothed (moho's motion +0x54); `None` until set.
+    /// An aircraft's vertical speed (per second) and the ground height it
+    /// follows, smoothed (moho's motion +0x54); `None` until set.
     pub climb: Fx,
     pub ground: Option<Fx>,
     /// Facing (radians) of a unit tilted to the ground: its orientation's
@@ -2418,6 +2418,7 @@ fn advance_unit(unit: EntityId, world: &EntityWorld, commands: &Commands, env: E
     // Inferred.)
     let mut spin = FxVec3::default();
     let mut flown = None;
+    let mut followed = None;
     let (mut orientation, s, c) = if winged {
         let nose = e.orientation.rotate(FxVec3 { x: Fx::ZERO, y: Fx::ZERO, z: Fx::ONE });
         let flat = sqrt(nose.x * nose.x + nose.z * nose.z);
@@ -2447,8 +2448,16 @@ fn advance_unit(unit: EntityId, world: &EntityWorld, commands: &Commands, env: E
         // winged plane's thrust along the ground is that share within 0.03
         // on flat ground, the rest the followed ground's look-ahead,
         // dev/probes probe_re9_takeoff). Climbs only: descents not measured.
-        let want = match surface_height(p.kind, terrain, pos.x, pos.z, p.elevation) {
-            Some(y) if state.landing.is_none() && y > pos.y && reach > Fx::ZERO => {
+        let mut want = want;
+        // (Not while it fights: moho then steers its height for its target.
+        // Ours keeps to its own height over the ground under it.)
+        if let (Some(t), None, false) = (terrain, state.landing, combat_engaged) {
+            let (ground, slow) = follow_ground(p, t, pos, dist, max_speed, state.ground);
+            followed = Some(ground);
+            want = want.saturating_mul(slow);
+        }
+        let want = match followed.map(|g| g + p.elevation) {
+            Some(y) if y > pos.y && reach > Fx::ZERO => {
                 let up = y - pos.y;
                 want.saturating_mul(reach) / sqrt(reach.saturating_mul(reach).saturating_add(up.saturating_mul(up)))
             }
@@ -2545,8 +2554,10 @@ fn advance_unit(unit: EntityId, world: &EntityWorld, commands: &Commands, env: E
     if let Some(y) = surface_height(p.kind, terrain, next.x, next.z, elevation) {
         surface = Some(y - elevation);
         // Aircraft climb / descend toward their elevation at `lift`; winged
-        // ones climb only as fast as their wings are level allows.
-        next.y = if p.kind == MotionKind::Air && p.lift > Fx::ZERO && winged && elevation > Fx::ZERO && (y - pos.y > -Fx::ONE || state.climb > Fx::ZERO) {
+        // ones climb only as fast as their wings are level allows, over the
+        // ground they follow ([`follow_ground`]).
+        let y = followed.map_or(y, |g| g + elevation);
+        next.y = if p.kind == MotionKind::Air && p.lift > Fx::ZERO && winged && elevation > Fx::ZERO && (followed.is_some() || y - pos.y > -Fx::ONE || state.climb > Fx::ZERO) {
             // Climbing (and settling at its height): moho's lift controller,
             // force KLift x D.y - KLiftDamping x vertical speed, D.y the
             // height still to climb capped by `CalcWingedLift`, except on
@@ -2558,7 +2569,7 @@ fn advance_unit(unit: EntityId, world: &EntityWorld, commands: &Commands, env: E
             // dev/probes probe_re9_takeoff. Descents keep the rate rule below.
             let take_off = state.vertical == VerticalMotion::Up && state.climb == Fx::ZERO;
             let wanted = y - pos.y;
-            let d = if take_off { wanted } else { wanted.min(winged_lift(e.orientation, p.lift, elevation, pos.y - (y - elevation))) };
+            let d = if take_off { wanted } else { wanted.min(winged_lift(e.orientation, p.lift, elevation, pos.y - surface.unwrap_or(y - elevation))) };
             let ay = p.air.k_lift.saturating_mul(d) - p.air.k_lift_damping.saturating_mul(state.climb);
             let new = state.climb + ay * dt;
             lift_speed = Some(new);
@@ -2696,7 +2707,7 @@ fn advance_unit(unit: EntityId, world: &EntityWorld, commands: &Commands, env: E
         patrolling: cmd.is_some_and(|c| matches!(c.kind, CommandKind::Patrol | CommandKind::FormPatrol)),
         position: next,
         orientation,
-        state: MotionState { speed, horz, course, vertical, combat, combat_until, combat_engaged, turn_ticks, heading: snapped_heading, wobble, bank, spin, climb: if winged { climb } else { Fx::ZERO }, arrival, pivot, ..state },
+        state: MotionState { speed, horz, course, vertical, combat, combat_until, combat_engaged, turn_ticks, heading: snapped_heading, wobble, bank, spin, climb: if winged { climb } else { Fx::ZERO }, ground: followed, arrival, pivot, ..state },
         arrived,
         event,
         vertical_event,
@@ -2709,6 +2720,30 @@ fn advance_unit(unit: EntityId, world: &EntityWorld, commands: &Commands, env: E
         on_ground,
         off_platform: data.platform.is_some() && platform.is_none(),
     })
+}
+
+/// The ground height an aircraft at `pos` follows this tick, `dist` from
+/// where it steers, and the share of its speed it keeps (`CalcMoveAir`,
+/// MohoEngine.dll 0x1029dfdc..0x1029e1a1): it heeds the highest ground of
+/// the map block it's in, sized by 5 seconds of flight or the distance left
+/// ([`Terrain::highest_near`]), so it climbs well before a hill and stays up
+/// between them. What it follows (`was`, motion +0x54) moves to that by at
+/// most `LiftFactor` x 0.1 a tick, half going down. Ground more than
+/// `LiftFactor` above the plane itself slows it, to a 25th at most.
+fn follow_ground(p: &MotionParams, terrain: &Terrain, pos: FxVec3, dist: Fx, max_speed: Fx, was: Option<Fx>) -> (Fx, Fx) {
+    let reach = (max_speed * 5).min(dist);
+    let ahead = terrain.highest_near(pos.x, pos.z, reach);
+    let slow = if ahead - pos.y > p.lift && reach > Fx::ONE {
+        let near = reach / 2;
+        let over = (terrain.highest_near(pos.x, pos.z, near) * 3 / 2 - pos.y).max(Fx::ZERO);
+        let share = ((near - over) / near).max(Fx::from_num(0.2));
+        share * share
+    } else {
+        Fx::ONE
+    };
+    let was = was.unwrap_or_else(|| terrain.surface_at(pos.x, pos.z));
+    let step = p.lift / 10;
+    (ahead.clamp(was - step / 2, was + step), slow)
 }
 
 /// A hovering aircraft's tick inputs (see [`hover_step`]).
