@@ -14,6 +14,7 @@
 //! state only, so it runs in parallel into a scratch list; transforms, order
 //! completion and motion events are applied serially in id order.
 
+use crate::engine::api::transport::PadSlot;
 use crate::engine::sim::command::{CommandKind, CommandTarget, Commands};
 use crate::engine::sim::entity::{EntityId, EntityWorld};
 use crate::engine::sim::math::{atan2, sqrt, Fx, FxQuat, FxVec3};
@@ -1336,17 +1337,14 @@ pub fn leaning(bank: (Fx, Fx)) -> bool {
     bank.0.saturating_mul(bank.0).saturating_add(bank.1.saturating_mul(bank.1)) > Fx::from_num(1e-6)
 }
 
-/// Where the air staging pad `cmd` docks onto stands: a load order onto a
-/// live `AIRSTAGINGPLATFORM` that isn't a carrier (carriers take aircraft
-/// inside, `api::transport`) and that has given `unit` a slot
-/// ([`Env::pad_slots`]).
-fn staging_pad(unit: EntityId, cmd: Option<&crate::engine::sim::command::Command>, world: &EntityWorld, env: &Env) -> Option<FxVec3> {
+/// The slot `unit` docks in: its order loads it onto a live
+/// `AIRSTAGINGPLATFORM` that isn't a carrier (carriers take aircraft inside,
+/// `api::transport`) and that has given it one ([`Env::pad_slots`]).
+fn staging_slot(unit: EntityId, cmd: Option<&crate::engine::sim::command::Command>, world: &EntityWorld, env: &Env) -> Option<PadSlot> {
     let cmd = cmd.filter(|c| c.kind == CommandKind::TransportLoadUnits)?;
     let CommandTarget::Entity(t) = cmd.target else { return None };
-    if env.pad_slots.and_then(|s| s.get(&unit)).is_none_or(|s| s.0 != t) {
-        return None;
-    }
-    world.get(t).filter(|t| !t.destroyed && t.unit.as_deref().and_then(|u| u.staging.as_deref()).is_some_and(|s| !s.carrier)).map(|t| t.position())
+    let slot = env.pad_slots.and_then(|s| s.get(&unit)).copied().filter(|s| s.pad == t)?;
+    world.get(t).filter(|t| !t.destroyed && t.unit.as_deref().and_then(|u| u.staging.as_deref()).is_some_and(|s| !s.carrier)).map(|_| slot)
 }
 
 /// Horizontal distance.
@@ -1667,24 +1665,31 @@ fn advance_unit(unit: EntityId, world: &EntityWorld, commands: &Commands, env: E
     // spot and lands there (`sim::landing`). The real game's T3 fighters do
     // (dev/probes probe_air); ours circled.
     let mut land_search = false;
-    // Docking on an air staging pad (a load order onto one): over the pad
-    // (within `StartTurnDistance`, at least a unit) a plane lands on it as
-    // an idle one lands on its spot, without the wait, and the pad takes it
-    // once it's down (`api::transport`). The real game's interceptor
-    // arrived over the pad at t~41, came down to about half its height,
-    // circled, and touched down and docked at t=153 (dev/probes
-    // probe_mov_air F4; ours docked on arrival, 11 s sooner).
-    let pad = if p.kind == MotionKind::Air && p.winged && !immobile { staging_pad(unit, cmd, world, &env) } else { None };
-    let docking = pad.filter(|&d| winged && (state.landing == Some(d) || dist2(pos, d) <= p.air.start_turn_distance.max(Fx::ONE)));
-    let holding = winged && !immobile && ((goal.is_none() && cmd.is_none()) || docking.is_some());
+    // Docking on an air staging pad (a load order onto one): it flies to
+    // its slot, and within `StartTurnDistance` of it (at least a unit) comes
+    // down as a hovering aircraft does, sliding onto the slot and turning
+    // to face as it does ([`hover_step`]); the pad takes it once it's down
+    // (`api::transport`). The real game's planes do, a T1 interceptor
+    // fitted to a twentieth of a unit (dev/probes probe_padqueue); one that
+    // overshoots past that distance (FAF's, faster) flies on, climbing, and
+    // comes round again. Ours
+    // came down in the middle of the pad heading any way, and jumped to the
+    // slot and round as it docked.
+    let slot = if p.kind == MotionKind::Air && p.winged && !immobile { staging_slot(unit, cmd, world, &env) } else { None };
+    if let Some(dock) = slot {
+        if winged && data.layer == crate::engine::sim::layer::Layer::Air && dist2(pos, dock.at) <= p.air.start_turn_distance.max(Fx::ONE) {
+            let state = MotionState { landing: Some(dock.at), hold: None, circle: None, ..state };
+            let hover = Hover { unit, world, env, goal: None, pace: None, face: None, aim: None, aim_range: Fx::ZERO, max_speed: p.max_speed, transport_dip: false, state, hover_instead: false, through: false, dock: Some(dock) };
+            return hover_step(e, data, &hover).map(|m| Moved { ordered: true, ..m });
+        }
+        goal = goal.map(|(_, radius, completes)| (dock.at, radius, completes));
+    }
+    let holding = winged && !immobile && goal.is_none() && cmd.is_none();
     let state = if winged && !immobile {
         // (It looks for a spot only once nearly stopped over its point:
         // every plane in the real-game probe started down from a hover.
         // Inferred.)
-        let (mut s, search) = landing_state(p, state, pos, pos, holding && docking.is_none() && state.speed < Fx::ONE, holding, env.tick.unwrap_or(0));
-        if docking.is_some() {
-            s.landing = docking;
-        }
+        let (mut s, search) = landing_state(p, state, pos, pos, holding && state.speed < Fx::ONE, holding, env.tick.unwrap_or(0));
         if holding {
             if let Some(at) = s.landing.or(s.hold) {
                 goal = Some((at, Fx::ZERO, false));
@@ -1733,7 +1738,7 @@ fn advance_unit(unit: EntityId, world: &EntityWorld, commands: &Commands, env: E
         // (Down on the pad it's docking on: it waits for the pad to take it.
         // A transport set down over its cargo (`Hover`) holds there until
         // the transport stage lifts it off: `api::transport`.)
-        if (cmd.is_none() && data.navigator_goal.is_none()) || pad.is_some_and(|d| dist2(pos, d) <= Fx::ONE) || state.vertical == VerticalMotion::Hover {
+        if (cmd.is_none() && data.navigator_goal.is_none()) || state.vertical == VerticalMotion::Hover {
             return None;
         }
         let mut m = still(unit, e, MotionState { vertical: VerticalMotion::Up, idle_since: None, hold: None, landing: None, ..state });
@@ -1806,7 +1811,7 @@ fn advance_unit(unit: EntityId, world: &EntityWorld, commands: &Commands, env: E
         if through {
             goal = goal.map(|(g, radius, completes)| (g, radius.max(p.air.start_turn_distance), completes));
         }
-        let hover = Hover { unit, world, env, goal, pace, face, aim, aim_range, max_speed, transport_dip, state: hover_state, hover_instead, through };
+        let hover = Hover { unit, world, env, goal, pace, face, aim, aim_range, max_speed, transport_dip, state: hover_state, hover_instead, through, dock: None };
         let mut moved = hover_step(e, data, &hover);
         if search {
             moved.get_or_insert_with(|| still(unit, e, hover_state)).land = Some(LandEvent::Search);
@@ -2778,6 +2783,8 @@ struct Hover<'a> {
     hover_instead: bool,
     /// Flying through its goal to the next move (see `advance`).
     through: bool,
+    /// The air staging slot it's coming down to dock in.
+    dock: Option<PadSlot>,
 }
 
 /// Deterministic per-unit noise in [0, 1) for circling re-rolls: a hash of
@@ -3174,7 +3181,9 @@ fn hover_step(e: &crate::engine::sim::entity::Entity, data: &crate::engine::sim:
     let mut target = Fx::ZERO;
     // The height it flies at (see the vertical controller below).
     let flight_elevation = |at: FxVec3| {
-        if let Some(d) = to_spot {
+        if let Some(dock) = h.dock {
+            dock.at.y - surface_height(p.kind, h.env.terrain, at.x, at.z, Fx::ZERO).unwrap_or(Fx::ZERO)
+        } else if let Some(d) = to_spot {
             if h.hover_instead {
                 p.air.transport_hover_height
             } else if d < Fx::from_num(0.5) {
@@ -3255,7 +3264,9 @@ fn hover_step(e: &crate::engine::sim::entity::Entity, data: &crate::engine::sim:
     // Circling, it faces the ring's centre (`CalcCirclingOrientation`
     // hands `CalcHoverOrientation` the direction to it): the real game's
     // Novax kept its target ahead, yawing after it as it drifted round.
-    let err = if let Some((c, _)) = circling {
+    let err = if let Some(dock) = h.dock {
+        Some(wrap(dock.facing - old_heading))
+    } else if let Some((c, _)) = circling {
         let (dx, dz) = (c.x - pos.x, c.z - pos.z);
         (dx != Fx::ZERO || dz != Fx::ZERO).then(|| wrap(atan2(dx, dz) - old_heading))
     } else if target > h.max_speed / 4 {
@@ -3303,7 +3314,19 @@ fn hover_step(e: &crate::engine::sim::entity::Entity, data: &crate::engine::sim:
             None => smooth + elevation,
         };
         let error = circling.map_or(y - pos.y, |(_, d)| d.y);
-        let ay = air.k_lift.saturating_mul(error) - air.k_lift_damping.saturating_mul(climb);
+        // Onto an air staging slot: straight for its height, at half `KLift`
+        // going down, a tenth under it (fitted: within 0.25 over the real
+        // game's whole descents from 18 up, and 0.05 where they dock,
+        // dev/probes probe_padqueue).
+        let (error, k_lift) = match h.dock {
+            Some(dock) => {
+                followed = None;
+                let error = dock.at.y - Fx::from_num(0.1) - pos.y;
+                (error, if error < Fx::ZERO { air.k_lift / 2 } else { air.k_lift })
+            }
+            None => (error, air.k_lift),
+        };
+        let ay = k_lift.saturating_mul(error) - air.k_lift_damping.saturating_mul(climb);
         lift_push = ay;
         let new_climb = climb + ay * dt;
         next.y = pos.y + ((climb + new_climb) / 2) * dt;
@@ -3348,7 +3371,7 @@ fn hover_step(e: &crate::engine::sim::entity::Entity, data: &crate::engine::sim:
     // `HandleGroundCollision` 0x1029ae30).
     let mut orientation = orientation;
     let mut land = None;
-    if let (Some(d), Some(t), false) = (to_spot, h.env.terrain, h.hover_instead) {
+    if let (Some(d), Some(t), false) = (to_spot, h.env.terrain, h.hover_instead || h.dock.is_some()) {
         // Touching: its collision box (sphere) meets the ground, or would
         // a twentieth lower (it rests on it), or the water's surface.
         let surface = t.surface_at(next.x, next.z);
@@ -3655,7 +3678,7 @@ pub struct Env<'a> {
     /// Aircraft with a slot on the air staging pad they're ordered onto (pad
     /// and attach bone, `api::transport::PadSlots`): only these come down on
     /// it; others wait in the air.
-    pub pad_slots: Option<&'a std::collections::BTreeMap<EntityId, (EntityId, u32)>>,
+    pub pad_slots: Option<&'a std::collections::BTreeMap<EntityId, PadSlot>>,
     /// The sim tick, for staggered formation checks ([`FormationView`]);
     /// `None` checks every tick.
     pub tick: Option<u64>,

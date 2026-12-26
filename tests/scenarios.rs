@@ -1899,6 +1899,20 @@ fn staging_lands() {
     scenario("staging_lands", 440);
 }
 
+/// Planes turn to their slot on the way down to an air staging pad instead
+/// of snapping round as they dock.
+#[test]
+fn staging_lineup() {
+    scenario("staging_lineup", 440);
+}
+
+#[test]
+fn staging_lineup_in_the_base_game() {
+    if let Some(data) = rts_core_engine::test_data::require_retail("base game air staging") {
+        scenario_on(&data, "staging_lineup", 440);
+    }
+}
+
 /// Planes a full air staging pad has no room for wait in the air.
 #[test]
 fn staging_waits() {
