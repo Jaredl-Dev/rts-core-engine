@@ -573,6 +573,9 @@ fn dump_frame(s: &mut RenderState, folder: &str) {
     let dir = if folder.is_empty() { rts_core_engine::install::screenshots_dir() } else { Some(folder.into()) };
     let Some(dir) = dir else {
         tracing::warn!("Dump_Frame: no screenshots folder");
+        if s.front_end {
+            let _ = s.screenshot_tx.send(Err("no screenshots folder".into()));
+        }
         return;
     };
     let map = s.world.terrain_view.as_ref().and_then(|t| t.map.as_deref()).map_or_else(|| "menu".to_owned(), replay::map_folder);

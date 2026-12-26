@@ -2664,6 +2664,19 @@ impl UserVm {
             }
             return Ok(true);
         }
+        // So does the screenshot key (`Dump_Frame`, whatever it's bound
+        // to) where a modal dialog or a text box would keep it: FAF blocks
+        // key bindings there. Only for chords that type nothing. (Elsewhere
+        // the focus still sees it: the key bindings dialog's "press a key".)
+        let function_key = key.strip_prefix('F').is_some_and(|n| n.parse::<u8>().is_ok());
+        if (ctrl || alt || function_key)
+            && controls::keeps_keys(&self.lua)?
+            && let Some(action) = self.bound_action(key, ctrl, alt, shift)?
+            && action.split_whitespace().next().is_some_and(|c| c.eq_ignore_ascii_case("Dump_Frame"))
+        {
+            self.run_key_action(key, &action);
+            return Ok(true);
+        }
         // The control with the keyboard focus sees it first (the key
         // bindings dialog's "press a key"); one that blocks keeps it.
         let held = controls::Modifiers { ctrl, alt, shift, ..Default::default() };
@@ -2683,6 +2696,13 @@ impl UserVm {
                 return Ok(true);
             }
         }
+        let Some(action) = self.bound_action(key, ctrl, alt, shift)? else { return Ok(false) };
+        self.run_key_action(key, &action);
+        Ok(true)
+    }
+
+    /// The action FAF's key map binds to this chord.
+    fn bound_action(&self, key: &str, ctrl: bool, alt: bool, shift: bool) -> LuaResult<Option<String>> {
         let mods: Vec<&str> = [("Ctrl", ctrl), ("Alt", alt), ("Shift", shift)].iter().filter(|m| m.1).map(|m| m.0).collect();
         // FAF's maps aren't consistent about modifier order: try them all.
         let mut names = Vec::new();
@@ -2701,11 +2721,13 @@ impl UserVm {
                 }
             }
         }
-        let Some(action) = keymap::action(&self.lua, &names)? else { return Ok(false) };
-        if let Err(e) = self.console(&action) {
-            tracing::warn!(target: "lua", key = %names[0], action, "key action failed: {e}");
+        keymap::action(&self.lua, &names)
+    }
+
+    fn run_key_action(&self, key: &str, action: &str) {
+        if let Err(e) = self.console(action) {
+            tracing::warn!(target: "lua", key, action, "key action failed: {e}");
         }
-        Ok(true)
     }
 
     /// Does an edit have the keyboard focus (keys type instead of

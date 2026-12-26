@@ -60,6 +60,8 @@ pub struct RenderState {
     /// their files, or why not, for the chat feed.
     pub screenshot_tx: std::sync::mpsc::Sender<Result<std::path::PathBuf, String>>,
     pub screenshot_rx: std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>,
+    /// The front end's confirmation of the last `Dump_Frame`.
+    pub screenshot_note: Option<super::screenshot_note::Note>,
     /// See `Options::exit_when_sim_ends`.
     pub exit_when_sim_ends: bool,
     /// `--camera x,z,distance`: initial camera (applied once the map loads).
@@ -654,6 +656,7 @@ impl RenderState {
             screenshot_request: None,
             screenshot_tx,
             screenshot_rx,
+            screenshot_note: None,
             exit_when_sim_ends: options.exit_when_sim_ends,
             camera_override: options.camera,
             camera_path: options.camera_path.clone(),

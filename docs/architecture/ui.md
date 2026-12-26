@@ -78,7 +78,10 @@ input belongs to the world and goes on to the renderer's selection and orders (`
 over any other control the world never sees it. Every press first goes to FAF's
 `uimain.OnMouseButtonPress` (popups close on a click outside them).
 
-**Keys** go to the first of these that takes them:
+**Keys** go to the engine's hotkeys first: Ctrl+Shift+P (the ping grid), and, where 1, 2 or a
+blocking focus below would keep it, a chord that types nothing (Ctrl or Alt held, or a function key)
+bound to `Dump_Frame` (the screenshot key; FAF blocks key bindings there). Else they go to the first
+of these that takes them:
 
 1. an `Edit` with the focus (typed text, editing keys, Enter / Esc callbacks);
 2. the newest input capture (`AddInputCapture`: FAF's modal dialogs);
