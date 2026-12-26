@@ -73,7 +73,7 @@
 //! rides attached, undrawn, untargetable and without collision, and hears
 //! `OnAddToStorage(carrier)`; an unload order (or the carrier's death)
 //! releases everything with `OnRemoveFromStorage(carrier)` (a dying
-//! carrier's cargo is killed by FAF's `KillCargo`), each through the
+//! carrier's cargo dies with it: [`kill_cargo`], or FAF's `KillCargo` first), each through the
 //! carrier's next launch point: aircraft take the bone's transform and fly
 //! off along it at `MaxAirspeed`. A carrier that is also air staging
 //! (Atlantis, CZAR, carriers) refuels what it holds, keeps it aboard when
@@ -381,9 +381,12 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         /// Lets everything off: passengers and docked aircraft are detached
         /// (`OnTransportDetach`), stored units released (`OnRemoveFromStorage`).
         /// FAF's air staging calls it as it dies so docked aircraft aren't stuck.
-        /// `destroySomeUnits` is ignored (FAF only passes false).
-        TransportDetachAllUnits = |lua, (this, _destroy_some): (Obj<moho::Unit>, Option<bool>)| {
+        /// With `destroySomeUnits`, they die with it instead, as when it's killed.
+        TransportDetachAllUnits = |lua, (this, destroy_some): (Obj<moho::Unit>, Option<bool>)| {
         let transport = entity::entity_id(&this)?;
+        if destroy_some == Some(true) {
+            return kill_cargo(lua, transport);
+        }
         for unit in stored_units(lua, transport) {
             release(lua, transport, unit)?;
         }
@@ -727,12 +730,10 @@ pub(crate) fn transported_by(w: &crate::engine::sim::entity::EntityWorld, unit: 
     w.get(unit)?.unit.as_deref()?.stored_in.or_else(|| on_attach_point(w, unit))
 }
 
-/// `Entity:DetachFrom` on a transport's cargo. A unit killed aboard leaves
-/// its transport so (FAF's `OnAttachedKilled` detaches it) with the
-/// callbacks: the real game's log reads `OnTransportDetach`,
-/// `OnDetachedFromTransport`, then the cargo's `OnKilled` (dev/probes
-/// probe_mov_air TR3). A live unit let go by script hears none of them
-/// (`probe_cargodrop2`, either form), so FAF doesn't make it immobile.
+/// `Entity:DetachFrom` on a transport's cargo. Nobody hears of it
+/// (`probe_cargodrop2`, either form, so FAF doesn't make a live one
+/// immobile; one killed over water it can't stand in, `probe_trans_death`
+/// `fly-water`: the engine lets go of the rest itself, [`let_go_killed`]).
 /// It falls with the transport's velocity; with `skip_ballistic` it
 /// doesn't: it stays where it was let go, in the `Air` layer for good (it
 /// can still move; moho's `UpdateCurrentLayer` has no way out of `Air` for
@@ -742,8 +743,7 @@ pub(crate) fn transported_by(w: &crate::engine::sim::entity::EntityWorld, unit: 
 /// False: not cargo, nothing done.
 pub(crate) fn script_detach(lua: &Lua, unit: EntityId, skip_ballistic: bool) -> LuaResult<bool> {
     let Some(transport) = carried_by(lua, unit) else { return Ok(false) };
-    let killed = entity::world(lua).get(unit).is_some_and(|e| e.cold.killed);
-    detach_notified(lua, transport, unit, killed)?;
+    detach_notified(lua, transport, unit, false)?;
     let held = skip_ballistic && lua.app_data_mut::<crate::engine::api::movement::Falling>().is_some_and(|mut f| f.0.remove(&unit).is_some());
     if held {
         // It sinks up to 8 (fitted: 7.8..8.3 in four of five real drops,
@@ -767,6 +767,72 @@ pub(crate) fn script_detach(lua: &Lua, unit: EntityId, skip_ballistic: bool) -> 
 pub(crate) fn passengers(lua: &Lua, transport: EntityId) -> Vec<EntityId> {
     let w = entity::world(lua);
     w.attached_to(transport).into_iter().filter(|&c| w.get(c).is_some_and(|e| !e.destroyed && e.unit.is_some())).collect()
+}
+
+/// Whether `unit` can't be let go where it is: its transport is in the air
+/// and it can't stand on what's below (`CAiTransportImpl`'s detach,
+/// MohoEngine.dll 0x101d3b38..0x101d3b86: a tank over deep water).
+pub(crate) fn nowhere_to_stand(lua: &Lua, transport: EntityId, unit: EntityId) -> bool {
+    use crate::engine::sim::layer::{Layer, wet};
+    use crate::engine::sim::movement::MotionKind;
+    let w = entity::world(lua);
+    let flying = w.get(transport).and_then(|t| t.unit.as_deref()).is_some_and(|t| t.layer == Layer::Air);
+    let Some((p, m)) = w.get(unit).and_then(|e| Some((e.position(), &e.unit.as_deref()?.motion_params))) else { return false };
+    flying
+        && m.kind == MotionKind::Land
+        && lua.app_data_ref::<crate::engine::sim::terrain::Terrain>().is_some_and(|t| t.water_surface.is_some_and(|s| wet(m.kind, t.height_at(p.x, p.z), s, m.layer_change_offset)))
+}
+
+/// A unit killed aboard a transport is let go before it hears of its death,
+/// with the transport's `OnTransportDetach`, unless it has nowhere to stand
+/// ([`nowhere_to_stand`]): then it stays on. Whether it was aboard.
+pub(crate) fn let_go_killed(lua: &Lua, unit: EntityId) -> LuaResult<bool> {
+    let transport = transported_by(&entity::world(lua), unit);
+    if let Some(t) = transport
+        && carried_by(lua, unit).is_some()
+        && !nowhere_to_stand(lua, t, unit) {
+        detach(lua, t, unit)?;
+    }
+    Ok(transport.is_some())
+}
+
+/// A transport's death takes its cargo with it, before its own `OnKilled`
+/// (`Unit::Kill`, 0x10287b01, and `TransportDetachAllUnits(true)`:
+/// MohoEngine.dll 0x101d3d00): what's stored inside is destroyed (its script
+/// hears `DestroyedOnTransport`), what hangs from an attach point is killed
+/// (instigator the transport, type `Damage`), but for 1 in 100 and those
+/// that can't be killed, which are let go alive. FAF's own `Kill` has killed
+/// a transport's cargo by now.
+pub(crate) fn kill_cargo(lua: &Lua, transport: EntityId) -> LuaResult<()> {
+    use crate::lua_api::shapes;
+    let (stored, hung): (Vec<EntityId>, Vec<EntityId>) = {
+        let w = entity::world(lua);
+        let aboard = w.attached_to(transport).into_iter().filter(|&u| w.get(u).is_some_and(|e| !e.destroyed && !e.gone && !e.cold.killed) && transported_by(&w, u) == Some(transport));
+        aboard.partition(|&u| w.get(u).and_then(|e| e.unit.as_deref()).is_some_and(|d| d.stored_in.is_some()))
+    };
+    for unit in hung {
+        let lucky = lua.app_data_mut::<crate::engine::sim::rng::SimRng>().is_some_and(|mut r| r.uniform_fx() >= Fx::from_num(0.99));
+        let killed = !lucky
+            && match (object(lua, unit)?, object(lua, transport)?) {
+                (Some(u), Some(t)) => {
+                    let kind = shapes::DamageType(LuaValue::String(lua.create_string("Damage")?));
+                    entity::kill(lua, Obj::new(u), shapes::Instigator(LuaValue::Table(t)), Some(kind), None)?
+                }
+                _ => false,
+            };
+        if !killed && carried_by(lua, unit) == Some(transport) && !nowhere_to_stand(lua, transport, unit) {
+            detach(lua, transport, unit)?;
+        }
+    }
+    for unit in stored {
+        if let Some(u) = object(lua, unit)? {
+            if let LuaValue::Function(f) = u.get::<LuaValue>("DestroyedOnTransport")? {
+                f.call::<()>(u.clone())?;
+            }
+            u.call_method::<()>("Destroy", ())?;
+        }
+    }
+    Ok(())
 }
 
 /// A `SurfacingSub` under the water: moho's carrier and unload tasks surface
