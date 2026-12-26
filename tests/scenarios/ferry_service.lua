@@ -27,7 +27,7 @@ ForkThread(function()
         end
     end
     IssueFerry({t}, {410, ground(410, 610), 610})
-    IssueFerry({t}, {470, ground(470, 640), 640})
+    IssueFerry({t}, {452, ground(452, 560), 560})
     WaitTicks(2)
     local beacon = t:GetTransportFerryBeacon()
     check(beacon ~= nil, 'the route has its beacon')
@@ -44,7 +44,7 @@ ForkThread(function()
         delivered = true
         for _, tank in tanks do
             local p = tank:GetPosition()
-            if tank:IsUnitState('Attached') or VDist2(p[1], p[3], 470, 640) > 12 then delivered = false end
+            if tank:IsUnitState('Attached') or VDist2(p[1], p[3], 452, 560) > 12 then delivered = false end
         end
         if delivered then break end
     end

@@ -6,7 +6,7 @@
 5|dalk003|2|uaa0101|pass|1|1200
 6|dea0202|1|uea0101|pass|1|75
 7|dea0202|2|uea0101|pass|1|75
-8|dea0202|3|ueb1101|pass|19|78
+8|dea0202|3|ueb1101|pass|20|312
 9|dea0202|4|-|non-attack|0|0
 10|del0204|1|ueb1101|pass|7|30
 10@180|del0204|1|ueb1101|pass|6|15
@@ -413,7 +413,7 @@
 299|ura0304|4|ura0101|pass|2|10
 300|ura0304|5|-|non-attack|0|0
 301|ura0401|1|urb1101|pass|3|150
-302|ura0401|2|urb1101|pass|3|150
+302|ura0401|2|urb1101|pass|2|150
 303|ura0401|3|ura0101|pass|2|150
 304|ura0401|4|ura0101|pass|2|150
 305|ura0401|5|urb1101|pass|4|650

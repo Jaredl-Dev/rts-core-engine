@@ -14,7 +14,7 @@ ForkThread(function()
         local function at(x, z) return { x, GetTerrainHeight(x, z), z } end
         local t = CreateUnitHPR('uea0107', 'ARMY_1', 400, GetTerrainHeight(400, 600) + 8, 600, 0, 0, 0)
         IssueFerry({ t }, at(400, 600))
-        IssueFerry({ t }, at(440, 680))
+        IssueFerry({ t }, at(456, 540))
         WaitTicks(5)
         local beacon = t:GetTransportFerryBeacon()
         check(beacon ~= nil, 'a beacon')
@@ -30,7 +30,7 @@ ForkThread(function()
             delivered = 0
             for i, u in units do
                 local p = u:GetPosition()
-                local there = VDist2(p[1], p[3], 440, 680) < 12 and not u:IsUnitState('Attached')
+                local there = VDist2(p[1], p[3], 456, 540) < 12 and not u:IsUnitState('Attached')
                 if there then
                     delivered = delivered + 1
                 elseif table.getn(u:GetCommandQueue()) == 0 and not u:IsUnitState('Attached') then

@@ -553,6 +553,9 @@ pub struct UnitData {
     pub fuel_use_time: Fx,
     /// An air staging platform's service (`AIRSTAGINGPLATFORM` units only).
     pub staging: Option<Box<StagingService>>,
+    /// Where a transport sets down for the unload order it is on, and that
+    /// order (`sim::landing`: the free spot nearest the order's point).
+    pub drop_spot: Option<Box<(crate::engine::sim::command::CommandId, FxVec3)>>,
     /// Docked and being refuelled or repaired (moho's refuelling flag:
     /// `OnStartRefueling` runs when it's set).
     pub refueling: bool,

@@ -34,7 +34,8 @@
 //!   once the transport is in reach (the passenger holds no order of its
 //!   own, so the beam-up refusal read off its load order doesn't apply).
 //! - Unloading: a transport whose current order is `TransportUnloadUnits`
-//!   flies to the point at its `Elevation` and comes down to its
+//!   flies to the free ground nearest the point ([`crate::engine::sim::landing`]:
+//!   ashore for one in deep water) at its `Elevation` and comes down to its
 //!   `TransportHoverHeight` over it (movement); there, each passenger (id
 //!   order) is let go, `transport:OnTransportDetach(bone, unit)` runs, and
 //!   it falls to the ground under its slot ([`detach`]); the order ends. `TransportUnloadSpecificUnits` unloads only cargo
@@ -1782,6 +1783,8 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
                 if submerged(lua, unit) {
                     continue;
                 }
+                // (Where it found room, `sim::landing`.)
+                let p = entity::world(lua).get(unit).and_then(|e| e.unit.as_deref()?.drop_spot.as_deref()).filter(|s| s.0 == id).map_or(p, |s| s.1);
                 if xz_dist2(pos, p) > Fx::from_num(9) || !at_hover_height(lua, unit, pos) {
                     continue;
                 }

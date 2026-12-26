@@ -214,10 +214,12 @@ pub struct AirParams {
     pub start_turn_distance: Fx,
     /// Seconds idle before landing (`AutoLandTime`; 0 = never).
     pub auto_land_time: Fx,
-    /// Cells it holds on the ground (`Footprint.SizeX/Z`, unrotated) and
-    /// whether it may land on water (`TRANSPORTATION`): its landing spot
-    /// (`sim::landing`).
-    pub land_footprint: (u8, u8),
+    /// The side of the square of cells it holds on the ground (the larger
+    /// of `Footprint.SizeX/Z`), the steepest step between its corners
+    /// (`Footprint.MaxSlope`; 0 = any) and whether it may land on water
+    /// (`TRANSPORTATION`): its landing spot (`sim::landing`).
+    pub land_footprint: u8,
+    pub land_max_slope: Fx,
     pub lands_on_water: bool,
     /// Hover height while carrying cargo (`TransportHoverHeight`; 0 = elevation).
     pub transport_hover_height: Fx,
@@ -293,7 +295,8 @@ impl Default for AirParams {
             bank_factor: Fx::from_num(0.5),
             start_turn_distance: Fx::ZERO,
             auto_land_time: Fx::ZERO,
-            land_footprint: (1, 1),
+            land_footprint: 1,
+            land_max_slope: Fx::ZERO,
             lands_on_water: false,
             transport_hover_height: Fx::ZERO,
             sustained_turn: Fx::from_num(10),
@@ -952,8 +955,12 @@ fn goal(cmd: Option<&crate::engine::sim::command::Command>, world: &EntityWorld,
         {
             None
         }
-        // Fly to the drop point (`api::transport` unloads there).
-        K::TransportUnloadUnits | K::TransportUnloadSpecificUnits => at(cmd.target).map(|p| (p, Fx::ONE, false)),
+        // Fly to the drop point (`api::transport` unloads there): the free
+        // ground nearest the order's (`UnitData::drop_spot`).
+        K::TransportUnloadUnits | K::TransportUnloadSpecificUnits => {
+            let spot = world.get(unit).and_then(|e| e.unit.as_deref()?.drop_spot.as_deref()).filter(|s| s.0 == cmd.id).map(|s| s.1);
+            spot.or_else(|| at(cmd.target)).map(|p| (p, Fx::ONE, false))
+        }
         // A ferry route flies its legs as orders queued ahead of it
         // (`api::ferry`); the ferry order itself holds still.
         K::Ferry => None,

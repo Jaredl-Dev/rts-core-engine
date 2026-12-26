@@ -207,11 +207,13 @@ fn motion_of(bp: &LuaTable, motion_type: &str) -> LuaResult<(crate::engine::sim:
         air_params.ground_collision_offset = fx(get("GroundCollisionOffset")?);
         let size = |k: &str| -> LuaResult<Fx> { Ok(fx(bp.get::<Option<f64>>(k)?)) };
         air_params.ground_collision_reach = size("SizeX")?.max(size("SizeZ")?) * 2;
-        // Its landing spot: the footprint's cells; transports may land on
-        // water (MohoEngine.dll 0x10215586: `TRANSPORTATION`).
+        // Its landing spot: a square of the footprint's larger side
+        // (MohoEngine.dll 0x10215574); transports may land on water
+        // (0x10215586: `TRANSPORTATION`).
         if let Some(fp) = bp.get::<Option<LuaTable>>("Footprint")? {
             let cells = |k: &str| -> LuaResult<u8> { Ok(fp.get::<Option<f64>>(k)?.unwrap_or(1.0).clamp(1.0, 255.0) as u8) };
-            air_params.land_footprint = (cells("SizeX")?, cells("SizeZ")?);
+            air_params.land_footprint = cells("SizeX")?.max(cells("SizeZ")?);
+            air_params.land_max_slope = fx(fp.get::<Option<f64>>("MaxSlope")?);
         }
         air_params.lands_on_water = match bp.get::<Option<LuaTable>>("CategoriesHash")? {
             Some(c) => c.get::<Option<bool>>("TRANSPORTATION")?.unwrap_or(false),
