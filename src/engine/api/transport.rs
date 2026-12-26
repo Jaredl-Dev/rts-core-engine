@@ -315,8 +315,23 @@ struct Beam {
 /// Ticks a unit spends on the beam before attaching (moho 0x101eb661).
 const BEAM_TICKS: u32 = 9;
 
+/// An aircraft's slot on an air staging pad: where and which way it comes
+/// down.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct PadSlot {
+    pub(crate) pad: EntityId,
+    pub(crate) bone: u32,
+    /// The centre of the map cell its attach point is in, at the point's
+    /// height. The real game's planes settle there, not on the point (fitted
+    /// within 0.05 on all four slots of a UEF pad, dev/probes
+    /// probe_padqueue), and the attach moves them the rest.
+    pub(crate) at: FxVec3,
+    /// The attach point's heading: they turn to it on the way down.
+    pub(crate) facing: Fx,
+}
+
 /// Aircraft with a slot on the air staging pad they're ordered onto, not
-/// docked yet: aircraft to pad and attach bone. Only these come down
+/// docked yet: aircraft to its slot. Only these come down
 /// (`sim::movement`); one the pad has no room for keeps its order and waits
 /// in the air by the pad until a slot is free. Moho's
 /// `CUnitRefuel` (MohoEngine.dll 0x1020b560, the task of a load or dock
@@ -324,11 +339,11 @@ const BEAM_TICKS: u32 = 9;
 /// it none (state 0, 0x1020bb4d) it heads for the pad and asks again every
 /// 10 ticks, for as long as the pad stands.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
-pub struct PadSlots(BTreeMap<EntityId, (EntityId, u32)>);
+pub struct PadSlots(BTreeMap<EntityId, PadSlot>);
 
 impl PadSlots {
     /// The slots, for movement (`sim::movement::Env::pad_slots`).
-    pub(crate) fn map(&self) -> &BTreeMap<EntityId, (EntityId, u32)> {
+    pub(crate) fn map(&self) -> &BTreeMap<EntityId, PadSlot> {
         &self.0
     }
 }
@@ -458,7 +473,7 @@ pub(crate) fn reserved(lua: &Lua, transport: EntityId, layout: &crate::engine::s
         held.extend(b.0.iter().filter(|(_, beam)| beam.transport == transport).map(|(&u, beam)| (u, beam.bone)));
     }
     if let Some(p) = lua.app_data_ref::<PadSlots>() {
-        held.extend(p.0.iter().filter(|(_, slot)| slot.0 == transport).map(|(&u, slot)| (u, slot.1)));
+        held.extend(p.0.iter().filter(|(_, slot)| slot.pad == transport).map(|(&u, slot)| (u, slot.bone)));
     }
     held.into_iter().flat_map(|(unit, bone)| layout.held_by(class_of(lua, unit), bone)).collect()
 }
@@ -566,6 +581,10 @@ fn is_staging(lua: &Lua, unit: EntityId) -> bool {
 /// Air-staging docks keep `hang` false so aircraft sit on the pad; carrier
 /// storage never reaches here.
 fn attach(lua: &Lua, transport: EntityId, unit: EntityId, bone: u32, hang: bool) -> LuaResult<()> {
+    // Docked on a pad it faces as its attach point does (a UEF pad's four
+    // small ones each a quarter turn on from the last, dev/probes
+    // probe_padqueue).
+    let faces = hang || is_staging(lua, transport);
     {
         let manips = lua.app_data_ref::<crate::engine::sim::manipulator::Manipulators>();
         let weapons = lua.app_data_ref::<crate::engine::sim::weapon::Weapons>();
@@ -576,7 +595,7 @@ fn attach(lua: &Lua, transport: EntityId, unit: EntityId, bone: u32, hang: bool)
         w.set_parent_offset(unit, FxVec3::default());
         // Placed by its bones as posed (as each tick after places it), so
         // a bot already folding doesn't jump on the next tick.
-        w.set_bone_facing_posed(unit, hang, |p, b| manips.as_deref().is_some_and(|m| m.of(p.id).next().is_some()).then(|| crate::engine::sim::pose::bone_world(p, Some(b), manips.as_deref(), weapons.as_deref(), clips.as_deref())));
+        w.set_bone_facing_posed(unit, faces, |p, b| manips.as_deref().is_some_and(|m| m.of(p.id).next().is_some()).then(|| crate::engine::sim::pose::bone_world(p, Some(b), manips.as_deref(), weapons.as_deref(), clips.as_deref())));
     }
     set_state(lua, unit, "Attached", true);
     // Down (on a pad, or picked up): no longer coming down.
@@ -1034,12 +1053,24 @@ fn hang_bone(e: &crate::engine::sim::entity::Entity) -> Option<u32> {
 }
 
 fn slot_world(lua: &Lua, transport: EntityId, bone: u32) -> Option<FxVec3> {
+    slot_pose(lua, transport, bone).map(|(at, _)| at)
+}
+
+/// Attach bone `bone` of air staging pad `pad` as an aircraft's slot.
+fn pad_slot(lua: &Lua, pad: EntityId, bone: u32) -> Option<PadSlot> {
+    let (at, facing) = slot_pose(lua, pad, bone)?;
+    let half = Fx::from_num(0.5);
+    Some(PadSlot { pad, bone, at: FxVec3 { x: at.x.floor() + half, y: at.y, z: at.z.floor() + half }, facing: facing.heading() })
+}
+
+/// [`slot_world`] with the way the attach point faces.
+fn slot_pose(lua: &Lua, transport: EntityId, bone: u32) -> Option<(FxVec3, crate::engine::sim::math::FxQuat)> {
     // As posed, as the attach places cargo on it (a uea0104's large points
     // ride 0.6 above their rest pose).
     let manips = lua.app_data_ref::<crate::engine::sim::manipulator::Manipulators>();
     let weapons = lua.app_data_ref::<crate::engine::sim::weapon::Weapons>();
     let clips = lua.app_data_ref::<crate::engine::sim::pose::Clips>();
-    entity::world(lua).get(transport).map(|e| crate::engine::sim::pose::bone_world(e, Some(bone), manips.as_deref(), weapons.as_deref(), clips.as_deref()).0)
+    entity::world(lua).get(transport).map(|e| crate::engine::sim::pose::bone_world(e, Some(bone), manips.as_deref(), weapons.as_deref(), clips.as_deref()))
 }
 
 /// The transport's brain hears it has no room (`OnTransportFull`).
@@ -1108,7 +1139,7 @@ fn load_aboard(lua: &Lua, transport: EntityId, unit: EntityId, id: crate::engine
     // with none free it waits in the air ([`PadSlots`]).
     let mut slot = None;
     if !reverse && is_staging(lua, transport) && storage_slots(lua, transport) == 0 {
-        slot = lua.app_data_ref::<PadSlots>().and_then(|p| p.0.get(&unit).map(|s| s.1));
+        slot = lua.app_data_ref::<PadSlots>().and_then(|p| p.0.get(&unit).map(|s| s.bone));
         if slot.is_none() {
             if !crate::engine::api::sim_time::current_tick(lua).is_multiple_of(PAD_ASK_TICKS) {
                 return Ok(Boarding::Waiting);
@@ -1116,9 +1147,9 @@ fn load_aboard(lua: &Lua, transport: EntityId, unit: EntityId, id: crate::engine
             let (passenger, carrier) = carry_sides(lua, unit, transport);
             if crate::engine::sim::carry::can_carry(&passenger, &carrier) {
                 slot = assign_slot(lua, transport, unit);
-                let Some(bone) = slot else { return Ok(Boarding::Waiting) };
+                let Some(dock) = slot.and_then(|bone| pad_slot(lua, transport, bone)) else { return Ok(Boarding::Waiting) };
                 if let Some(mut p) = lua.app_data_mut::<PadSlots>() {
-                    p.0.insert(unit, (transport, bone));
+                    p.0.insert(unit, dock);
                 }
             }
         }
@@ -1162,8 +1193,12 @@ fn load_aboard(lua: &Lua, transport: EntityId, unit: EntityId, id: crate::engine
     let flying = entity::world(lua).get(unit).and_then(|e| e.unit.as_deref()).is_some_and(|u| u.motion_params.winged && u.motion_params.kind == crate::engine::sim::movement::MotionKind::Air && u.layer == crate::engine::sim::layer::Layer::Air);
     if flying && is_staging(lua, transport)
         && let Some(bone) = free {
-        let deck = slot_world(lua, transport, bone).map_or(tpos.y, |s| s.y);
-        if pos.y > deck + Fx::from_num(0.1) {
+        // (Within half a unit of where it comes down: the real game's all
+        // docked on the tick they came inside it, dev/probes
+        // probe_padqueue.)
+        let dock = lua.app_data_ref::<PadSlots>().and_then(|p| p.0.get(&unit).copied()).or_else(|| pad_slot(lua, transport, bone));
+        let at = dock.map_or(tpos, |d| d.at);
+        if pos.y > at.y + Fx::from_num(0.1) || xz_dist2(pos, at) >= Fx::from_num(0.25) {
             return Ok(Boarding::Waiting);
         }
         crate::engine::api::movement::set_layer(lua, unit, crate::engine::sim::layer::Layer::Land)?;
@@ -1595,7 +1630,7 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
     // Pad slots go back once docked, or no longer on the order.
     if let (Some(c), Some(mut p)) = (lua.app_data_ref::<Commands>(), lua.app_data_mut::<PadSlots>()) {
         let w = entity::world(lua);
-        p.0.retain(|&unit, &mut (pad, _)| {
+        p.0.retain(|&unit, &mut PadSlot { pad, .. }| {
             w.get(unit).is_some_and(|e| !e.destroyed && !e.cold.killed && e.attachment.is_none())
                 && w.get(pad).is_some_and(|e| !e.destroyed && !e.cold.killed)
                 && c.current(unit).is_some_and(|cmd| cmd.kind == K::TransportLoadUnits && cmd.target == CommandTarget::Entity(pad))
