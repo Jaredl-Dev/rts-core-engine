@@ -525,7 +525,13 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
         let mut air_targets: movement::UnitMap<u32> = movement::UnitMap::default();
         let mut ground_targets: movement::UnitMap<FxVec3> = movement::UnitMap::default();
         if let Some(w) = lua.app_data_ref::<crate::engine::sim::weapon::Weapons>() {
+            // (Aircraft on patrol make for what they attack before their
+            // weapons take it.)
+            let mut patrol = w.patrol_targets().peekable();
             for s in w.iter() {
+                while let Some((u, t)) = patrol.next_if(|&(u, _)| u <= s.unit) {
+                    air_targets.push_first(u, t);
+                }
                 match s.target {
                     Some(crate::engine::sim::weapon::WeaponTarget::Entity(t)) => air_targets.push_first(s.unit, t),
                     Some(crate::engine::sim::weapon::WeaponTarget::Ground(p)) => ground_targets.push_first(s.unit, p),

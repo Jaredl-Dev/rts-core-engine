@@ -3816,7 +3816,7 @@ pub fn patrol_steps(world: &EntityWorld, commands: &crate::engine::sim::command:
 /// target within the scan radius (0x10205e89) and saves the unit's position
 /// as its guarded position (`Unit::SetGuardedPos`); the attacker breaks off
 /// an attack past the return radius from it, or from the guarded unit
-/// (0x101c5c30). Aircraft fly their own attack runs.
+/// (0x101c5c30). Aircraft: `Weapons::patrol_attacks`.
 pub fn chases(world: &mut EntityWorld, commands: &crate::engine::sim::command::Commands, targets: &UnitMap<EntityId>, leashed: &mut Vec<EntityId>) -> (UnitMap<EntityId>, Vec<EntityId>) {
     use crate::engine::sim::command::{CommandKind as K, CommandTarget as T};
     let mut chases = UnitMap::default();
