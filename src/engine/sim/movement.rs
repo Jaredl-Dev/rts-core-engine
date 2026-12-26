@@ -1338,10 +1338,14 @@ pub fn leaning(bank: (Fx, Fx)) -> bool {
 
 /// Where the air staging pad `cmd` docks onto stands: a load order onto a
 /// live `AIRSTAGINGPLATFORM` that isn't a carrier (carriers take aircraft
-/// inside, `api::transport`).
-fn staging_pad(cmd: Option<&crate::engine::sim::command::Command>, world: &EntityWorld) -> Option<FxVec3> {
+/// inside, `api::transport`) and that has given `unit` a slot
+/// ([`Env::pad_slots`]).
+fn staging_pad(unit: EntityId, cmd: Option<&crate::engine::sim::command::Command>, world: &EntityWorld, env: &Env) -> Option<FxVec3> {
     let cmd = cmd.filter(|c| c.kind == CommandKind::TransportLoadUnits)?;
     let CommandTarget::Entity(t) = cmd.target else { return None };
+    if env.pad_slots.and_then(|s| s.get(&unit)).is_none_or(|s| s.0 != t) {
+        return None;
+    }
     world.get(t).filter(|t| !t.destroyed && t.unit.as_deref().and_then(|u| u.staging.as_deref()).is_some_and(|s| !s.carrier)).map(|t| t.position())
 }
 
@@ -1670,7 +1674,7 @@ fn advance_unit(unit: EntityId, world: &EntityWorld, commands: &Commands, env: E
     // arrived over the pad at t~41, came down to about half its height,
     // circled, and touched down and docked at t=153 (dev/probes
     // probe_mov_air F4; ours docked on arrival, 11 s sooner).
-    let pad = if p.kind == MotionKind::Air && p.winged && !immobile { staging_pad(cmd, world) } else { None };
+    let pad = if p.kind == MotionKind::Air && p.winged && !immobile { staging_pad(unit, cmd, world, &env) } else { None };
     let docking = pad.filter(|&d| winged && (state.landing == Some(d) || dist2(pos, d) <= p.air.start_turn_distance.max(Fx::ONE)));
     let holding = winged && !immobile && ((goal.is_none() && cmd.is_none()) || docking.is_some());
     let state = if winged && !immobile {
@@ -3648,6 +3652,10 @@ pub struct Env<'a> {
     /// (ascending). A unit needing a path that isn't here asks for one and
     /// holds. `None`: search inline.
     pub granted: Option<&'a [(EntityId, Vec<FxVec3>)]>,
+    /// Aircraft with a slot on the air staging pad they're ordered onto (pad
+    /// and attach bone, `api::transport::PadSlots`): only these come down on
+    /// it; others wait in the air.
+    pub pad_slots: Option<&'a std::collections::BTreeMap<EntityId, (EntityId, u32)>>,
     /// The sim tick, for staggered formation checks ([`FormationView`]);
     /// `None` checks every tick.
     pub tick: Option<u64>,

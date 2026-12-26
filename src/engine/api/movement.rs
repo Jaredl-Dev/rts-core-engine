@@ -845,7 +845,8 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
         }
         drop(_section);
         let _section = crate::prof_span!("movement step");
-        let env = movement::Env { terrain: terrain.as_deref(), nav: nav.as_deref(), engaged: Some(&engaged), air_targets: Some(&air_targets), ground_targets: Some(&ground_targets), aim_ranges: Some(&aim_ranges), order_ranges: Some(&order_ranges), order_backoff: Some(&order_backoff), build_sites: Some(&build_sites), chases: Some(&chases), face: Some(&face), crowd: Some(avoidance.index()), flows: Some(flows), granted: None, tick: Some(crate::engine::api::sim_time::current_tick(lua)) };
+        let pad_slots = lua.app_data_ref::<crate::engine::api::transport::PadSlots>();
+        let env = movement::Env { terrain: terrain.as_deref(), nav: nav.as_deref(), engaged: Some(&engaged), air_targets: Some(&air_targets), ground_targets: Some(&ground_targets), aim_ranges: Some(&aim_ranges), order_ranges: Some(&order_ranges), order_backoff: Some(&order_backoff), build_sites: Some(&build_sites), chases: Some(&chases), face: Some(&face), crowd: Some(avoidance.index()), flows: Some(flows), granted: None, pad_slots: pad_slots.as_deref().map(|p| p.map()), tick: Some(crate::engine::api::sim_time::current_tick(lua)) };
         let (searches, work) = movement::step_queued(&world, &commands, env, candidates, movement::PARALLEL_MIN, paths, moved);
         if let Some(mut t) = lua.app_data_mut::<crate::engine::watchdog::StageTimes>() {
             t.path_searches += searches;

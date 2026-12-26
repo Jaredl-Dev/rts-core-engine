@@ -64,8 +64,9 @@
 //!   `RefuelingMultiplier`, and while damaged is repaired
 //!   `RefuelingRepairAmount` a second for `RepairConsumeEnergy` /
 //!   `RepairConsumeMass` a tick (`OnStartRefueling` when that begins,
-//!   `OnGotFuel` once it has fuel again); it leaves as soon as it has another
-//!   order (FAF's AI docks with `IssueTransportLoad({plane}, platform)`).
+//!   `OnGotFuel` once it has fuel again); refuelled and repaired it leaves by
+//!   itself, and an aircraft waiting for the slot comes down (FAF's AI docks
+//!   with `IssueTransportLoad({plane}, platform)`).
 //!
 //! Carriers (`Transport.StorageSlots` > 0: Atlantis, Keefer, Czar, ...)
 //! take units inside instead of onto attach points, one slot each: the unit
@@ -89,7 +90,8 @@
 //! and `OnStopTransportLoading`. Each boarding unit gets
 //! `OnStartTransportBeamUp(transport, bone)`, then the attach, then
 //! `OnStopTransportBeamUp`. No room: the transport's brain hears
-//! `OnTransportFull`. Air staging platforms (docking) skip all of these.
+//! `OnTransportFull`. Air staging platforms (docking) skip all of these: an
+//! aircraft one has no room for waits in the air ([`PadSlots`]).
 //!
 //! From the real game (dev/probes probe_mov_air TR1..TR3,
 //! probe_ai_transport): the transport flying to its cargo and the cargo
@@ -313,6 +315,27 @@ struct Beam {
 /// Ticks a unit spends on the beam before attaching (moho 0x101eb661).
 const BEAM_TICKS: u32 = 9;
 
+/// Aircraft with a slot on the air staging pad they're ordered onto, not
+/// docked yet: aircraft to pad and attach bone. Only these come down
+/// (`sim::movement`); one the pad has no room for keeps its order and waits
+/// in the air by the pad until a slot is free. Moho's
+/// `CUnitRefuel` (MohoEngine.dll 0x1020b560, the task of a load or dock
+/// order onto a pad: 0x101f4e9f) does so: while `TransportAssignSlot` finds
+/// it none (state 0, 0x1020bb4d) it heads for the pad and asks again every
+/// 10 ticks, for as long as the pad stands.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub struct PadSlots(BTreeMap<EntityId, (EntityId, u32)>);
+
+impl PadSlots {
+    /// The slots, for movement (`sim::movement::Env::pad_slots`).
+    pub(crate) fn map(&self) -> &BTreeMap<EntityId, (EntityId, u32)> {
+        &self.0
+    }
+}
+
+/// Ticks between a waiting aircraft asking a full pad again.
+const PAD_ASK_TICKS: u64 = 5;
+
 /// Air transports picking cargo up ([`pick_up`]): transport to its state.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Pickups(BTreeMap<EntityId, Pickup>);
@@ -335,6 +358,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     lua.set_app_data(Loading::default());
     lua.set_app_data(Beaming::default());
     lua.set_app_data(Pickups::default());
+    lua.set_app_data(PadSlots::default());
     lua.set_app_data(FerryTasks::default());
     crate::engine::api::ferry::register(lua);
     lua.set_app_data(CarrierLaunches::default());
@@ -432,6 +456,9 @@ pub(crate) fn reserved(lua: &Lua, transport: EntityId, layout: &crate::engine::s
     };
     if let Some(b) = lua.app_data_ref::<Beaming>() {
         held.extend(b.0.iter().filter(|(_, beam)| beam.transport == transport).map(|(&u, beam)| (u, beam.bone)));
+    }
+    if let Some(p) = lua.app_data_ref::<PadSlots>() {
+        held.extend(p.0.iter().filter(|(_, slot)| slot.0 == transport).map(|(&u, slot)| (u, slot.1)));
     }
     held.into_iter().flat_map(|(unit, bone)| layout.held_by(class_of(lua, unit), bone)).collect()
 }
@@ -615,6 +642,11 @@ fn detach_notified(lua: &Lua, transport: EntityId, unit: EntityId, notify: bool)
         let Some(e) = w.get_mut(unit) else { return Ok(()) };
         let bone = e.attachment.and_then(|a| a.parent_bone);
         e.attachment = None;
+        // Off a pad, that's no longer where it is landing (idle, it looks
+        // for a free spot instead of settling under the pad).
+        if let Some(u) = e.unit.as_deref_mut() {
+            (u.motion_state.landing, u.motion_state.hold, u.motion_state.idle_since) = (None, None, None);
+        }
         let p = e.position();
         let air = e.unit.as_deref().is_some_and(|u| u.motion_params.kind == crate::engine::sim::movement::MotionKind::Air);
         drop(w);
@@ -1072,6 +1104,25 @@ fn load_aboard(lua: &Lua, transport: EntityId, unit: EntityId, id: crate::engine
     if lua.app_data_ref::<Beaming>().is_some_and(|b| b.0.contains_key(&unit)) {
         return Ok(Boarding::Waiting);
     }
+    // An air staging pad gives an aircraft its slot before it comes down;
+    // with none free it waits in the air ([`PadSlots`]).
+    let mut slot = None;
+    if !reverse && is_staging(lua, transport) && storage_slots(lua, transport) == 0 {
+        slot = lua.app_data_ref::<PadSlots>().and_then(|p| p.0.get(&unit).map(|s| s.1));
+        if slot.is_none() {
+            if !crate::engine::api::sim_time::current_tick(lua).is_multiple_of(PAD_ASK_TICKS) {
+                return Ok(Boarding::Waiting);
+            }
+            let (passenger, carrier) = carry_sides(lua, unit, transport);
+            if crate::engine::sim::carry::can_carry(&passenger, &carrier) {
+                slot = assign_slot(lua, transport, unit);
+                let Some(bone) = slot else { return Ok(Boarding::Waiting) };
+                if let Some(mut p) = lua.app_data_mut::<PadSlots>() {
+                    p.0.insert(unit, (transport, bone));
+                }
+            }
+        }
+    }
     let r = reach(lua, transport, unit);
     if xz_dist2(pos, tpos) > r.saturating_mul(r) {
         return Ok(Boarding::Waiting);
@@ -1103,7 +1154,7 @@ fn load_aboard(lua: &Lua, transport: EntityId, unit: EntityId, id: crate::engine
         done(lua);
         return Ok(Boarding::Full);
     }
-    let free = assign_slot(lua, transport, unit);
+    let free = slot.or_else(|| assign_slot(lua, transport, unit));
     // A plane docks on an air staging pad only once it's down on it
     // (movement lands it there): the real game's interceptor touched down
     // on the deck (`Air -> Land` at h 1.35) and docked the next tick
@@ -1541,6 +1592,15 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
     for transport in ended {
         lift_off(lua, transport)?;
     }
+    // Pad slots go back once docked, or no longer on the order.
+    if let (Some(c), Some(mut p)) = (lua.app_data_ref::<Commands>(), lua.app_data_mut::<PadSlots>()) {
+        let w = entity::world(lua);
+        p.0.retain(|&unit, &mut (pad, _)| {
+            w.get(unit).is_some_and(|e| !e.destroyed && !e.cold.killed && e.attachment.is_none())
+                && w.get(pad).is_some_and(|e| !e.destroyed && !e.cold.killed)
+                && c.current(unit).is_some_and(|cmd| cmd.kind == K::TransportLoadUnits && cmd.target == CommandTarget::Entity(pad))
+        });
+    }
     begin_loading(lua)?;
     ferry_tasks(lua)?;
     crate::engine::api::ferry::waits(lua);
@@ -1765,7 +1825,7 @@ pub(crate) fn ferry_point_set(lua: &Lua, unit: EntityId) -> LuaResult<()> {
 
 /// Docked aircraft: moho's docked branch of the fuel tick
 /// (`CUnitMotion::ProcessFuelLevels`, MohoEngine.dll 0x102982f0), and
-/// leaving once given another order. Per tick:
+/// leaving a pad once refuelled and repaired. Per tick:
 /// - refuel `FuelRechargeRate` / `FuelUseTime` / 10 x the platform's
 ///   `RefuelingMultiplier` (capped at a full tank);
 /// - `OnStartRefueling` when the service starts (fuel below full);
@@ -1792,12 +1852,15 @@ fn staging(lua: &Lua) -> LuaResult<()> {
     for (unit, platform) in docked {
         let service = entity::world(lua).get(platform).and_then(|e| e.unit.as_deref()).and_then(|u| u.staging.as_deref().cloned());
         let Some(service) = service else { continue };
-        // Docked on a pad, another order takes it off. Held inside a carrier
-        // it stays (with the order queued) until the carrier unloads: the
-        // real game's stored interceptors ordered to move stay aboard
-        // (probe_launch).
-        let stored = entity::world(lua).get(unit).and_then(|e| e.unit.as_deref()).is_some_and(|u| u.stored_in == Some(platform));
-        if !stored && lua.app_data_ref::<Commands>().is_some_and(|c| !c.is_idle(unit)) {
+        // Docked on a pad, it leaves by itself once refuelled and repaired,
+        // for its next order if it has one; until then it stays, whatever
+        // is queued (moho's `CUnitRefuel`, state 3, MohoEngine.dll
+        // 0x1020be18: fuel over 0.99 and full health, then
+        // `TransportDetachUnit`). Held inside a carrier it stays until the
+        // carrier unloads: the real game's stored interceptors ordered to
+        // move stay aboard (probe_launch).
+        let serviced = entity::world(lua).get(unit).is_some_and(|e| e.health >= e.max_health && e.unit.as_deref().is_some_and(|u| u.stored_in != Some(platform) && u.fuel_ratio > Fx::from_num(0.99)));
+        if serviced {
             leaving.push((unit, platform));
             continue;
         }

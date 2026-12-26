@@ -402,13 +402,25 @@ fn section_of(lua: &Lua, bp: &LuaTable, section: &str) -> LuaResult<Option<LuaTa
 /// Fills [`UNIT_DEFAULTS`], [`REFLECTED_DEFAULTS`] and each weapon's
 /// [`WEAPON_DEFAULTS`] (and in the user layer, `user_layer`, also
 /// [`UI_WEAPON_DEFAULTS`]) into every registered unit blueprint, never over
-/// a value the blueprint sets. Call once blueprints are loaded.
+/// a value the blueprint sets. A blueprint without `CategoriesHash` (its
+/// categories as a set, which FAF's own loader makes and the engine reads,
+/// so not one of the base game's) gets it too. Call once blueprints are
+/// loaded.
 pub fn apply_defaults(lua: &Lua, user_layer: bool) -> LuaResult<()> {
     let tables: Vec<(String, LuaTable)> = {
         let reg = lua.app_data_ref::<BlueprintRegistry>().ok_or_else(|| LuaError::runtime("BlueprintRegistry not in app_data"))?;
         reg.iter(BlueprintKind::Unit).map(|(id, bp)| (id.to_owned(), bp.table.clone())).collect()
     };
     for (id, bp) in tables {
+        if let (LuaValue::Nil, LuaValue::Table(categories)) = (bp.raw_get::<LuaValue>("CategoriesHash")?, bp.raw_get::<LuaValue>("Categories")?) {
+            let hash = lua.create_table()?;
+            for category in categories.sequence_values::<LuaValue>() {
+                if let LuaValue::String(category) = category? {
+                    hash.raw_set(category, true)?;
+                }
+            }
+            bp.raw_set("CategoriesHash", hash)?;
+        }
         for &(section, field, value) in UNIT_DEFAULTS.iter() {
             if let Some(t) = section_of(lua, &bp, section)? {
                 fill(lua, &t, field, value, &id)?;
@@ -1183,6 +1195,27 @@ mod tests {
             .eval()
             .unwrap();
         assert_eq!(got, [4.0, 4.0, 8.0, 1.5, 4.0, 4.0, 4.0, 1.0, 1.0, 3.0, 3.7, 1.0, -1.0]);
+    }
+
+    /// The base game's blueprints get the category set FAF's loader makes;
+    /// one that has it keeps its own.
+    #[test]
+    fn units_have_their_categories_as_a_set() {
+        let lua = Lua::new();
+        register(&lua).unwrap();
+        lua.load(
+            "__blueprints = {}
+             RegisterUnitBlueprint({ BlueprintId = 'ueb5202', Categories = { 'UEF', 'AIRSTAGINGPLATFORM' } })
+             RegisterUnitBlueprint({ BlueprintId = 'uea0102', Categories = { 'UEF' }, CategoriesHash = { OWN = true } })",
+        )
+        .exec()
+        .unwrap();
+        apply_defaults(&lua, false).unwrap();
+        let (pad, uef, other, own, replaced): (bool, bool, bool, bool, bool) = lua
+            .load("local p, f = __blueprints.ueb5202.CategoriesHash, __blueprints.uea0102.CategoriesHash return p.AIRSTAGINGPLATFORM == true, p.UEF == true, p.CARRIER ~= nil, f.OWN == true, f.UEF ~= nil")
+            .eval()
+            .unwrap();
+        assert_eq!((pad, uef, other, own, replaced), (true, true, false, true, false));
     }
 
     #[test]

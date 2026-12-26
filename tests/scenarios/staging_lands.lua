@@ -37,6 +37,8 @@ ForkThread(function()
         -- (dev/probes probe_re3_mov MS).
         check(down, 'MovingDown on the way down to the pad')
         check(not plane:IsUnitState('MovingDown'), 'not once docked')
+        WaitTicks(60)
+        check(plane:GetFuelRatio() > 0.9, 'refuelled on the pad: ' .. plane:GetFuelRatio())
     end
     ScenarioResult.done = true
 end)
