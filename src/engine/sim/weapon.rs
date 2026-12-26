@@ -1301,7 +1301,8 @@ impl Weapons {
     ///   to attack the target, and its range test 0
     ///   ([`WeaponState::range_code`], on the target's own position, a
     ///   structure's centre like any unit's). The task then sets the
-    ///   desired target and stops moving.
+    ///   desired target and stops moving. An aircraft is in range within its
+    ///   `EngageDistance` too, whatever its weapons' reach (0x101df170).
     /// - too close (0x101dfc53): vtable +0x4c (0x101c45e0) over all the
     ///   weapons that can attack the target: none of them enabled with
     ///   range test 0, and one of them inside its `MinRadius` (test 1). The
@@ -1326,6 +1327,10 @@ impl Weapons {
             return Some(AttackStand::InRange);
         }
         let w = self.target_weapon(unit, kind)?;
+        let engage = engage_distance(me);
+        if engage > Fx::ZERO && dist2_xz(me.position(), p) < engage.saturating_mul(engage) {
+            return Some(AttackStand::InRange);
+        }
         let code = w.range_code(me, p);
         if w.enabled && code == Reach::InRange {
             return Some(AttackStand::InRange);
@@ -1651,6 +1656,12 @@ pub enum AttackStand {
     /// Anything else: beyond its reach, above or below its height limit, or
     /// the weapon disabled. The unit closes on the target.
     Closing,
+}
+
+/// How near its target an aircraft on an attack order engages it
+/// (`Air.EngageDistance`, 2D, MohoEngine.dll 0x101df170); 0 for the rest.
+fn engage_distance(e: &crate::engine::sim::entity::Entity) -> Fx {
+    e.unit.as_deref().filter(|u| u.layer == crate::engine::sim::layer::Layer::Air).map_or(Fx::ZERO, |u| u.motion_params.air.engage_distance)
 }
 
 /// Whether a unit can't move (`Physics.MotionType` `RULEUMT_None`).
@@ -2049,7 +2060,9 @@ fn advance_target(
     // target (above; taken from the update after it's set) and in the
     // weapon's reach; until then the weapon engages whatever is near. When
     // the order stops forcing a target, that target is dropped.
-    let reach = w.max_radius.saturating_mul(w.tracking_radius.max(Fx::ONE));
+    // (An aircraft's order is in range from `EngageDistance` too,
+    // MohoEngine.dll 0x101df170.)
+    let reach = w.max_radius.saturating_mul(w.tracking_radius.max(Fx::ONE)).max(engage_distance(unit));
     let order = ordered.get(&w.unit);
     let overcharging = order.is_some_and(|o| o.overcharge == Some(w.index));
     let is_desired = |o: &OrderedTarget| o.silo.is_some() || w.order_seen == Some(o.target);
