@@ -1699,13 +1699,12 @@ fn advance_unit(unit: EntityId, world: &EntityWorld, commands: &Commands, env: E
         // (It looks for a spot only once nearly stopped over its point:
         // every plane in the real-game probe started down from a hover.
         // Inferred.)
-        let (mut s, search) = landing_state(p, state, pos, pos, holding && state.speed < Fx::ONE, holding, env.tick.unwrap_or(0));
-        if holding {
-            if let Some(at) = s.landing.or(s.hold) {
-                goal = Some((at, Fx::ZERO, false));
-            }
-        } else {
-            s.hold = goal.map(|(g, ..)| g);
+        // Its order cleared, it settles a second's flight on
+        // ([`abort_point`]); done, at the order's point (kept below).
+        let start = if holding && state.hold.is_none() { abort_point(e, &p.air, state.spin) } else { pos };
+        let (s, search) = landing_state(p, state, pos, start, holding && state.speed < Fx::ONE, holding, env.tick.unwrap_or(0));
+        if holding && let Some(at) = s.landing.or(s.hold) {
+            goal = Some((at, Fx::ZERO, false));
         }
         land_search = search;
         s
@@ -2749,6 +2748,9 @@ fn advance_unit(unit: EntityId, world: &EntityWorld, commands: &Commands, env: E
     } else {
         HorzState::Cruise
     };
+    // A winged aircraft that got there comes back round to its point once it
+    // has nothing else to do.
+    let hold = if winged && arrived && cmd.is_some() { goal.map(|(g, ..)| g) } else { state.hold };
     let event = (horz != state.horz).then_some((horz, state.horz));
     let vertical_event = (vertical != state.vertical).then_some((vertical, state.vertical));
     Some(Moved {
@@ -2757,7 +2759,7 @@ fn advance_unit(unit: EntityId, world: &EntityWorld, commands: &Commands, env: E
         patrolling: cmd.is_some_and(|c| matches!(c.kind, CommandKind::Patrol | CommandKind::FormPatrol)),
         position: next,
         orientation,
-        state: MotionState { speed, horz, course, vertical, combat, combat_until, combat_engaged, turn_ticks, heading: snapped_heading, wobble, bank, spin, climb: if winged { climb } else { Fx::ZERO }, ground: followed, arrival, pivot, ..state },
+        state: MotionState { speed, horz, course, vertical, combat, combat_until, combat_engaged, turn_ticks, heading: snapped_heading, wobble, bank, spin, climb: if winged { climb } else { Fx::ZERO }, ground: followed, arrival, pivot, hold, ..state },
         arrived,
         event,
         vertical_event,
@@ -2796,7 +2798,24 @@ fn follow_ground(p: &MotionParams, terrain: &Terrain, pos: FxVec3, dist: Fx, max
     (ahead.clamp(was - step / 2, was + step), slow)
 }
 
-/// A hovering aircraft's tick inputs (see [`hover_step`]).
+/// Where a winged aircraft makes for once it has no order: where it would be
+/// a second from now, its velocity turning at its present yaw rate
+/// (`NavigatorAbortMove`, MohoEngine.dll 0x10194ac0, and the prediction
+/// 0x10216a90: ten steps, each turning the velocity, then adding it).
+fn abort_point(e: &crate::engine::sim::entity::Entity, air: &AirParams, spin: FxVec3) -> FxVec3 {
+    let l = e.orientation.conjugate().rotate(spin);
+    let i = air.inverse_inertia;
+    let yaw = e.orientation.rotate(FxVec3 { x: l.x * i.x, y: l.y * i.y, z: l.z * i.z }).y;
+    let (sin, cos) = crate::engine::sim::math::sin_cos(yaw / 10);
+    let (mut v, mut at) = (velocity(e), e.position());
+    for _ in 0..10 {
+        (v.x, v.z) = (v.x * cos + v.z * sin, v.z * cos - v.x * sin);
+        at.x += v.x / 10;
+        at.z += v.z / 10;
+    }
+    at
+}
+
 /// A hovering aircraft's idle bookkeeping for this tick (MohoEngine.dll
 /// `CUnitMotion::MotionTick` 0x102987ee, `CalcMoveAir` 0x1029dd1e): with an
 /// order (`idle` false) it forgets its wait and any landing; idle, it keeps
@@ -2842,6 +2861,7 @@ fn still(unit: EntityId, e: &crate::engine::sim::entity::Entity, state: MotionSt
     }
 }
 
+/// A hovering aircraft's tick inputs (see [`hover_step`]).
 struct Hover<'a> {
     unit: EntityId,
     world: &'a EntityWorld,

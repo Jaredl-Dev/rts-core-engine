@@ -1905,6 +1905,13 @@ fn staging_lands() {
     scenario("staging_lands", 440);
 }
 
+/// Planes whose orders are cleared settle a second's flight on instead of
+/// flying to the old order's point.
+#[test]
+fn air_stop() {
+    scenario("air_stop", 280);
+}
+
 /// Planes turn to their slot on the way down to an air staging pad instead
 /// of snapping round as they dock.
 #[test]
