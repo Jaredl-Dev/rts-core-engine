@@ -142,7 +142,7 @@ FAF's `OnSync` (`/lua/UserSync.lua`) runs, so unit data, printed text, scores an
 expects.
 
 **Beats and frames.** Each new tick, `UserVm::beat` moves `GameTick`, updates the economy and runs
-FAF's `gamemain.OnBeat`. Each frame, `UserVm::frame` runs user threads and `OnFrame`; building the draw list then calls `OnRenderWorld(delta)` of each world view with `SetCustomRender(true)`, whose `UI_Draw*` shapes go with that view to the renderer (`ui/world_draw.rs`).
+FAF's `gamemain.OnBeat`. Each frame, `UserVm::frame` runs user threads and `OnFrame` (in a window, with the wall time since the interface's last frame, however long, as moho; the camera's step is limited to 0.1 s); building the draw list then calls `OnRenderWorld(delta)` of each world view with `SetCustomRender(true)`, whose `UI_Draw*` shapes go with that view to the renderer (`ui/world_draw.rs`).
 
 **Engine statistics.** `__EngineStats` is moho's statistics tree (`{Name, Type, Value, Children}`
 nodes under `Root`; the shape of a real dump is at the top of FAF's `/lua/system/performance.lua`).

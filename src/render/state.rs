@@ -38,6 +38,10 @@ pub struct RenderState {
     pub snapshots: std::sync::mpsc::Receiver<crate::engine::snapshot::Snapshot>,
     pub input: Input,
     pub last_frame: std::time::Instant,
+    /// When the interface last had a frame, or finished starting: its delta
+    /// is the wall time since, however long, as moho's (the camera's, from
+    /// `last_frame`, is limited).
+    pub ui_frame_at: std::time::Instant,
     /// Smoothed real time between frames (seconds), for the FPS readout.
     pub frame_interval: f32,
     /// Recent frame intervals and sim tick times (ms), for the status
@@ -653,6 +657,7 @@ impl RenderState {
             snapshots,
             input: Input { cursor: options.cursor, ..Input::default() },
             last_frame: std::time::Instant::now(),
+            ui_frame_at: std::time::Instant::now(),
             frame_interval: 1.0 / 60.0,
             frame_times: Percentiles::new(600),
             cpu_frame_ms: 0.0,
