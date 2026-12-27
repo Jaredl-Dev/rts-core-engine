@@ -10,6 +10,10 @@ pub struct Terrain {
     pub height: u32,
     /// Sample heights pre-multiplied by the map's height scale.
     heights: Vec<Fx>,
+    /// The highest sample in each aligned square block of 2, 4, 8 .. cells
+    /// a side (its far edges included), one grid per size
+    /// ([`Terrain::highest_near`]).
+    peaks: Vec<Peaks>,
     /// The map's height scale (1/128 on stock maps): one step of the 16-bit
     /// heightmap, the grid heights set by script land on.
     scale: Fx,
@@ -23,20 +27,71 @@ pub struct Terrain {
     pub version: u32,
 }
 
+/// One size of [`Terrain`]'s blocks: the highest sample in each, by row.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Peaks {
+    width: u32,
+    height: u32,
+    highest: Vec<Fx>,
+}
+
 impl Terrain {
     pub fn from_heightmap(hm: &Heightmap) -> Self {
         // Scale is a dyadic f32 (1/128 on stock maps), so this is exact.
         let scale = Fx::from_num(hm.scale);
-        Self {
+        let mut terrain = Self {
             width: hm.width,
             height: hm.height,
+            peaks: Vec::new(),
             heights: hm.samples.iter().map(|&s| Fx::from_num(s) * scale).collect(),
             scale,
             water_surface: None,
             water_ratio: 0.0,
             types: Vec::new(),
             version: 0,
+        };
+        let side = terrain.width.min(terrain.height).saturating_sub(1);
+        for level in 1..=(u32::BITS - side.leading_zeros()) {
+            let (width, height) = (terrain.width.div_ceil(1 << level), terrain.height.div_ceil(1 << level));
+            terrain.peaks.push(Peaks { width, height, highest: vec![Fx::ZERO; (width * height) as usize] });
+            terrain.raise_peaks(level, 0..=width - 1, 0..=height - 1);
         }
+        terrain
+    }
+
+    /// Works out the blocks `xs` x `zs` of 2^`level` cells a side again,
+    /// from the size below.
+    fn raise_peaks(&mut self, level: u32, xs: std::ops::RangeInclusive<u32>, zs: std::ops::RangeInclusive<u32>) {
+        for z in zs {
+            for x in xs.clone() {
+                let highest = if level == 1 {
+                    (0..=2).flat_map(|dz| (0..=2).map(move |dx| (x * 2 + dx, z * 2 + dz))).map(|(x, z)| self.sample(x, z)).max()
+                } else {
+                    let below = &self.peaks[level as usize - 2];
+                    let at = |x: u32, z: u32| below.highest[(z.min(below.height - 1) * below.width + x.min(below.width - 1)) as usize];
+                    [at(x * 2, z * 2), at(x * 2 + 1, z * 2), at(x * 2, z * 2 + 1), at(x * 2 + 1, z * 2 + 1)].into_iter().max()
+                };
+                let peaks = &mut self.peaks[level as usize - 1];
+                peaks.highest[(z * peaks.width + x) as usize] = highest.unwrap_or_default();
+            }
+        }
+    }
+
+    /// The highest ground (or the water over it) an aircraft `reach` from
+    /// where it's going heeds: that of the aligned block it's in, the
+    /// smallest power of two over half of `reach` a side, 2 or more; under a
+    /// `reach` of 1 the surface under it (MohoEngine.dll 0x10217370, on the
+    /// heightfield's block tiers 0x1004cb40).
+    pub fn highest_near(&self, x: Fx, z: Fx, reach: Fx) -> Fx {
+        if reach < Fx::ONE || self.peaks.is_empty() {
+            return self.surface_at(x, z);
+        }
+        let half = (reach / 2).round_ties_even().to_num::<u32>();
+        let level = (u32::BITS - half.leading_zeros()).clamp(1, self.peaks.len() as u32);
+        let peaks = &self.peaks[level as usize - 1];
+        let block = |v: Fx, blocks: u32| (v.max(Fx::ZERO).round_ties_even().to_num::<u32>() >> level).min(blocks - 1);
+        let highest = peaks.highest[(block(z, peaks.height) * peaks.width + block(x, peaks.width)) as usize];
+        self.water_surface.map_or(highest, |w| highest.max(w))
     }
 
     pub fn with_types(mut self, types: Vec<u8>) -> Self {
@@ -109,6 +164,15 @@ impl Terrain {
             for x in sx0..=sx1 {
                 self.heights[(z * (self.width + 1) + x) as usize] = elevation;
             }
+        }
+        if sx0 > sx1 || sz0 > sz1 {
+            return;
+        }
+        for level in 1..=self.peaks.len() as u32 {
+            // (A block's far edge is the next one's near edge.)
+            let (width, height) = (self.peaks[level as usize - 1].width, self.peaks[level as usize - 1].height);
+            let blocks = |lo: u32, hi: u32, n: u32| (lo.saturating_sub(1) >> level).min(n - 1)..=(hi >> level).min(n - 1);
+            self.raise_peaks(level, blocks(sx0, sx1, width), blocks(sz0, sz1, height));
         }
     }
 
@@ -291,6 +355,31 @@ mod tests {
         assert_eq!(t.type_at(f(-0.5), f(2.0)), 1);
         assert_eq!(t.type_at(f(4.0), f(4.0)), 1);
         assert_eq!(t.type_at(f(2.0), f(100.0)), 1);
+    }
+
+    /// The highest ground near a point: its aligned block's, far edges
+    /// included, the ground under it for no reach, and kept up to date when
+    /// script flattens the ground.
+    #[test]
+    fn highest_near_is_its_blocks_highest_sample() {
+        let (w, h) = (100u32, 70u32);
+        let samples: Vec<u16> = (0..(w + 1) * (h + 1)).map(|i| (i.wrapping_mul(7919) % 5000) as u16).collect();
+        let mut t = Terrain::from_heightmap(&Heightmap { width: w, height: h, scale: 1.0 / 128.0, samples });
+        let brute = |t: &Terrain, x: u32, z: u32, size: u32| {
+            let (x0, z0) = (x / size * size, z / size * size);
+            (z0..=(z0 + size).min(h)).flat_map(|z| (x0..=(x0 + size).min(w)).map(move |x| (x, z))).map(|(x, z)| t.sample(x, z)).max().unwrap()
+        };
+        for round in 0..2 {
+            for (x, z) in [(0, 0), (31, 33), (64, 64), (99, 69), (50, 7)] {
+                let (fx, fz) = (Fx::from_num(x), Fx::from_num(z));
+                assert_eq!(t.highest_near(fx, fz, Fx::ZERO), t.surface_at(fx, fz));
+                // (Reach, the block's size: the power of two over half of it.)
+                for (reach, size) in [(1, 2), (4, 4), (14, 8), (30, 16), (75, 64), (126, 64)] {
+                    assert_eq!(t.highest_near(fx, fz, Fx::from_num(reach)), brute(&t, x, z, size), "round {round}, ({x}, {z}), reach {reach}");
+                }
+            }
+            t.flatten(Fx::from_num(30), Fx::from_num(32), Fx::from_num(64), Fx::from_num(40), Fx::from_num(200));
+        }
     }
 
     /// `FlattenMapRect` heights land on the heightmap's grid, rounded down

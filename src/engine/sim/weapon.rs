@@ -772,6 +772,13 @@ pub struct Weapons {
     /// Targets units' current orders point their weapons at, set by the
     /// caller before each step.
     pub ordered: std::collections::BTreeMap<EntityId, OrderedTarget>,
+    /// Aircraft on patrol or aggressive move and their command, id order,
+    /// set by the caller before each step ([`Weapons::patrol_attacks`]).
+    #[serde(skip)]
+    pub patrolling: Vec<(EntityId, u32)>,
+    /// What each of `patrolling` attacks, id order.
+    #[serde(default)]
+    patrols: Vec<AirPatrol>,
     /// Live projectiles, id order, for projectile-targeting weapons (set by
     /// the caller before each step; empty when no weapon wants them).
     pub projectiles: Vec<ProjectileView>,
@@ -794,6 +801,18 @@ pub struct Weapons {
     /// `projectiles` by XZ cell this step, reused.
     #[serde(skip)]
     projectile_grid: ProjectileGrid,
+}
+
+/// An aircraft's patrol or aggressive move ([`Weapons::patrol_attacks`]).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct AirPatrol {
+    unit: EntityId,
+    command: u32,
+    /// The tick of its next step.
+    next: u64,
+    /// What it attacks, where it was when it began (its guarded position),
+    /// and the tick from which it may engage.
+    attack: Option<(EntityId, FxVec3, u64)>,
 }
 
 /// The projectile views in a coarse XZ grid, built once a step (when some
@@ -1301,7 +1320,8 @@ impl Weapons {
     ///   to attack the target, and its range test 0
     ///   ([`WeaponState::range_code`], on the target's own position, a
     ///   structure's centre like any unit's). The task then sets the
-    ///   desired target and stops moving.
+    ///   desired target and stops moving. An aircraft is in range within its
+    ///   `EngageDistance` too, whatever its weapons' reach (0x101df170).
     /// - too close (0x101dfc53): vtable +0x4c (0x101c45e0) over all the
     ///   weapons that can attack the target: none of them enabled with
     ///   range test 0, and one of them inside its `MinRadius` (test 1). The
@@ -1326,6 +1346,10 @@ impl Weapons {
             return Some(AttackStand::InRange);
         }
         let w = self.target_weapon(unit, kind)?;
+        let engage = engage_distance(me);
+        if engage > Fx::ZERO && dist2_xz(me.position(), p) < engage.saturating_mul(engage) {
+            return Some(AttackStand::InRange);
+        }
         let code = w.range_code(me, p);
         if w.enabled && code == Reach::InRange {
             return Some(AttackStand::InRange);
@@ -1349,6 +1373,62 @@ impl Weapons {
             (Reach::OutsideArc, Some((centre, range))) => AttackStand::OutsideArc { centre, range },
             _ => AttackStand::Closing,
         })
+    }
+
+    /// Aircraft on patrol look for enemies themselves, further out than
+    /// their weapons do: every [`PATROL_STEP_TICKS`] one that isn't
+    /// attacking searches with its first weapon that isn't fired by hand,
+    /// out to its `GuardScanRadius` in place of the weapon's reach, and
+    /// attacks what it finds as if ordered to (from the next step, within
+    /// `EngageDistance` or its weapon's range), until that's gone or it's
+    /// further than `GuardReturnRadius` from where it began (`CUnitPatrolTask`,
+    /// MohoEngine.dll 0x102064c0, its search 0x10205c80 -> 0x101c4ca0 for the
+    /// weapon of 0x101c4260; the break-off 0x101c5c30). In the base game's
+    /// data T3 fighters scan 100 and T1 ones 60, so T3 ones engage first, at
+    /// 50 (dev/probes `probe_air_fights`: targets at tick 49 against 56).
+    fn patrol_attacks(&mut self, world: &EntityWorld, armies: Option<&Armies>, intel: Option<&IntelGrids>, terrain: Option<&Terrain>) {
+        let mut old = std::mem::take(&mut self.patrols).into_iter().peekable();
+        let patrolling = std::mem::take(&mut self.patrolling);
+        let cells = std::mem::take(&mut self.cells);
+        let (nothing, no_projectiles, mut buf) = (std::collections::BTreeMap::new(), ProjectileGrid::default(), Vec::new());
+        let mut patrols = Vec::with_capacity(patrolling.len());
+        for &(unit, command) in &patrolling {
+            while old.next_if(|p| p.unit < unit).is_some() {}
+            let Some((me, data)) = world.get(unit).and_then(|e| Some((e, e.unit.as_deref()?))) else { continue };
+            // (The first step is the tick the order starts, one before it's
+            // seen here: it runs now, the later ones 6 apart from then.)
+            let started = self.tick.saturating_sub(1);
+            let mut p = old.next_if(|p| p.unit == unit && p.command == command).unwrap_or(AirPatrol { unit, command, next: started, attack: None });
+            let (scan, back) = (data.guard_scan_radius, data.guard_return_radius);
+            p.attack = p.attack.filter(|&(t, from, _)| {
+                let away = me.position() - from;
+                world.get(t).is_some_and(|e| !e.destroyed && !e.cold.killed) && sq(away.x).saturating_add(sq(away.y)).saturating_add(sq(away.z)) <= sq(back)
+            });
+            if p.attack.is_none() && self.tick >= p.next {
+                p.next = if p.next == started { started } else { self.tick } + crate::engine::sim::movement::PATROL_STEP_TICKS;
+                if let Some(w) = self.of(unit).iter().find(|w| !w.manual_fire && w.max_radius > Fx::ZERO && !w.targets_projectiles) {
+                    // The weapon's own search, reaching as far as the scan.
+                    let mut w = WeaponState { target: None, target_from_order: false, primary_target: None, check_countdown: 0, order_seen: None, tracking_radius: scan / w.max_radius, ..w.clone() };
+                    advance_target(&mut w, world, armies, intel, &nothing, &[], &no_projectiles, self.tick, self.water, &self.filters, terrain, &cells, &mut buf);
+                    if let Some(WeaponTarget::Entity(t)) = w.target
+                        && world.get(t).is_some_and(|e| dist2_xz(e.position(), me.position()) < sq(scan)) {
+                        p.attack = Some((t, me.position(), p.next));
+                    }
+                }
+            }
+            if let Some((t, _, from)) = p.attack {
+                let target = WeaponTarget::Entity(t);
+                let in_range = self.tick >= from && self.in_attack_range(world, terrain, unit, target);
+                self.ordered.insert(unit, OrderedTarget { target, silo: None, overcharge: None, in_range });
+            }
+            patrols.push(p);
+        }
+        (self.patrols, self.patrolling, self.cells) = (patrols, patrolling, cells);
+    }
+
+    /// What each aircraft on patrol is attacking, id order.
+    pub fn patrol_targets(&self) -> impl Iterator<Item = (EntityId, EntityId)> + '_ {
+        self.patrols.iter().filter_map(|p| Some((p.unit, p.attack?.0)))
     }
 
     pub fn len(&self) -> usize {
@@ -1381,12 +1461,13 @@ pub fn step(weapons: &mut Weapons, world: &EntityWorld, armies: Option<&Armies>,
 /// ([`Terrain::blocks_fire`]); none, no test.
 pub fn step_with(weapons: &mut Weapons, world: &EntityWorld, armies: Option<&Armies>, intel: Option<&IntelGrids>, terrain: Option<&Terrain>, out: &mut Vec<WeaponEvent>, parallel_min: usize) {
     use rayon::prelude::*;
+    weapons.cells.build(world, armies);
+    weapons.patrol_attacks(world, armies, intel, terrain);
     let Weapons { list, scratch, ordered, projectiles, tick, water, filters, cells, projectile_grid, .. } = weapons;
     let mut held = claims(list, projectiles, world);
     projectile_grid.build(projectiles, list.iter().any(|w| w.targets_projectiles));
     let pgrid = &*projectile_grid;
     let (ordered, projectiles, tick, water, filters) = (&*ordered, &projectiles[..], *tick, *water, &*filters);
-    cells.build(world, armies);
     let cells = &*cells;
     scratch.clear();
     scratch.resize(list.len(), [None; MAX_EVENTS]);
@@ -1651,6 +1732,16 @@ pub enum AttackStand {
     /// Anything else: beyond its reach, above or below its height limit, or
     /// the weapon disabled. The unit closes on the target.
     Closing,
+}
+
+fn sq(v: Fx) -> Fx {
+    v.saturating_mul(v)
+}
+
+/// How near its target an aircraft on an attack order engages it
+/// (`Air.EngageDistance`, 2D, MohoEngine.dll 0x101df170); 0 for the rest.
+fn engage_distance(e: &crate::engine::sim::entity::Entity) -> Fx {
+    e.unit.as_deref().filter(|u| u.layer == crate::engine::sim::layer::Layer::Air).map_or(Fx::ZERO, |u| u.motion_params.air.engage_distance)
 }
 
 /// Whether a unit can't move (`Physics.MotionType` `RULEUMT_None`).
@@ -2049,7 +2140,9 @@ fn advance_target(
     // target (above; taken from the update after it's set) and in the
     // weapon's reach; until then the weapon engages whatever is near. When
     // the order stops forcing a target, that target is dropped.
-    let reach = w.max_radius.saturating_mul(w.tracking_radius.max(Fx::ONE));
+    // (An aircraft's order is in range from `EngageDistance` too,
+    // MohoEngine.dll 0x101df170.)
+    let reach = w.max_radius.saturating_mul(w.tracking_radius.max(Fx::ONE)).max(engage_distance(unit));
     let order = ordered.get(&w.unit);
     let overcharging = order.is_some_and(|o| o.overcharge == Some(w.index));
     let is_desired = |o: &OrderedTarget| o.silo.is_some() || w.order_seen == Some(o.target);
@@ -3522,6 +3615,44 @@ mod tests {
         assert!(at(&ws, &w, WeaponTarget::Entity(outside)));
         w.destroy(outside);
         assert!(at(&ws, &w, WeaponTarget::Entity(outside)));
+    }
+
+    /// An aircraft on patrol finds enemies out to its `GuardScanRadius`,
+    /// past its weapon's reach, and engages from its next step within its
+    /// `EngageDistance`; past `GuardReturnRadius` from where it began, it
+    /// gives the target up.
+    #[test]
+    fn a_patrolling_aircraft_attacks_what_its_scan_finds() {
+        use crate::engine::sim::movement::MotionKind;
+        let mut w = EntityWorld::default();
+        w.set_bounds(512, 512);
+        let me = unit(&mut w, 1, 100.0, 100.0);
+        {
+            let u = w.get_mut(me).unwrap().unit.as_mut().unwrap();
+            (u.layer, u.motion_params.kind) = (Layer::Air, MotionKind::Air);
+            u.motion_params.air.engage_distance = Fx::from_num(50);
+            (u.guard_scan_radius, u.guard_return_radius) = (Fx::from_num(60), Fx::from_num(75));
+        }
+        let foe = unit(&mut w, 2, 100.0, 165.0);
+        let mut ws = Weapons::default();
+        gun(&mut ws, me);
+        let mut out = Vec::new();
+        let mut run = |ws: &mut Weapons, w: &EntityWorld, tick: u64| {
+            ws.tick = tick;
+            ws.ordered.clear();
+            ws.patrolling = vec![(me, 7)];
+            step(ws, w, None, None, &mut out);
+            (ws.patrol_targets().next().map(|(_, t)| t), ws.get(me, 1).unwrap().target)
+        };
+        assert_eq!(run(&mut ws, &w, 10), (None, None), "65 away, past its scan");
+        w.set_position(foe, FxVec3::from_f64(100.0, 0.0, 145.0));
+        assert_eq!(run(&mut ws, &w, 14), (None, None), "not until its next step");
+        assert_eq!(run(&mut ws, &w, 15), (Some(foe), None), "found, 45 away; its weapon reaches 18");
+        assert_eq!(run(&mut ws, &w, 20), (Some(foe), None));
+        run(&mut ws, &w, 21);
+        assert_eq!(run(&mut ws, &w, 22), (Some(foe), Some(WeaponTarget::Entity(foe))), "engaged a step later");
+        w.set_position(me, FxVec3::from_f64(100.0, 0.0, 20.0));
+        assert_eq!(run(&mut ws, &w, 23).0, None, "80 from where it began");
     }
 
     /// Moho's attack task is in range only when the picked weapon's whole
