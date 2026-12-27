@@ -168,7 +168,11 @@ like any other input, and recorded in replays ([sim.md](sim.md)).
   ([rendering.md](rendering.md)). A click doesn't wait for that answer (until it comes, the spot's
   last answer stands), so rules the interface can test itself from the snapshot are tested there at
   once: a deposit-bound structure (extractor, hydrocarbon plant) off every deposit is red and isn't
-  ordered (`frame.rs` `off_deposit`).
+  ordered (`frame.rs` `off_deposit`), and so is a structure whose build skirt overlaps one its army
+  has queued (`queued_in_way`), counting orders the sim hasn't been given yet.
+- **Cancelling an order**: Shift+Ctrl+right click on its waypoint, in any mode, takes it off every
+  unit that has it (`Toggle::CancelOrder`). One still on its way, as any given while the game is
+  paused is, is taken back instead (`OrderSender::withdraw`).
 
 The player bot (`--player-bot`, `ui::player_bot`) is interface Lua too, and plays only through the
 above ([running.md](../guides/running.md#player-bot)). It looks at its build ghosts with

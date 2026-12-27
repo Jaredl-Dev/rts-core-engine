@@ -263,7 +263,7 @@ impl Driver {
             let _ = vm.refresh_held_units(&self.selection);
             if self.seats.is_none()
                 && let Ok(mut r) = self.request.lock()
-                && let Some(query) = self.ghosts.beat(w, vm, self.player.player.map_or(-1, i64::from))
+                && let Some(query) = self.ghosts.beat(w, vm, self.player.player.map_or(-1, i64::from), |bp, at| super::frame::queued_in_way(w, &Default::default(), bp, at, None))
             {
                 r.placement = query;
             }
@@ -428,7 +428,9 @@ impl SeatRunner {
         // new checks out (the sim answers all seats' at once).
         let mut placement = Vec::new();
         for (&army, g) in &mut self.ghosts {
-            g.beat(w, vm, army.into());
+            // (Not the queued builds in the way: the observer's snapshot has
+            // every army's, which the seat mustn't learn of.)
+            g.beat(w, vm, army.into(), |_, _| false);
             placement.extend(g.query());
         }
         let n = self.armies.len().min(SEATS_PER_BEAT);

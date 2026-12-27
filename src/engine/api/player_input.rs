@@ -205,6 +205,10 @@ pub fn apply(lua: &Lua, c: &PlayerCommand) -> LuaResult<()> {
         retarget(lua, c.army, id, c.target);
         return Ok(());
     }
+    if let Some(crate::engine::sim::input::Toggle::CancelOrder(id)) = c.toggle {
+        cancel_order(lua, c.army, id);
+        return Ok(());
+    }
     let units = own_units(lua, c);
     if units.is_empty() {
         return Ok(());
@@ -221,8 +225,8 @@ pub fn apply(lua: &Lua, c: &PlayerCommand) -> LuaResult<()> {
                 crate::engine::sim::input::Toggle::RepeatQueue(on) => crate::engine::api::unit::set_repeat_queue(lua, u, on),
                 crate::engine::sim::input::Toggle::AutoMode(on) => obj.call_method::<()>("SetAutoMode", on),
                 crate::engine::sim::input::Toggle::AutoSurfaceMode(on) => obj.call_method::<()>("SetAutoSurfaceMode", on),
-                // Handled before (`tick`): no units.
-                crate::engine::sim::input::Toggle::GameSpeed(_) => Ok(()),
+                // Handled before (`tick`, above): no units.
+                crate::engine::sim::input::Toggle::GameSpeed(_) | crate::engine::sim::input::Toggle::CancelOrder(_) => Ok(()),
                 crate::engine::sim::input::Toggle::BuildCount(index, delta) => {
                     lua.app_data_mut::<Commands>().expect("Commands not in app_data").change_build_count(u, index as usize, delta);
                     Ok(())
@@ -486,6 +490,19 @@ fn retarget(lua: &Lua, army: u32, id: crate::engine::sim::command::CommandId, ta
         // point carries the height the interface picked.
         let y = lua.app_data_ref::<crate::engine::sim::terrain::Terrain>().map_or(p.y, |t| t.surface_at(p.x, p.z));
         entity::world(lua).set_position(beacon, crate::engine::sim::math::FxVec3 { y, ..p });
+    }
+}
+
+/// Moho's `Sim::RemoveCommandFromUnitQueue` (MohoEngine.dll 0x10318990) for
+/// each unit on order `id`, as the interface sends it: any kind of order, at
+/// any place in the queue. Only an order of the sender's own army.
+fn cancel_order(lua: &Lua, army: u32, id: crate::engine::sim::command::CommandId) {
+    let own = {
+        let w = entity::world(lua);
+        lua.app_data_ref::<Commands>().is_some_and(|q| q.get(id).is_some_and(|c| c.units.iter().all(|&u| w.get(u).is_some_and(|e| e.army == Some(army)))))
+    };
+    if own && crate::engine::api::command_source::okay_to_mess_with_army(lua, army) {
+        lua.app_data_mut::<Commands>().expect("Commands not in app_data").cancel(id);
     }
 }
 

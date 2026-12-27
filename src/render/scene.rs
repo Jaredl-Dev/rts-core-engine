@@ -1942,12 +1942,11 @@ impl Scene {
             // it's where it went, whether or not the sim has moved it yet.)
             let dragged = self.input.command_drag;
             // And builds just ordered, ahead of the sim (`pending_orders`).
-            let pending = self.input.pending_orders.builds().map(|(command, blueprint, position)| crate::engine::snapshot::QueuedBuild { command, blueprint, position });
-            for q in latest.debug.queued_builds.iter().copied().chain(pending) {
+            for q in self.input.pending_orders.plans(&latest.debug.queued_builds) {
                 if dragged.is_some_and(|(c, _)| c == q.command) {
                     continue;
                 }
-                let at = Vec3::from_array(self.input.pending_orders.moved_to(q.command).unwrap_or(q.position));
+                let at = Vec3::from_array(q.position);
                 let Some(ghost) = meshes.get(q.blueprint as usize).filter(|g| g.mesh != u32::MAX) else { continue };
                 let model = self.build_ghost_model(ghost, at);
                 self.queued_ghost_models.push((ghost.mesh, model));

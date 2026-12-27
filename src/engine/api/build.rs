@@ -428,8 +428,9 @@ pub fn can_build_at(lua: &Lua, bp_id: &str, pos: FxVec3) -> LuaResult<bool> {
 
 /// Could `army` place `bp_id` at `pos`, its own queued build orders' sites
 /// counting as taken ([`reserved_sites`])? What the brain's
-/// `CanBuildStructureAt` asks (the build preview doesn't: what the real
-/// interface shows over a queued build isn't probed).
+/// `CanBuildStructureAt` asks. (The build preview's answer leaves them out:
+/// the interface tests its own army's plans itself, `frame.rs`
+/// `queued_in_way`, as it knows of those the sim hasn't been given yet.)
 pub fn can_place_at(lua: &Lua, army: Option<u32>, bp_id: &str, pos: FxVec3) -> LuaResult<bool> {
     let placement = Placement::of(lua, bp_id)?;
     let reserved = reserved_sites(lua, army)?;

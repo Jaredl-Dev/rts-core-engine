@@ -554,6 +554,23 @@ impl Commands {
         true
     }
 
+    /// Takes command `id` off every unit that has it (moho's
+    /// `RemoveCommandFromUnitQueue` on each): out of the unit's queue, or a
+    /// factory's rally orders. The rest of each queue carries on.
+    pub fn cancel(&mut self, id: CommandId) {
+        for unit in self.map.get(&id).map(|c| c.units.clone()).unwrap_or_default() {
+            if self.remove_from_queue(unit, id) {
+                continue;
+            }
+            if let Some(q) = self.factory_queues.get_mut(&unit)
+                && let Some(i) = q.iter().position(|&q| q == id)
+            {
+                q.remove(i);
+                self.release(unit, id);
+            }
+        }
+    }
+
     /// A repeating factory finished the last of build order `id`: it goes
     /// round again, its count reset to what it was issued with, at the back
     /// of `unit`'s queue (moho's dispatcher, `IAiCommandDispatchImpl::

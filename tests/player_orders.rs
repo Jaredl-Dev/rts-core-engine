@@ -265,6 +265,100 @@ fn a_dragged_waypoint_moves_the_order() {
     }
 }
 
+/// Shift+Ctrl+right click on an order's waypoint (moho's
+/// `RemoveCommandFromUnitQueue`): the order leaves every unit that has it,
+/// whatever kind it is and wherever it stands, and the rest carry on; not
+/// another army's, and a factory's rally orders too (#360).
+#[test]
+fn a_cancelled_order_leaves_the_rest_of_the_queue() {
+    use rts_core_engine::engine::sim::input::Toggle;
+    let Some((mut engine, tanks, enemy)) = setup() else { return };
+    let cancel = |army: u32, id: u32| PlayerCommand { kind: CommandKind::Stop, queue: true, target: CommandTarget::None, toggle: Some(Toggle::CancelOrder(id)), ..move_to(army, &[], 0.0, 0.0) };
+    let queue = |engine: &engine::Engine, u: u32| -> Vec<(u32, CommandKind)> { engine.sim_lua().app_data_ref::<Commands>().unwrap().queue(u).map(|c| (c.id, c.kind)).collect() };
+    let queued = |kind, target| PlayerCommand { kind, target, queue: true, ..move_to(1, &tanks[..2], 0.0, 0.0) };
+    let t = tick_now(&engine) + 1;
+    let orders = [
+        queued(CommandKind::Move, ground(500.0, 640.0)),
+        queued(CommandKind::Attack, CommandTarget::Entity(enemy)),
+        queued(CommandKind::Guard, CommandTarget::Entity(tanks[5])),
+        queued(CommandKind::Patrol, ground(420.0, 640.0)),
+    ];
+    let count = orders.len();
+    for (i, c) in orders.into_iter().enumerate() {
+        send(&engine, t, i as u32, c);
+    }
+    let factory = spawn_factories(&engine, &[("ueb0101", 360.0, 560.0)])[0];
+    for (i, x) in [380.0, 400.0].into_iter().enumerate() {
+        send(&engine, t, 10 + i as u32, PlayerCommand { units: vec![factory], queue: true, ..move_to(1, &[], x, 540.0) });
+    }
+    engine.tick().unwrap();
+    engine.tick().unwrap();
+    let before = queue(&engine, tanks[0]);
+    assert_eq!(before.len(), count, "{before:?}");
+    // The enemy can't; the last, then the first (under way), then the rest.
+    send(&engine, tick_now(&engine) + 1, 0, cancel(2, before[1].0));
+    engine.tick().unwrap();
+    engine.tick().unwrap();
+    assert_eq!(queue(&engine, tanks[0]), before);
+    let mut left = before;
+    for i in [3, 0, 1, 0] {
+        let (id, kind) = left.remove(i);
+        send(&engine, tick_now(&engine) + 1, 0, cancel(1, id));
+        engine.tick().unwrap();
+        engine.tick().unwrap();
+        for &tank in &tanks[..2] {
+            assert_eq!(queue(&engine, tank), left, "{kind:?} cancelled");
+        }
+    }
+    let rally = |engine: &engine::Engine| -> Vec<u32> { engine.sim_lua().app_data_ref::<Commands>().unwrap().factory_queue(factory).map(|c| c.id).collect() };
+    let mut points = rally(&engine);
+    assert!(points.len() >= 2, "{points:?}");
+    let cancelled = points.remove(1);
+    send(&engine, tick_now(&engine) + 1, 0, cancel(1, cancelled));
+    engine.tick().unwrap();
+    engine.tick().unwrap();
+    assert_eq!(rally(&engine), points);
+}
+
+/// The first of an engineer's planned structures cancelled while it builds
+/// it: it goes on to the next, and the one begun stays unfinished (#360).
+#[test]
+fn a_cancelled_build_under_way_gives_way_to_the_next() {
+    use rts_core_engine::engine::sim::input::Toggle;
+    let Some((mut engine, _, _)) = setup() else { return };
+    let engineer = spawn_factories(&engine, &[("uel0105", 390.0, 560.0)])[0];
+    let t = tick_now(&engine) + 1;
+    for (i, x) in [394.5, 400.5].into_iter().enumerate() {
+        let build = PlayerCommand { kind: CommandKind::BuildMobile, blueprint: Some("ueb1101".into()), count: 1, queue: true, ..move_to(1, &[engineer], x, 560.5) };
+        send(&engine, t, i as u32, build);
+    }
+    let built = |engine: &engine::Engine| -> Vec<(f64, f64)> {
+        let script = "local out = {} for _, u in ArmyBrains[1]:GetListOfUnits(categories.ueb1101, false) or {} do table.insert(out, u:GetPosition()[1]) table.insert(out, u:GetFractionComplete()) end return out";
+        let flat: Vec<f64> = engine.sim_lua().load(script).eval().unwrap();
+        flat.chunks(2).map(|c| (c[0], c[1])).collect()
+    };
+    for _ in 0..200 {
+        engine.tick().unwrap();
+        if !built(&engine).is_empty() {
+            break;
+        }
+    }
+    for _ in 0..10 {
+        engine.tick().unwrap();
+    }
+    let id = engine.sim_lua().app_data_ref::<Commands>().unwrap().current(engineer).unwrap().id;
+    let begun = built(&engine);
+    assert!(begun.len() == 1 && begun[0].1 < 1.0, "the first is under way: {begun:?}");
+    send(&engine, tick_now(&engine) + 1, 0, PlayerCommand { kind: CommandKind::Stop, queue: true, toggle: Some(Toggle::CancelOrder(id)), ..move_to(1, &[], 0.0, 0.0) });
+    for _ in 0..600 {
+        engine.tick().unwrap();
+    }
+    let after = built(&engine);
+    let at = |x: f64| after.iter().find(|b| (b.0 - x).abs() < 0.6).map(|b| b.1);
+    assert_eq!(at(400.5), Some(1.0), "the second is built: {after:?}");
+    assert!(at(394.5).is_none_or(|f| f < 1.0), "the first isn't: {after:?}");
+}
+
 /// A ferry route's waypoint dragged: the beacon (the order's focus unit,
 /// made where the route was set) goes with it, so units sent to the beacon
 /// gather at the new spot.
