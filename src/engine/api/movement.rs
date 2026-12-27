@@ -186,6 +186,56 @@ pub fn set_layer(lua: &Lua, unit: u32, layer: crate::engine::sim::layer::Layer) 
     Ok(())
 }
 
+/// The playable area, for a landing search.
+fn landing_bounds(lua: &Lua, terrain: Option<&crate::engine::sim::terrain::Terrain>) -> (Fx, Fx, Fx, Fx) {
+    lua.app_data_ref::<crate::engine::api::terrain::PlayableRect>()
+        .map(|r| (r.min_x, r.min_z, r.max_x, r.max_z))
+        .or_else(|| terrain.map(|t| (Fx::ZERO, Fx::ZERO, Fx::from_num(t.width), Fx::from_num(t.height))))
+        .unwrap_or((Fx::ZERO, Fx::ZERO, Fx::MAX, Fx::MAX))
+}
+
+/// Transports starting an unload order pick where to set down
+/// (`sim::landing`), in id order, each holding its spot from the next; the
+/// order's own point when there's nowhere. Held until the order is done.
+fn drop_spots(world: &mut EntityWorld, commands: &Commands, nav: Option<&crate::engine::sim::nav::NavGrid>, terrain: Option<&crate::engine::sim::terrain::Terrain>, lua: &Lua, spots: &mut crate::engine::sim::landing::LandingSpots) {
+    use crate::engine::sim::command::{CommandKind as K, CommandTarget};
+    use crate::engine::sim::landing::{find_spot, Ground, Needs, ReservedCells};
+    for &unit in spots.0.keys() {
+        if let Some(u) = world.get_mut(unit).and_then(|e| e.unit.as_deref_mut())
+            && u.drop_spot.as_deref().is_some_and(|s| commands.current(unit).is_none_or(|c| c.id != s.0)) {
+            u.drop_spot = None;
+        }
+    }
+    let unloading = commands.units_doing(&[K::TransportUnloadUnits, K::TransportUnloadSpecificUnits]);
+    let mut reserved = None;
+    for unit in unloading {
+        let Some(cmd) = commands.current(unit).filter(|c| matches!(c.kind, K::TransportUnloadUnits | K::TransportUnloadSpecificUnits)) else { continue };
+        let (id, CommandTarget::Ground(goal)) = (cmd.id, cmd.target) else { continue };
+        let Some((pos, needs)) = world.get(unit).filter(|e| !e.destroyed && e.attachment.is_none()).and_then(|e| {
+            let u = e.unit.as_deref()?;
+            // (A carrier launches from where it is.)
+            if u.motion_params.kind != MotionKind::Air || u.staging.is_some() || u.drop_spot.as_deref().is_some_and(|s| s.0 == id) {
+                return None;
+            }
+            let air = &u.motion_params.air;
+            Some((e.position(), Needs { side: air.land_footprint, max_slope: air.land_max_slope, on_water: false }))
+        }) else {
+            continue;
+        };
+        let reserved = reserved.get_or_insert_with(|| ReservedCells::new(spots));
+        let found = find_spot(&Ground { world, nav, terrain, bounds: landing_bounds(lua, terrain), reserved }, unit, pos, goal, needs);
+        if let Some((_, rect)) = found {
+            if let Some(old) = spots.0.insert(unit, rect) {
+                reserved.remove(unit, old);
+            }
+            reserved.insert(unit, rect);
+        }
+        if let Some(u) = world.get_mut(unit).and_then(|e| e.unit.as_deref_mut()) {
+            u.drop_spot = Some(Box::new((id, found.map_or(goal, |f| f.0))));
+        }
+    }
+}
+
 /// Idle aircraft landing (`sim::landing`), serially after a movement pass:
 /// those due look for a spot (found: reserved and flown to; not:
 /// `CannotFindPlaceToLand` and the wait starts over), those down on theirs
@@ -200,36 +250,33 @@ fn land(
     spots: &mut crate::engine::sim::landing::LandingSpots,
     layer_events: &mut Vec<(u32, crate::engine::sim::layer::Layer, crate::engine::sim::layer::Layer)>,
 ) {
-    use crate::engine::sim::landing::{find_spot, Ground, ReservedCells};
+    use crate::engine::sim::landing::{find_spot, Ground, Needs, ReservedCells};
     use crate::engine::sim::layer::Layer;
     use movement::LandEvent;
     if !spots.0.is_empty() {
         // Spots of aircraft no longer landing or landed (an order came, or
         // they died).
-        spots.0.retain(|&id, _| world.get(id).filter(|e| !e.destroyed).and_then(|e| e.unit.as_deref()).is_some_and(|u| u.motion_state.landing.is_some() || u.layer != Layer::Air));
+        spots.0.retain(|&id, _| world.get(id).filter(|e| !e.destroyed).and_then(|e| e.unit.as_deref()).is_some_and(|u| u.motion_state.landing.is_some() || u.drop_spot.is_some() || u.layer != Layer::Air));
     }
     if !moved.iter().any(|m| m.land.is_some()) {
         return;
     }
     static STUCK: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::engine::sim::unit_state::UnitStates::index("CannotFindPlaceToLand").expect("state"));
     let tick = crate::engine::api::sim_time::current_tick(lua);
-    let bounds = lua
-        .app_data_ref::<crate::engine::api::terrain::PlayableRect>()
-        .map(|r| (r.min_x, r.min_z, r.max_x, r.max_z))
-        .or_else(|| terrain.map(|t| (Fx::ZERO, Fx::ZERO, Fx::from_num(t.width), Fx::from_num(t.height))))
-        .unwrap_or((Fx::ZERO, Fx::ZERO, Fx::MAX, Fx::MAX));
+    let bounds = landing_bounds(lua, terrain);
     let mut reserved = ReservedCells::new(spots);
     for m in moved {
         let Some(event) = m.land else { continue };
         match event {
             LandEvent::Search => {
-                let Some((pos, goal, footprint, on_water)) = world.get(m.unit).and_then(|e| {
+                let Some((pos, goal, needs)) = world.get(m.unit).and_then(|e| {
                     let u = e.unit.as_deref()?;
-                    Some((e.position(), u.motion_state.hold?, u.motion_params.air.land_footprint, u.motion_params.air.lands_on_water))
+                    let air = &u.motion_params.air;
+                    Some((e.position(), u.motion_state.hold?, Needs { side: air.land_footprint, max_slope: air.land_max_slope, on_water: air.lands_on_water }))
                 }) else {
                     continue;
                 };
-                let found = find_spot(&Ground { world, nav, terrain, bounds, reserved: &reserved }, m.unit, pos, goal, footprint, on_water);
+                let found = find_spot(&Ground { world, nav, terrain, bounds, reserved: &reserved }, m.unit, pos, goal, needs);
                 let Some(u) = world.get_mut(m.unit).and_then(|e| e.unit.as_deref_mut()) else { continue };
                 u.states.set(*STUCK, found.is_none());
                 match found {
@@ -252,7 +299,9 @@ fn land(
                 }
             }
             LandEvent::TakeOff => {
-                if let Some(rect) = spots.0.remove(&m.unit) {
+                // (One off to a drop keeps the spot it holds there.)
+                let dropping = world.get(m.unit).and_then(|e| e.unit.as_deref()).is_some_and(|u| u.drop_spot.is_some());
+                if let Some(rect) = (!dropping).then(|| spots.0.remove(&m.unit)).flatten() {
                     reserved.remove(m.unit, rect);
                 }
                 if let Some(u) = world.get_mut(m.unit).and_then(|e| e.unit.as_deref_mut()) {
@@ -511,6 +560,7 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
             n.refresh();
         }
         drop(_section);
+        drop_spots(&mut world, &commands, lua.app_data_ref::<crate::engine::sim::nav::NavGrid>().as_deref(), lua.app_data_ref::<crate::engine::sim::terrain::Terrain>().as_deref(), lua, landing_spots);
         let _section = crate::prof_span!("movement candidates");
         movement::candidates(&world, &commands, candidates);
         drop(_section);

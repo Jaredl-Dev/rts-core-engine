@@ -311,7 +311,7 @@ fn a_transport_assisting_a_ferry_beacon_joins_its_route() {
     let (a, b) = (spawn(250.0, 450.0), spawn(404.0, 596.0));
     let t = tick_now(&engine) + 1;
     send(&engine, t, 0, PlayerCommand { kind: CommandKind::Ferry, ..move_to(1, &[a], 400.0, 600.0) });
-    send(&engine, t, 1, PlayerCommand { kind: CommandKind::Ferry, queue: true, ..move_to(1, &[a], 440.0, 640.0) });
+    send(&engine, t, 1, PlayerCommand { kind: CommandKind::Ferry, queue: true, ..move_to(1, &[a], 432.0, 592.0) });
     for _ in 0..3 {
         engine.tick().unwrap();
     }
@@ -344,7 +344,7 @@ fn a_transport_assisting_a_ferry_beacon_joins_its_route() {
             && tanks[..2].iter().all(|&tank| {
                 let p = position(&engine, tank);
                 let attached = engine.sim_lua().app_data_ref::<EntityWorld>().unwrap().get(tank).is_some_and(|e| e.attachment.is_some());
-                !attached && ((p.0 - 440.0).powi(2) + (p.1 - 640.0).powi(2)).sqrt() < 12.0
+                !attached && ((p.0 - 432.0).powi(2) + (p.1 - 592.0).powi(2)).sqrt() < 12.0
             });
         if delivered {
             break;
@@ -2065,6 +2065,73 @@ fn aboard_of(engine: &engine::Engine, unit: u32) -> Option<u32> {
     engine.sim_lua().app_data_ref::<EntityWorld>().unwrap().get(unit).and_then(|e| e.attachment.map(|a| a.parent))
 }
 
+/// Killed by the engine's own `Unit::Kill` (FAF's `KillCargo` out of the
+/// way, as in the base game's Lua), a transport takes its cargo with it:
+/// each let go (`OnTransportDetach`), then killed 10 times over, before the
+/// transport's own `OnKilled` (`probe_trans_death`).
+#[test]
+fn a_killed_transport_takes_its_cargo_with_it() {
+    let Some((mut engine, transport, cargo)) = loaded_transport() else { return };
+    send(&engine, tick_now(&engine) + 1, 0, PlayerCommand { kind: CommandKind::Move, target: ground(460.0, 600.0), ..move_to(1, &[transport], 0.0, 0.0) });
+    for _ in 0..20 {
+        engine.tick().unwrap();
+    }
+    let list = cargo.iter().map(|c| format!("'{c}'")).collect::<Vec<_>>().join(", ");
+    let heard: String = engine
+        .sim_lua()
+        .load(format!(
+            "local tr = GetUnitById('{transport}') \
+             local heard = {{}} \
+             local function note(u, name, cb) \
+                 local f = u[cb] \
+                 u[cb] = function(self, a, b, c) table.insert(heard, name .. cb .. (cb == 'OnKilled' and c or '')) return f(self, a, b, c) end \
+             end \
+             note(tr, 'tr ', 'OnTransportDetach') note(tr, 'tr ', 'OnKilled') \
+             for _, id in {{ {list} }} do note(GetUnitById(id), '', 'OnKilled') end \
+             moho.entity_methods.Kill(tr) \
+             return table.concat(heard, ', ')"
+        ))
+        .eval()
+        .expect("kill");
+    // (1 in 100 is let go alive, by the sim's own random numbers: none here.)
+    let each = "tr OnTransportDetach, OnKilled10, ";
+    assert_eq!(heard, format!("{}tr OnKilled0", each.repeat(3)));
+    let w = engine.sim_lua().app_data_ref::<EntityWorld>().unwrap();
+    assert!(cargo.iter().all(|&c| w.get(c).is_none_or(|e| e.cold.killed && e.attachment.is_none())), "all dead, none still hanging on");
+}
+
+/// Two transports ordered to unload at one point set down apart, each on
+/// free ground: the first at the point, the second one step of the search
+/// (twice its footprint's longer side: 8) away (`probe_trans_drop`
+/// `twoatonce`).
+#[test]
+fn a_transport_unloads_beside_a_spot_already_taken() {
+    let Some((mut engine, transport, cargo)) = loaded_transport() else { return };
+    let other: u32 = engine
+        .sim_lua()
+        .load(
+            "local tr = CreateUnitHPR('uea0107', 'ARMY_1', 380, 40, 600, 0, 0, 0) \
+             local tank = CreateUnitHPR('uel0201', 'ARMY_1', 380, 25, 600, 0, 0, 0) \
+             tank:AttachBoneTo(0, tr, 'Left_Attachpoint_sml_01') \
+             return tonumber(tr:GetEntityId())",
+        )
+        .eval()
+        .expect("second transport");
+    engine.tick().unwrap();
+    let unload = PlayerCommand { kind: CommandKind::TransportUnloadUnits, target: ground(432.0, 592.0), ..move_to(1, &[transport, other], 0.0, 0.0) };
+    send(&engine, tick_now(&engine) + 1, 0, unload);
+    for _ in 0..3 {
+        engine.tick().unwrap();
+    }
+    let spot = |e: &engine::Engine, id: u32| e.sim_lua().app_data_ref::<EntityWorld>().unwrap().get(id).unwrap().unit.as_deref().unwrap().drop_spot.as_deref().map(|s| (s.1.x.to_num::<f64>(), s.1.z.to_num::<f64>()));
+    let (a, b) = (spot(&engine, transport).expect("a spot"), spot(&engine, other).expect("a spot"));
+    assert_eq!(a, (432.0, 592.0), "the first has the point itself");
+    assert_eq!((b.0 - a.0).abs().max((b.1 - a.1).abs()), 8.0, "the second one step off: {b:?}");
+    run_unloads(&mut engine, transport);
+    let at = position(&engine, cargo[0]);
+    assert!((at.0 - 432.0).hypot(at.1 - 592.0) < 6.0, "at the point: {at:?}");
+}
+
 /// The Unload mode's click with cargo picked in FAF's construction panel
 /// (`AddToSessionExtraSelectList`), as the interface sends it: one
 /// unload-specific order for the transport and the picked cargo.
@@ -2094,7 +2161,7 @@ fn run_unloads(engine: &mut engine::Engine, transport: u32) {
 #[test]
 fn unload_specific_lets_off_only_the_picked_cargo() {
     let Some((mut engine, transport, cargo)) = loaded_transport() else { return };
-    send(&engine, tick_now(&engine) + 1, 0, unload_specific(&[transport, cargo[1]], 440.0, 600.0, false));
+    send(&engine, tick_now(&engine) + 1, 0, unload_specific(&[transport, cargo[1]], 432.0, 592.0, false));
     engine.tick().unwrap();
     engine.tick().unwrap();
     let current = |e: &engine::Engine, id: u32| e.sim_lua().app_data_ref::<Commands>().unwrap().current(id).map(|c| (c.kind, c.id));
@@ -2104,7 +2171,7 @@ fn unload_specific_lets_off_only_the_picked_cargo() {
     run_unloads(&mut engine, transport);
     assert_eq!(aboard_of(&engine, cargo[1]), None, "the picked tank is off");
     let at = position(&engine, cargo[1]);
-    assert!((at.0 - 440.0).hypot(at.1 - 600.0) < 6.0, "at the point: {at:?}");
+    assert!((at.0 - 432.0).hypot(at.1 - 592.0) < 6.0, "at the point: {at:?}");
     assert_eq!(aboard_of(&engine, cargo[0]), Some(transport), "the others stay aboard");
     assert_eq!(aboard_of(&engine, cargo[2]), Some(transport), "the others stay aboard");
     assert!(engine.sim_lua().app_data_ref::<Commands>().unwrap().is_idle(cargo[1]), "its order is done once off");
@@ -2115,7 +2182,7 @@ fn unload_specific_lets_off_only_the_picked_cargo() {
 #[test]
 fn unload_specific_with_no_picked_cargo_aboard_lets_off_the_rest() {
     let Some((mut engine, transport, cargo)) = loaded_transport() else { return };
-    send(&engine, tick_now(&engine) + 1, 0, unload_specific(&[transport, cargo[1]], 440.0, 600.0, false));
+    send(&engine, tick_now(&engine) + 1, 0, unload_specific(&[transport, cargo[1]], 432.0, 592.0, false));
     let detach = PlayerCommand { kind: CommandKind::DetachFromTransport, target: CommandTarget::None, ..move_to(1, &[cargo[1]], 0.0, 0.0) };
     send(&engine, tick_now(&engine) + 3, 0, detach);
     run_unloads(&mut engine, transport);
@@ -2123,7 +2190,7 @@ fn unload_specific_with_no_picked_cargo_aboard_lets_off_the_rest() {
         assert_eq!(aboard_of(&engine, t), None, "{t} is off");
     }
     let at = position(&engine, cargo[0]);
-    assert!((at.0 - 440.0).hypot(at.1 - 600.0) < 8.0, "the rest at the point: {at:?}");
+    assert!((at.0 - 432.0).hypot(at.1 - 592.0) < 8.0, "the rest at the point: {at:?}");
 }
 
 /// Two queued unloads, each picked its own unit: each lets off its own
@@ -2131,13 +2198,13 @@ fn unload_specific_with_no_picked_cargo_aboard_lets_off_the_rest() {
 #[test]
 fn queued_unload_specifics_keep_their_own_picks() {
     let Some((mut engine, transport, cargo)) = loaded_transport() else { return };
-    send(&engine, tick_now(&engine) + 1, 0, unload_specific(&[transport, cargo[0]], 440.0, 600.0, false));
-    send(&engine, tick_now(&engine) + 1, 1, unload_specific(&[transport, cargo[1]], 440.0, 640.0, true));
+    send(&engine, tick_now(&engine) + 1, 0, unload_specific(&[transport, cargo[0]], 432.0, 592.0, false));
+    send(&engine, tick_now(&engine) + 1, 1, unload_specific(&[transport, cargo[1]], 400.0, 580.0, true));
     run_unloads(&mut engine, transport);
     let (a, b) = (position(&engine, cargo[0]), position(&engine, cargo[1]));
     assert_eq!((aboard_of(&engine, cargo[0]), aboard_of(&engine, cargo[1])), (None, None), "both picked are off");
-    assert!((a.0 - 440.0).hypot(a.1 - 600.0) < 6.0, "first at the first point: {a:?}");
-    assert!((b.0 - 440.0).hypot(b.1 - 640.0) < 6.0, "second at the second point: {b:?}");
+    assert!((a.0 - 432.0).hypot(a.1 - 592.0) < 6.0, "first at the first point: {a:?}");
+    assert!((b.0 - 400.0).hypot(b.1 - 580.0) < 6.0, "second at the second point: {b:?}");
     assert_eq!(aboard_of(&engine, cargo[2]), Some(transport), "the third stays aboard");
 }
 

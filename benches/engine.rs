@@ -869,7 +869,8 @@ fn movement(c: &mut Criterion) {
     // landed units in a 20 x 20 block round its goal, so it searches ring
     // by ring out past them (once per landing, not per tick).
     {
-        use rts_core_engine::engine::sim::landing::{find_spot, Ground, LandingSpots, ReservedCells};
+        use rts_core_engine::engine::sim::landing::{find_spot, Ground, LandingSpots, Needs, ReservedCells};
+        let needs = |side| Needs { side, max_slope: Fx::ZERO, on_water: false };
         use rts_core_engine::engine::api::blueprints::BlueprintKind;
         use rts_core_engine::engine::sim::entity::{EntityKind, EntityWorld};
         use rts_core_engine::engine::sim::math::FxQuat;
@@ -882,8 +883,8 @@ fn movement(c: &mut Criterion) {
         let reserved = ReservedCells::default();
         let ground = Ground { world: &world, nav: None, terrain: None, bounds: (Fx::ZERO, Fx::ZERO, Fx::from_num(1024), Fx::from_num(1024)), reserved: &reserved };
         let (at, goal) = (FxVec3::from_f64(470.0, 20.0, 500.0), FxVec3::from_f64(500.0, 0.0, 500.0));
-        assert!(find_spot(&ground, 9999, at, goal, (1, 4), false).is_some());
-        g.bench_function("landing spot (crowded)", |b| b.iter(|| black_box(find_spot(&ground, 9999, at, goal, (1, 4), false))));
+        assert!(find_spot(&ground, 9999, at, goal, needs(4)).is_some());
+        g.bench_function("landing spot (crowded)", |b| b.iter(|| black_box(find_spot(&ground, 9999, at, goal, needs(4)))));
         // Over a block of 10k reserved 1 x 1 spots, from its centre: every
         // ring cell taken, so all 900 are checked and none found (a 10k v
         // 10k air duel's aircraft auto-landing over their start).
@@ -897,8 +898,8 @@ fn movement(c: &mut Criterion) {
         let reserved = ReservedCells::new(&spots);
         let ground = Ground { world: &world, nav: None, terrain: None, bounds: (Fx::ZERO, Fx::ZERO, Fx::from_num(1024), Fx::from_num(1024)), reserved: &reserved };
         let (at, goal) = (FxVec3::from_f64(200.0, 20.0, 200.0), FxVec3::from_f64(200.5, 0.0, 200.5));
-        assert!(find_spot(&ground, 99_999, at, goal, (1, 1), false).is_none());
-        g.bench_function("landing spot (10k reserved)", |b| b.iter(|| black_box(find_spot(&ground, 99_999, at, goal, (1, 1), false))));
+        assert!(find_spot(&ground, 99_999, at, goal, needs(1)).is_none());
+        g.bench_function("landing spot (10k reserved)", |b| b.iter(|| black_box(find_spot(&ground, 99_999, at, goal, needs(1)))));
     }
     // The same over terrain: each mover snaps to the ground (four corner
     // heights and the tilt, `snap_to_ground`).

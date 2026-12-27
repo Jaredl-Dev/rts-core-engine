@@ -15,7 +15,7 @@ ForkThread(function()
         local a = CreateUnitHPR('uea0107', 'ARMY_1', 400, GetTerrainHeight(400, 600) + 8, 600, 0, 0, 0)
         local b = CreateUnitHPR('uea0107', 'ARMY_1', 300, GetTerrainHeight(300, 500) + 8, 500, 0, 0, 0)
         IssueFerry({ a, b }, at(400, 600))
-        IssueFerry({ a, b }, at(440, 680))
+        IssueFerry({ a, b }, at(456, 540))
         WaitTicks(5)
         local beacon = a:GetTransportFerryBeacon()
         local units = {}
@@ -43,7 +43,7 @@ ForkThread(function()
             delivered = 0
             for _, u in left do
                 local p = u:GetPosition()
-                if not u.Dead and VDist2(p[1], p[3], 440, 680) < 12 and not u:IsUnitState('Attached') then delivered = delivered + 1 end
+                if not u.Dead and VDist2(p[1], p[3], 456, 540) < 12 and not u:IsUnitState('Attached') then delivered = delivered + 1 end
             end
             if delivered == table.getn(left) then break end
         end
