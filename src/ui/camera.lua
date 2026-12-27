@@ -114,19 +114,21 @@ methods.Spin = function(self, headingRate, zoomRate) request(self, { spin_headin
 -- `UIZoomTo(units, seconds)`: frames the units. moho's (0x86ce20) frames
 -- their positions' box widened 20 each way, which sets the zoom to the box's
 -- larger side (0x7af970): one unit zooms to 40, two 40 apart to 80
--- (`probe_select_zoom`).
+-- (`probe_select_zoom`). It looks at the box's middle, height included: the
+-- camera rests on the ground along its line of sight, so a point under the
+-- ground would put the units off the middle of the view.
 function UIZoomTo(units, seconds)
-    local x0, z0, x1, z1
+    local x0, y0, z0, x1, y1, z1
     for _, u in units or {} do
         if u and not u:IsDead() then
             local p = u:GetPosition()
-            x0, z0 = math.min(x0 or p[1], p[1]), math.min(z0 or p[3], p[3])
-            x1, z1 = math.max(x1 or p[1], p[1]), math.max(z1 or p[3], p[3])
+            x0, y0, z0 = math.min(x0 or p[1], p[1]), math.min(y0 or p[2], p[2]), math.min(z0 or p[3], p[3])
+            x1, y1, z1 = math.max(x1 or p[1], p[1]), math.max(y1 or p[2], p[2]), math.max(z1 or p[3], p[3])
         end
     end
     if not x0 then return end
-    local cx, cz = (x0 + x1) / 2, (z0 + z1) / 2
-    request({}, { focus = { cx, 0, cz }, zoom = math.max(x1 - x0, z1 - z0) + 40, seconds = seconds or 0 })
+    local cx, cy, cz = (x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2
+    request({}, { focus = { cx, cy, cz }, zoom = math.max(x1 - x0, z1 - z0) + 40, seconds = seconds or 0 })
 end
 
 -- `UISelectAndZoomTo(userunit, seconds)`: selects the unit and frames it (the

@@ -749,14 +749,19 @@ fn camera_api_drives_the_camera() {
     assert!(vm.key("W", false, false, false).unwrap(), "W is FAF's zoom out");
     let r = vm.take_camera_requests().unwrap();
     assert!(r.iter().any(|r| r.zoom.is_some_and(|z| z > 200.0)), "zoomed out: {r:?}");
-    vm.update_units(&[UnitInfo { id: 3, blueprint: "uel0201".into(), army: 1, health: 1.0, max_health: 100.0, build_rate: 0.0, build: 1.0, position: [300.0, 20.0, 700.0], work: 0.0, shield: 0.0, econ: [0.0; 6], detail: None }]).unwrap();
+    let tank = |id, position| UnitInfo { id, blueprint: "uel0201".into(), army: 1, health: 1.0, max_health: 100.0, build_rate: 0.0, build: 1.0, position, work: 0.0, shield: 0.0, econ: [0.0; 6], detail: None };
+    vm.update_units(&[tank(3, [300.0, 20.0, 700.0]), tank(4, [340.0, 44.0, 700.0])]).unwrap();
     vm.lua().load("UIZoomTo({ GetUnitById('3') }, 0)").exec().unwrap();
     let r = vm.take_camera_requests().unwrap();
-    assert_eq!(r.last().and_then(|r| r.focus).map(|f| (f[0], f[2])), Some((300.0, 700.0)));
+    // At the unit's own height, or the view comes to rest beside it on high ground.
+    assert_eq!(r.last().and_then(|r| r.focus), Some([300.0, 20.0, 700.0]));
     // The units' box widened 20 each way (the real game's, probe_select_zoom).
     assert_eq!(r.last().and_then(|r| r.zoom), Some(40.0));
     // UISelectAndZoomTo (the avatars): selects the unit and frames it as UIZoomTo does.
     let zoom_to = r.last().and_then(|r| r.zoom);
+    vm.lua().load("UIZoomTo({ GetUnitById('3'), GetUnitById('4') }, 0)").exec().unwrap();
+    let r = vm.take_camera_requests().unwrap();
+    assert_eq!(r.last().map(|r| (r.focus, r.zoom)), Some((Some([320.0, 32.0, 700.0]), Some(80.0))), "two units: the middle of their box");
     vm.lua().load("SelectUnits(nil); UISelectAndZoomTo(GetUnitById('3'), 1)").exec().unwrap();
     let r = vm.take_camera_requests().unwrap();
     assert_eq!(r.last().map(|r| (r.focus.map(|f| (f[0], f[2])), r.zoom, r.seconds)), Some((Some((300.0, 700.0)), zoom_to, 1.0)));
