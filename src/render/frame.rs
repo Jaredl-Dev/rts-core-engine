@@ -3149,7 +3149,7 @@ mod selection_order_tests {
         let engine = data.engine();
         let vm = UserVm::with_cache(engine.vfs.clone(), engine.script_cache.clone()).expect("user vm");
         vm.init().expect("userInit.lua");
-        let info = |cargo: Vec<u32>| UnitInfo { id: 1, blueprint: "uea0104".into(), army: 1, health: 1.0, max_health: 100.0, build_rate: 0.0, build: 1.0, position: [10.0, 0.0, 10.0], work: 0.0, shield: 0.0, econ: [0.0; 6], detail: Some(crate::engine::snapshot::UnitDetail { cargo, ..Default::default() }) };
+        let info = |cargo: Vec<u32>| UnitInfo { id: 1, blueprint: "uea0104".into(), army: 1, health: 1.0, max_health: 100.0, build_rate: 0.0, build: 1.0, position: [10.0, 0.0, 10.0], work: 0.0, shield: 0.0, econ: [0.0; 6], focus: None, paused: false, detail: Some(crate::engine::snapshot::UnitDetail { cargo, ..Default::default() }) };
         vm.update_units(&[info(vec![])]).unwrap();
         assert!(!vm.update_units(&[info(vec![])]).unwrap(), "nothing changed");
         assert!(vm.update_units(&[info(vec![5])]).unwrap(), "a unit boarded");
@@ -3179,7 +3179,7 @@ mod selection_order_tests {
         vm.set_armies(&[rts_core_engine::engine::snapshot::ArmyInfo { index: 1, name: "ARMY_1".into(), nickname: "Player".into(), faction: 1, human: true, civilian: false }]).unwrap();
         vm.set_focus_army(1).unwrap();
         vm.start_hud().expect("game interface");
-        let info = |id| UnitInfo { id, blueprint: "uel0201".into(), army: 1, health: 1.0, max_health: 100.0, build_rate: 0.0, build: 1.0, position: [10.0, 0.0, 10.0], work: 0.0, shield: 0.0, econ: [0.0; 6], detail: None };
+        let info = |id| UnitInfo { id, blueprint: "uel0201".into(), army: 1, health: 1.0, max_health: 100.0, build_rate: 0.0, build: 1.0, position: [10.0, 0.0, 10.0], work: 0.0, shield: 0.0, econ: [0.0; 6], focus: None, paused: false, detail: None };
         let units = [info(1), info(2)];
         vm.update_units(&units).unwrap();
         vm.set_world(UiWorld::from_units(units.to_vec()));

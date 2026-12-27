@@ -115,6 +115,12 @@ pub struct UnitInfo {
     /// `DebugData::econ`): zeros for none, or for a unit whose economy the
     /// player doesn't see.
     pub econ: [f32; 6],
+    /// What it works on (`GetFocus`) and whether it's paused
+    /// (`GetIsPaused`), from the snapshot's `DebugData::jobs`: selected or
+    /// not, as moho replicates them. FAF's assist-to-upgrade reads an
+    /// unselected extractor's focus to leave one already upgrading alone.
+    pub focus: Option<u32>,
+    pub paused: bool,
     /// Selected units' details (`None`: not known).
     pub detail: Option<crate::engine::snapshot::UnitDetail>,
 }
@@ -135,6 +141,8 @@ impl UnitInfo {
             // (The view's -1 for none: the getter's 0.)
             shield: e.shield.max(0.0),
             econ: [0.0; 6],
+            focus: None,
+            paused: false,
             detail: None,
         }
     }
@@ -343,6 +351,8 @@ fn write_unit_basics(lua: &Lua, data: &LuaTable, u: &UnitInfo) -> LuaResult<(Lua
     };
     let [x, y, z] = u.position;
     UnitBasics { stamp, bp: &u.blueprint, army: u.army, health: u.health, max_health: u.max_health, build_rate: u.build_rate, build: u.build, x, y, z, work: u.work, shield: u.shield }.write_into(lua, &t)?;
+    t.raw_set("focus", u.focus)?;
+    t.raw_set("paused", u.paused)?;
     write_unit_econ(lua, &t, u.econ)?;
     Ok((t, fresh))
 }

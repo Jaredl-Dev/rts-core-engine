@@ -2023,3 +2023,9 @@ fn built_on_water() {
 fn assist_after_upgrade() {
     scenario("assist_after_upgrade", 12000);
 }
+
+/// Engineers told to assist a commander during its upgrade go on after it.
+#[test]
+fn assist_goes_on_after_enhancement() {
+    scenario("assist_goes_on_after_enhancement", 12000);
+}

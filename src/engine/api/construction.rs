@@ -1756,15 +1756,19 @@ pub struct GuardTasks(BTreeMap<EntityId, (CommandId, bool)>);
 /// (`CUnitGuardTask`'s constructor, MohoEngine.dll 0x101fbfa8..0x101fc05a):
 /// the target is being built or upgrading, and isn't a static factory
 /// (`FACTORY` and not `IsMobile`, which keeps an engineer that helped
-/// build a factory helping its production).
+/// build a factory helping its production). A unit enhancing isn't
+/// upgrading here, though FAF's `EnhanceTask` sets that state too: real
+/// engineers told to assist a commander part way through its upgrade go on
+/// guarding it once it's done and idle (dev/probes `probe_acuassist`).
 fn guard_ends_when_idle(lua: &Lua, target: EntityId) -> LuaResult<bool> {
     let upgrading = UnitStates::index("Upgrading").expect("unit state");
+    let enhancing = UnitStates::index("Enhancing").expect("unit state");
     let (being_built_or_upgrading, mobile) = {
         let w = entity::world(lua);
         let Some(e) = w.get(target).filter(|e| !e.destroyed) else { return Ok(false) };
         let unit = e.unit.as_deref();
         (
-            e.fraction_complete < Fx::ONE || unit.is_some_and(|u| u.states.contains(upgrading)),
+            e.fraction_complete < Fx::ONE || unit.is_some_and(|u| u.states.contains(upgrading) && !u.states.contains(enhancing)),
             unit.is_some_and(|u| u.motion_params.kind != crate::engine::sim::movement::MotionKind::None),
         )
     };

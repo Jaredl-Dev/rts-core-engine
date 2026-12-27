@@ -962,6 +962,10 @@ pub struct DebugData {
     /// orders the player sees, and of the selected ones, in id order; units
     /// with none left out. The interface's `GetEconData`.
     pub econ: Vec<(u32, [f32; 6])>,
+    /// (unit, what it works on, paused) of the same units, in id order;
+    /// those neither working nor paused left out. The interface's
+    /// `UserUnit:GetFocus` and `GetIsPaused`.
+    pub jobs: Vec<(u32, Option<u32>, bool)>,
     /// (unit, remaining waypoints from its position).
     pub paths: Vec<(u32, Vec<[f32; 3]>)>,
     /// (unit, max range) per weapon.
@@ -2996,6 +3000,9 @@ fn debug_data(lua: &mlua::Lua, req: &DebugRequest, view_army: Option<u32>, sink:
             for e in world.units().filter(|e| !e.destroyed && !e.cold.killed) {
                 let visible = orders_visible(e.army);
                 let Some(u) = e.unit.as_deref().filter(|_| visible || req.selection.binary_search(&e.id).is_ok()) else { continue };
+                if u.focus.is_some() || u.paused {
+                    out.jobs.push((e.id, u.focus, u.paused));
+                }
                 let econ = unit_econ(e.id, u, silo, events.as_deref());
                 if econ == [0.0; 6] {
                     continue;

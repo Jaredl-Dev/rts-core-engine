@@ -327,7 +327,7 @@ end
 __engine_unit_fresh = fresh
 
 -- Toggles as the selected units have them (the first unit's state).
-local function first(units) local u = units and units[1] return u and data[u._id] end
+local function first(units) local u = units and units[1] return u and fresh(u._id) end
 -- The units' shared fire state; -1 if any unit has no retaliate toggle or
 -- they differ (`probe_ui_units` A: engineer, radar, transport and
 -- `{tank, factory}` give -1; the sim still has a state for the radar).
@@ -351,7 +351,7 @@ function GetScriptBit(units, bit)
     return math.mod(math.floor(u.scriptBits / (2 ^ bit)), 2) == 1
 end
 function GetIsPaused(units) local u = first(units) return u and u.paused or false end
-function GetIsPausedOfUnit(unit) local u = unit and data[unit._id] return u and u.paused or false end
+function GetIsPausedOfUnit(unit) local u = unit and fresh(unit._id) return u and u.paused or false end
 
 -- The selected structures as a template, offsets from the first one
 -- (inferred: FAF re-centres on the first entry's footprint itself).

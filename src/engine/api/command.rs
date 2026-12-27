@@ -141,6 +141,15 @@ const MAX_QUEUED: usize = 500;
 /// Issues an order to `units` (a clearing one has emptied their queues
 /// first), leaving out units with more than [`MAX_QUEUED`] queued.
 pub(crate) fn issue(lua: &Lua, units: &[EntityId], kind: CommandKind, target: CommandTarget, blueprint: Option<String>, count: u32) -> CommandHandle {
+    issue_from(lua, units, kind, target, blueprint, count, false)
+}
+
+/// [`issue`], from a script or (`by_player`) the interface. A player's
+/// mobile build may be of something the unit will only be able to build
+/// once an upgrade is done (`build::could_build`); it is checked again when
+/// it starts. The real game's `IssueBuildMobile` refuses that one, even
+/// while the commander is upgrading (dev/probes `probe_acuassist`).
+pub(crate) fn issue_from(lua: &Lua, units: &[EntityId], kind: CommandKind, target: CommandTarget, blueprint: Option<String>, count: u32, by_player: bool) -> CommandHandle {
     // A build of a blueprint that doesn't exist is queued to nobody: the real
     // game's `AIBrain:BuildStructure` returns false for one and the game
     // carries on (dev/probes probe_ai_misc); queued, it would only fail when
@@ -156,7 +165,8 @@ pub(crate) fn issue(lua: &Lua, units: &[EntityId], kind: CommandKind, target: Co
         // real game's queue stays empty (dev/probes probe_rf_place, `Extra`);
         // queued, the builder walked to the site and failed there.
         (Some(bp), CommandKind::BuildMobile) => {
-            buildable = units.iter().copied().filter(|&u| crate::engine::api::build::can_build(lua, u, bp).unwrap_or(false)).collect();
+            let can = if by_player { crate::engine::api::build::could_build } else { crate::engine::api::build::can_build };
+            buildable = units.iter().copied().filter(|&u| can(lua, u, bp).unwrap_or(false)).collect();
             &buildable[..]
         }
         // An upgrade to something that isn't the unit's upgrade, or that it
