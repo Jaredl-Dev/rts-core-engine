@@ -6,7 +6,8 @@
 -- Join, Direct Connect) is networked: the engine's connection mesh
 -- (`ui/net_lobby.rs`, `net::core`), whose events a pump thread turns into
 -- FAF's callbacks each frame. Engine callbacks run the way moho runs them,
--- after the call that causes them. `LaunchGame` leaves the game configuration
+-- after the call that causes them, except the offline lobby's `Hosting`, which
+-- runs inside `HostGame`. `LaunchGame` leaves the game configuration
 -- for the renderer (`__engine_launch_request`, taken by
 -- `UserVm::take_launch_request`), which starts the session; in a networked
 -- lobby the host's launch goes to every peer, which launch the same game.
@@ -15,7 +16,7 @@ local methods = moho.lobby_methods
 -- The local player's peer id in an offline lobby (FAF's `UILobbyPeerId`).
 local LOCAL_ID = '0'
 
--- Runs `fn` on a later frame, as moho delivers its lobby events.
+-- Runs `fn` on a later frame.
 local function later(fn)
     ForkThread(function()
         WaitSeconds(0)
@@ -431,9 +432,11 @@ methods.HostGame = function(self)
         return
     end
     s.host = true
-    later(function()
-        if not s.destroyed then self:Hosting() end
-    end)
+    -- Before returning, as moho does: a frame later, the lobby's "connecting"
+    -- box was drawn. A script error is logged and kept from the caller (the
+    -- main menu's animation).
+    local ok, err = pcall(self.Hosting, self)
+    if not ok then WARN('lobby: Hosting failed: ' .. tostring(err)) end
 end
 
 methods.JoinGame = function(self, address, remotePlayerName, remotePlayerPeerId)
