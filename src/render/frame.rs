@@ -1575,6 +1575,9 @@ fn update_ui(s: &mut RenderState, dt: f32) {
     });
     s.rollover = rollover.and_then(|(x, y)| s.world.pick(x as f32, y as f32));
     let _ = vm.set_rollover(s.rollover);
+    if let Ok(mut r) = s.request.lock() {
+        r.hovered = s.rollover;
+    }
     // The selection's order waypoint nearest the cursor, within 12 pixels
     // (while one is dragged, that one); none while the graph is hidden.
     let shown = orders_shown(s);

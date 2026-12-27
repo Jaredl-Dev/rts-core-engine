@@ -1984,6 +1984,56 @@ fn unselected_own_units_carry_their_job() {
     assert!(!jobs.iter().any(|j| j.0 == ids[1]), "an enemy's isn't sent");
 }
 
+/// The hovered unit's details reach the interface unselected (FAF's hover
+/// panel: veterancy, regeneration, fuel, the queue of the factory it
+/// assists); of an enemy only its stats and fuel, not its orders.
+#[test]
+fn the_hovered_unit_carries_its_details() {
+    let Some((mut engine, _tanks, _)) = setup() else { return };
+    let ids: Vec<u32> = engine
+        .sim_lua()
+        .load(
+            r#"
+            local function make(bp, army, x) return CreateUnitHPR(bp, army, x, GetTerrainHeight(x, 620), 620, 0, 0, 0) end
+            local main, helper = make('ueb0101', 'ARMY_1', 426), make('ueb0101', 'ARMY_1', 440)
+            local enemy, other = make('uel0105', 'ARMY_2', 466), make('uel0201', 'ARMY_2', 470)
+            IssueBuildFactory({ main }, 'uel0201', 3)
+            IssueFactoryAssist({ helper }, main)
+            IssueGuard({ enemy }, other)
+            for _, u in { main, helper, enemy } do u:UpdateStat('VetExperience', 12.75) end
+            return { tonumber(main:GetEntityId()), tonumber(helper:GetEntityId()), tonumber(enemy:GetEntityId()) }
+            "#,
+        )
+        .eval()
+        .unwrap();
+    let (main, helper, enemy) = (ids[0], ids[1], ids[2]);
+    let (sink, rx, request) = engine::snapshot::channel();
+    engine.set_snapshot_sink(sink);
+    request.lock().unwrap().view = engine::snapshot::View::Army(1);
+    let mut hover = |unit: Option<u32>| {
+        request.lock().unwrap().hovered = unit;
+        let mut last = None;
+        for _ in 0..5 {
+            engine.tick().unwrap();
+            while let Ok(mut s) = rx.try_recv() {
+                drop(s.ticket.take());
+                last = Some(s.debug.units.clone());
+            }
+        }
+        last.expect("a snapshot")
+    };
+    assert!(hover(None).is_empty(), "nothing hovered or selected");
+    let units = hover(Some(helper));
+    assert_eq!(units.iter().map(|u| u.id).collect::<Vec<_>>(), vec![helper, main], "with the factory it assists");
+    assert_eq!(units[0].guarding, Some(main));
+    assert!(units[0].stats.iter().any(|(k, v)| k == "VetExperience" && *v == 12.0), "{:?}", units[0].stats);
+    assert!(!units[1].commands.is_empty(), "the main factory's queue");
+    let units = hover(Some(enemy));
+    assert_eq!(units.iter().map(|u| u.id).collect::<Vec<_>>(), vec![enemy], "not what an enemy assists");
+    assert_eq!(units[0].guarding, None);
+    assert!(units[0].stats.iter().any(|(k, _)| k == "VetExperience"));
+}
+
 /// Every own unit's economy reaches the interface, selected or not
 /// (`GetEconData`: FAF's assist-to-upgrade reads an unselected T2 mass
 /// extractor's production to see its adjacency, #254); an enemy's doesn't.
