@@ -192,6 +192,8 @@ pub enum Command {
     Hidden(Option<Duration>),
     /// FAF's Frametime option: the shortest a frame may take.
     MinFrame(Duration),
+    /// Whether a movie is playing ([`frame_floor`]).
+    Movie(bool),
     /// The monitor's refresh period, for a head that paces its own frames
     /// ([`Presenter::pace`]); `None`: it doesn't.
     VsyncPeriod(Option<Duration>),
@@ -261,6 +263,11 @@ const PACE_MARGIN: Duration = Duration::from_millis(2);
 /// default, which holds until an interface sets another (FAF's does as a game
 /// starts, `gamemain.AdjustFrameRate`, and when the option is changed).
 pub const DEFAULT_MIN_FRAME: Duration = Duration::from_millis(10);
+/// While a movie plays, each of moho's frames waits for the movie library's
+/// own "vsync", which a timer raises 60 times a second whatever the display
+/// (ForgedAlliance.exe 0x00B06E60; probed: the menu at 60 fps on a 120 Hz
+/// screen).
+const MOVIE_FRAME: Duration = Duration::from_nanos(1_000_000_000 / 60);
 /// How long a surface that held a frame up is left alone, at first and at
 /// most ([`Presenter::rest_surface`]).
 const SURFACE_REST_MIN: Duration = Duration::from_secs(1);
@@ -337,8 +344,10 @@ pub struct Presenter {
     /// waiting on the swapchain in it.
     started: Instant,
     min_frame: Duration,
-    /// When the Frametime cap last let a frame start: the next may start
-    /// one `min_frame` after it (a schedule, so the time outside a frame
+    /// [`Command::Movie`].
+    movie: bool,
+    /// When the cap ([`frame_floor`]) last let a frame start: the next may
+    /// start that long after it (a schedule, so the time outside a frame
     /// and sleep's overshoot don't add to the cap: 8 ms measured from each
     /// frame's start ran 120 Hz at ~116).
     frame_due: Instant,
@@ -429,6 +438,7 @@ impl Presenter {
             icon_cache: Default::default(),
             started: Instant::now(),
             min_frame: DEFAULT_MIN_FRAME,
+            movie: false,
             frame_due: Instant::now(),
             vsync_period: None,
             last_acquired: None,
@@ -533,6 +543,7 @@ impl Presenter {
                 self.sync_drawables();
             }
             Command::MinFrame(d) => self.min_frame = d,
+            Command::Movie(on) => self.movie = on,
             Command::VsyncPeriod(p) => self.vsync_period = p,
             Command::Hidden(interval) => {
                 if interval.is_some() != self.hidden.is_some() {
@@ -644,7 +655,7 @@ impl Presenter {
     /// Draws a frame: its snapshots taken in, the scene prepared with its
     /// input, the world overlays laid out, then everything encoded,
     /// submitted and presented. Returns what the frame worked out and how
-    /// long to wait before the next (the Frametime option's cap; offscreen
+    /// long to wait before the next ([`frame_floor`]; offscreen
     /// frames' pacing). `prepared` runs as the frame is taken (the main
     /// thread can make the next while this one is drawn: see [`run`]); not
     /// when this frame is likely drawn offscreen (the window hidden, the
@@ -1075,21 +1086,23 @@ impl Presenter {
         // A live view: the next frame at once. With vsync on, the display
         // paces it and FAF's Frametime cap is ignored (it only ever made
         // frames later than the refresh); off, the cap's shortest frame
-        // first. Offscreen frames have no vsync: paced, rather than
-        // spinning and taking CPU from the sim; but one drawn offscreen only
-        // to be saved (`unreadable`) is followed by the window's at once,
-        // and one drawn offscreen as its surface was configured again by
-        // the surface's first soon.
-        let delay = if unreadable || (presented && self.vsync) {
+        // first. A playing movie holds it to 60 a second either way
+        // ([`frame_floor`]). Offscreen frames have no vsync: paced, rather
+        // than spinning and taking CPU from the sim; but one drawn offscreen
+        // only to be saved (`unreadable`) is followed by the window's at
+        // once, and one drawn offscreen as its surface was configured again
+        // by the surface's first soon.
+        let floor = frame_floor(self.vsync, self.min_frame, self.movie);
+        let delay = if unreadable || (presented && floor.is_zero()) {
             Duration::ZERO
         } else if configured || held {
             // (Its new configuration's first texture soon.)
             OFFSCREEN_FRAME
         } else if presented {
             let now = Instant::now();
-            let due = self.frame_due + self.min_frame;
+            let due = self.frame_due + floor;
             // A frame or more behind: the schedule starts again from now.
-            self.frame_due = if due + self.min_frame < now { now } else { due };
+            self.frame_due = if due + floor < now { now } else { due };
             self.frame_due.saturating_duration_since(now)
         } else if self.screenshot_run || self.surface.is_none() {
             OFFSCREEN_FRAME
@@ -1441,6 +1454,14 @@ impl Drop for Presenter {
     }
 }
 
+/// The shortest a frame shown in the window may take: the Frametime option's
+/// cap, which vsync overrides (the display paces frames; an engine choice),
+/// and at least [`MOVIE_FRAME`] while a movie plays, vsync or not.
+fn frame_floor(vsync: bool, min_frame: Duration, movie: bool) -> Duration {
+    let cap = if vsync { Duration::ZERO } else { min_frame };
+    if movie { cap.max(MOVIE_FRAME) } else { cap }
+}
+
 /// What the present thread waits for.
 enum Got {
     Frame(Box<Frame>),
@@ -1632,6 +1653,20 @@ mod tests {
 
     fn at(log: &[Ev], e: &Ev) -> usize {
         log.iter().position(|x| x == e).unwrap_or_else(|| panic!("no {e:?}: {log:?}"))
+    }
+
+    /// Moho's frames wait for its movie library's 60 Hz while a movie
+    /// plays.
+    #[test]
+    fn frames_are_a_sixtieth_apart_while_a_movie_plays() {
+        let sixtieth = Duration::from_secs(1) / 60;
+        let ms = Duration::from_millis;
+        assert_eq!(frame_floor(false, ms(10), true), sixtieth);
+        assert_eq!(frame_floor(true, ms(10), true), sixtieth, "with vsync too");
+        // A slower cap still holds, and without a movie nothing changes.
+        assert_eq!(frame_floor(false, ms(20), true), ms(20));
+        assert_eq!(frame_floor(false, ms(10), false), ms(10));
+        assert_eq!(frame_floor(true, ms(10), false), Duration::ZERO);
     }
 
     /// The main thread makes the next frame while the present thread draws

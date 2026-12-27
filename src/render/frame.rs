@@ -3126,6 +3126,10 @@ pub fn render_frame(s: &mut RenderState) {
         let font = s.egui_ctx.fonts(|f| egui::epaint::ImageDelta::full(f.image(), egui::epaint::TextureAtlas::texture_options()));
         egui_textures.set.insert(0, (egui::TextureId::default(), font));
     }
+    // Frames wait on moho's movie library while a movie plays. Not in an
+    // uncapped bench, which measures the machine's frames.
+    let movie = !s.bench_uncapped && s.front_end && s.ui.as_ref().is_some_and(|vm| vm.movie_playing());
+    s.command_heads(|| crate::render::present::Command::Movie(movie));
     // The frame to the presenter: the snapshots, the input, the
     // interface's draw list, egui's output.
     let frame = crate::render::present::Frame {

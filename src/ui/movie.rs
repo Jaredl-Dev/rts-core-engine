@@ -311,6 +311,11 @@ pub fn tick(lua: &Lua, dt: f32) -> LuaResult<()> {
     Ok(())
 }
 
+/// Whether any movie is playing.
+pub fn playing(lua: &Lua) -> bool {
+    lua.app_data_ref::<Movies>().is_some_and(|m| m.players.values().any(|p| p.playing))
+}
+
 /// Control `id`'s current frame, if it's a movie with one.
 pub fn frame(lua: &Lua, id: ControlId) -> Option<FrameRef> {
     let m = lua.app_data_ref::<Movies>()?;

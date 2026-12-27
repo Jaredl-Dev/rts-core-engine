@@ -2619,6 +2619,12 @@ impl UserVm {
         controls::set_mouse_head(&self.lua, head);
     }
 
+    /// Whether a movie is playing (moho's frames then wait on its movie
+    /// library).
+    pub fn movie_playing(&self) -> bool {
+        movie::playing(&self.lua)
+    }
+
     /// One UI frame: user threads, then `OnFrame` of controls that want it.
     pub fn frame(&self, dt: f32) -> LuaResult<()> {
         let t: f64 = self.lua.named_registry_value::<Option<f64>>("user.time")?.unwrap_or(0.0);

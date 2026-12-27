@@ -298,7 +298,7 @@ pub struct RenderState {
     pub proxy: winit::event_loop::EventLoopProxy<super::app::UserEvent>,
     /// `--bench-window` without `--prefs`: the frame cap (and, unless
     /// `vsync` says, vsync) go off as the interface starts
-    /// (`console::apply_profile`).
+    /// (`console::apply_profile`), and movies don't hold frames to 60 Hz.
     pub bench_uncapped: bool,
     /// `--vsync on|off`, applied after the profile.
     pub force_vsync: Option<bool>,
