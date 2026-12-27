@@ -92,7 +92,9 @@
 //! `OnStartTransportBeamUp(transport, bone)`, then the attach, then
 //! `OnStopTransportBeamUp`. No room: the transport's brain hears
 //! `OnTransportFull`. Air staging platforms (docking) skip all of these: an
-//! aircraft one has no room for waits in the air ([`PadSlots`]).
+//! aircraft one has no room for waits in the air ([`PadSlots`]). Aircraft
+//! low on fuel or hurt go to one by themselves from a patrol, an aggressive
+//! move or a guard ([`send_to_pads`]).
 //!
 //! From the real game (dev/probes probe_mov_air TR1..TR3,
 //! probe_ai_transport): the transport flying to its cargo and the cargo
@@ -183,6 +185,7 @@ fn release(lua: &Lua, carrier: EntityId, unit: EntityId) -> LuaResult<()> {
         air
     };
     set_state(lua, unit, "Attached", false);
+    set_state(lua, unit, "Refueling", false);
     if let (Some(c), Some(u)) = (object(lua, carrier)?, object(lua, unit)?) {
         UnitCallbacks::on_remove_from_storage(lua, &u, "unit", Obj::new(c))?;
     }
@@ -349,6 +352,24 @@ impl PadSlots {
     }
 }
 
+/// Aircraft on their way to an air staging pad, or in one that is a
+/// carrier, that no order sent ([`send_to_pads`]), and their trip.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub struct PadTrips(BTreeMap<EntityId, PadTrip>);
+
+/// One aircraft's trip to a pad.
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct PadTrip {
+    pad: EntityId,
+    /// The load order put ahead of the unit's own.
+    command: crate::engine::sim::command::CommandId,
+}
+
+/// Whether `command` is `unit`'s trip to a pad it went on by itself.
+pub(crate) fn on_pad_trip(lua: &Lua, unit: EntityId, command: crate::engine::sim::command::CommandId) -> bool {
+    lua.app_data_ref::<PadTrips>().is_some_and(|t| t.0.get(&unit).is_some_and(|t| t.command == command))
+}
+
 /// Ticks between a waiting aircraft asking a full pad again.
 const PAD_ASK_TICKS: u64 = 5;
 
@@ -375,6 +396,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     lua.set_app_data(Beaming::default());
     lua.set_app_data(Pickups::default());
     lua.set_app_data(PadSlots::default());
+    lua.set_app_data(PadTrips::default());
     lua.set_app_data(FerryTasks::default());
     crate::engine::api::ferry::register(lua);
     lua.set_app_data(CarrierLaunches::default());
@@ -1665,8 +1687,138 @@ fn carrier_launch(lua: &Lua, carrier: EntityId, kind: CommandKind, id: crate::en
     Ok(())
 }
 
+/// Whether a pad takes an aircraft that comes by itself: finished, with no
+/// orders of its own and not under water (MohoEngine.dll 0x10218e29..0x10218f16).
+fn pad_open(w: &crate::engine::sim::entity::EntityWorld, c: &Commands, pad: EntityId) -> bool {
+    use crate::engine::sim::layer::Layer;
+    w.get(pad).is_some_and(|e| {
+        !e.destroyed && !e.cold.killed && e.fraction_complete >= Fx::ONE && e.unit.as_deref().is_some_and(|u| u.staging.is_some() && !matches!(u.layer, Layer::Seabed | Layer::Sub))
+    }) && c.is_idle(pad)
+}
+
+/// Sends those of `units` (id order; each low on fuel or hurt,
+/// `Entity::needs_air_staging`) that have an air staging pad to go to, each
+/// to the first of its army's in id order (the oldest, not the nearest)
+/// that's within the pad's `StagingPlatformScanRadius` of it, in the
+/// playable area, open ([`pad_open`]) and has room. The rest carry on, and
+/// ask again at their next step. Allies' pads don't count. Moho's patrol
+/// and guard tasks do this (0x1020652a, 0x101fedb1, the search 0x10218c80)
+/// and run `CUnitRefuel` as a subtask: the order stays, and carries on once
+/// the aircraft leaves the pad. Ours queues a load order ahead of it.
+pub(crate) fn send_to_pads(lua: &Lua, units: &[EntityId]) {
+    use CommandKind as K;
+    if units.is_empty() {
+        return;
+    }
+    let pads: Vec<(EntityId, Option<u32>, FxVec3, Fx)> = {
+        let w = entity::world(lua);
+        let Some(c) = lua.app_data_ref::<Commands>() else { return };
+        w.units().filter_map(|e| Some((e, e.unit.as_deref()?.staging.as_deref()?))).filter(|(e, _)| pad_open(&w, &c, e.id)).map(|(e, s)| (e.id, e.army, e.position(), s.scan_radius)).collect()
+    };
+    if pads.is_empty() {
+        return;
+    }
+    let waiting: Vec<(EntityId, EntityId)> = lua.app_data_ref::<Commands>().map_or_else(Vec::new, |c| {
+        let loads = c.units_doing(&[K::TransportLoadUnits]);
+        loads.into_iter().filter_map(|u| if let CommandTarget::Entity(pad) = c.current(u)?.target { Some((u, pad)) } else { None }).collect()
+    });
+    let slotless = |u: EntityId| lua.app_data_ref::<PadSlots>().is_none_or(|p| !p.0.contains_key(&u));
+    for &unit in units {
+        // (A patrol in formation doesn't look: 0x10206525.)
+        if lua.app_data_ref::<Commands>().and_then(|c| c.current(unit).map(|c| c.kind)).is_none_or(|k| matches!(k, K::FormPatrol | K::FormAggressiveMove)) {
+            continue;
+        }
+        let Some((army, at)) = entity::world(lua).get(unit).map(|e| (e.army, e.position())) else { continue };
+        let found = pads.iter().find_map(|&(pad, owner, p, radius)| {
+            if owner != army || xz_dist2(at, p) > radius.saturating_mul(radius) || !crate::engine::api::command::playable(lua, owner, p) {
+                return None;
+            }
+            let (passenger, carrier) = carry_sides(lua, unit, pad);
+            if !crate::engine::sim::carry::can_carry(&passenger, &carrier) {
+                return None;
+            }
+            let slots = storage_slots(lua, pad);
+            if slots > 0 {
+                let coming = lua.app_data_ref::<PadTrips>().map_or(0, |t| t.0.iter().filter(|(u, t)| t.pad == pad && entity::world(lua).get(**u).is_some_and(|e| e.attachment.is_none())).count());
+                return (stored_units(lua, pad).len() + coming < slots as usize).then_some((pad, None));
+            }
+            let bone = assign_slot(lua, pad, unit)?;
+            // One ordered here that's about to be given a slot (it asks each
+            // `PAD_ASK_TICKS`) goes first: the real one asks as its order
+            // starts, so a pad four are ordered to is full at once.
+            if waiting.iter().any(|&(u, p)| p == pad && slotless(u) && has_space_for(lua, pad, u)) {
+                return None;
+            }
+            Some((pad, Some(pad_slot(lua, pad, bone)?)))
+        });
+        let Some((pad, dock)) = found else { continue };
+        let Some(command) = lua.app_data_mut::<Commands>().map(|mut c| c.issue_front(unit, K::TransportLoadUnits, CommandTarget::Entity(pad), None, 0)) else { continue };
+        if let Some(mut t) = lua.app_data_mut::<PadTrips>() {
+            t.0.insert(unit, PadTrip { pad, command });
+        }
+        // From the moment it sets off (the task's constructor, 0x1020b15c).
+        set_state(lua, unit, "Refueling", true);
+        // Its slot is taken from now on, so the next one sees what's left.
+        if let (Some(dock), Some(mut p)) = (dock, lua.app_data_mut::<PadSlots>()) {
+            p.0.insert(unit, dock);
+        }
+    }
+}
+
+/// Aircraft on guard look for a pad themselves as those on patrol do
+/// ([`send_to_pads`]; those ask from `Weapons::needs_pad`), at each step of
+/// their task that isn't in a fight.
+fn guards_to_pads(lua: &Lua) {
+    let tick = crate::engine::api::sim_time::current_tick(lua);
+    let units: Vec<EntityId> = {
+        let Some(c) = lua.app_data_ref::<Commands>() else { return };
+        let w = entity::world(lua);
+        let weapons = lua.app_data_ref::<crate::engine::sim::weapon::Weapons>();
+        let fights = |u: EntityId| weapons.as_deref().is_some_and(|w| w.of(u).iter().any(|w| matches!(w.target, Some(crate::engine::sim::weapon::WeaponTarget::Entity(_)))));
+        c.units_doing(&[CommandKind::Guard])
+            .into_iter()
+            .filter(|&u| (tick + u64::from(u)).is_multiple_of(crate::engine::sim::movement::PATROL_STEP_TICKS) && w.get(u).is_some_and(|e| e.needs_air_staging()) && !fights(u))
+            .collect()
+    };
+    send_to_pads(lua, &units);
+}
+
+/// Trips to a pad whose load order is over end, but for an aircraft inside
+/// a carrier ([`staging`] lets it out); one still flying gives up on a pad
+/// that's no longer open ([`pad_open`]; `CUnitRefuel`'s update,
+/// 0x1020b5e4..0x1020b625).
+fn pad_trips(lua: &Lua) {
+    let (mut given_up, mut over) = (Vec::new(), Vec::new());
+    if let (Some(c), Some(mut t)) = (lua.app_data_ref::<Commands>(), lua.app_data_mut::<PadTrips>()) {
+        let w = entity::world(lua);
+        t.0.retain(|&unit, trip| {
+            let Some(e) = w.get(unit).filter(|e| !e.destroyed && !e.cold.killed) else { return false };
+            if e.unit.as_deref().is_some_and(|u| u.stored_in == Some(trip.pad)) {
+                return true;
+            }
+            let flying = c.current(unit).is_some_and(|cmd| cmd.id == trip.command);
+            let open = pad_open(&w, &c, trip.pad);
+            if e.attachment.is_none() && !(flying && open) {
+                over.push(unit);
+                if flying {
+                    given_up.push(unit);
+                }
+            }
+            flying && open
+        });
+    }
+    for unit in over {
+        set_state(lua, unit, "Refueling", false);
+    }
+    for unit in given_up {
+        pop(lua, unit);
+    }
+}
+
 pub fn tick(lua: &Lua) -> LuaResult<()> {
     use CommandKind as K;
+    pad_trips(lua);
+    guards_to_pads(lua);
     // Launches whose order is gone (stopped, the carrier died) are over.
     let ended: Vec<EntityId> = match (lua.app_data_ref::<Commands>(), lua.app_data_mut::<CarrierLaunches>()) {
         (Some(c), Some(mut l)) => {
@@ -1962,8 +2114,10 @@ fn staging(lua: &Lua) -> LuaResult<()> {
         // 0x1020be18: fuel over 0.99 and full health, then
         // `TransportDetachUnit`). Held inside a carrier it stays until the
         // carrier unloads: the real game's stored interceptors ordered to
-        // move stay aboard (probe_launch).
-        let serviced = entity::world(lua).get(unit).is_some_and(|e| e.health >= e.max_health && e.unit.as_deref().is_some_and(|u| u.stored_in != Some(platform) && u.fuel_ratio > Fx::from_num(0.99)));
+        // move stay aboard (probe_launch). One that came by itself leaves
+        // a carrier too (state 1, 0x1020b837).
+        let visiting = lua.app_data_ref::<PadTrips>().is_some_and(|t| t.0.contains_key(&unit));
+        let serviced = entity::world(lua).get(unit).is_some_and(|e| e.health >= e.max_health && e.unit.as_deref().is_some_and(|u| (visiting || u.stored_in != Some(platform)) && u.fuel_ratio > Fx::from_num(0.99)));
         if serviced {
             leaving.push((unit, platform));
             continue;
@@ -2018,7 +2172,14 @@ fn staging(lua: &Lua) -> LuaResult<()> {
         }
     }
     for (unit, platform) in leaving {
-        detach(lua, platform, unit)?;
+        if entity::world(lua).get(unit).and_then(|e| e.unit.as_deref()).is_some_and(|u| u.stored_in == Some(platform)) {
+            // (A carrier under water keeps them until it's up.)
+            if !submerged(lua, platform) {
+                release(lua, platform, unit)?;
+            }
+        } else {
+            detach(lua, platform, unit)?;
+        }
     }
     Ok(())
 }

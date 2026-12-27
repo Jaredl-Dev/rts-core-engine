@@ -341,6 +341,8 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
         let terrain = lua.app_data_ref::<crate::engine::sim::terrain::Terrain>();
         crate::engine::sim::weapon::step_with(&mut weapons, &world, armies.as_deref(), intel.as_deref(), terrain.as_deref(), &mut events, crate::engine::sim::weapon::PARALLEL_MIN);
     }
+    let needs_pad = lua.app_data_mut::<Weapons>().map(|mut w| std::mem::take(&mut w.needs_pad)).unwrap_or_default();
+    crate::engine::api::transport::send_to_pads(lua, &needs_pad);
     auto_initiate_attacks(lua, &mut events);
     let _events = crate::prof_span!("lua weapon events");
     let now = crate::engine::api::sim_time::current_tick(lua);

@@ -779,6 +779,11 @@ pub struct Weapons {
     /// What each of `patrolling` attacks, id order.
     #[serde(default)]
     patrols: Vec<AirPatrol>,
+    /// Those of `patrolling` whose task asked for an air staging pad this
+    /// step ([`Entity::needs_air_staging`](crate::engine::sim::entity::Entity::needs_air_staging)),
+    /// id order: the caller sends them if there is one.
+    #[serde(skip)]
+    pub needs_pad: Vec<EntityId>,
     /// Live projectiles, id order, for projectile-targeting weapons (set by
     /// the caller before each step; empty when no weapon wants them).
     pub projectiles: Vec<ProjectileView>,
@@ -1387,12 +1392,16 @@ impl Weapons {
     /// weapon of 0x101c4260; the break-off 0x101c5c30). In the base game's
     /// data T3 fighters scan 100 and T1 ones 60, so T3 ones engage first, at
     /// 50 (dev/probes `probe_air_fights`: targets at tick 49 against 56).
+    /// The same step first looks for an air staging pad if the aircraft
+    /// needs one ([`Weapons::needs_pad`]; 0x1020652a), so never in the
+    /// middle of an attack.
     fn patrol_attacks(&mut self, world: &EntityWorld, armies: Option<&Armies>, intel: Option<&IntelGrids>, terrain: Option<&Terrain>) {
         let mut old = std::mem::take(&mut self.patrols).into_iter().peekable();
         let patrolling = std::mem::take(&mut self.patrolling);
         let cells = std::mem::take(&mut self.cells);
         let (nothing, no_projectiles, mut buf) = (std::collections::BTreeMap::new(), ProjectileGrid::default(), Vec::new());
         let mut patrols = Vec::with_capacity(patrolling.len());
+        self.needs_pad.clear();
         for &(unit, command) in &patrolling {
             while old.next_if(|p| p.unit < unit).is_some() {}
             let Some((me, data)) = world.get(unit).and_then(|e| Some((e, e.unit.as_deref()?))) else { continue };
@@ -1408,6 +1417,9 @@ impl Weapons {
             if p.attack.is_none() && self.tick >= p.next {
                 p.next = if p.next == started { started } else { self.tick } + crate::engine::sim::movement::PATROL_STEP_TICKS;
                 p.steps = p.steps.saturating_add(1);
+                if me.needs_air_staging() {
+                    self.needs_pad.push(unit);
+                }
                 if let Some(w) = self.of(unit).iter().find(|w| !w.manual_fire && w.max_radius > Fx::ZERO && !w.targets_projectiles) {
                     // The weapon's own search, reaching as far as the scan.
                     let mut w = WeaponState { target: None, target_from_order: false, primary_target: None, check_countdown: 0, order_seen: None, tracking_radius: scan / w.max_radius, ..w.clone() };
