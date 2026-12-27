@@ -99,6 +99,7 @@ saved_types! {
     "game_over" => api::sim_time::GameOver,
     "personality_names" => api::personality::PersonalityNames,
     "reclaims" => api::reclaim::Reclaims,
+    "guard_reclaims" => api::reclaim::GuardReclaims,
     "script_tasks" => api::script_task::ScriptTasks,
     "silo_jobs" => api::silo::SiloJobs,
     "teleports" => api::teleport::Teleports,
