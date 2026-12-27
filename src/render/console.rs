@@ -306,14 +306,21 @@ pub fn run(s: &mut RenderState, line: &str) {
 /// the Video ones FAF's setters skip at start (moho reads them from the
 /// profile when it makes the device), and Interface ones moho's start-up
 /// `optionslogic.Apply(true)` sends (strategic icons); the profile key and
-/// the command.
+/// the command. Not Frametime: FAF's setter skips start-up and FAF sends it
+/// itself as a game starts (`gamemain.AdjustFrameRate`); until then, or until
+/// the player changes the option, the cap stays
+/// [`DEFAULT_MIN_FRAME`](crate::render::present::DEFAULT_MIN_FRAME).
 const PROFILE_AT_START: &[(&str, &str)] = &[
     ("antialiasing", "SC_AntiAliasingSamples"),
     ("vsync", "SC_VerticalSync"),
-    ("frametime", "sc_FrameTimeClamp"),
     ("strat_icons_always_on", "ui_AlwaysRenderStrategicIcons"),
     ("strat_icon_scale", "ui_StrategicIconScale"),
 ];
+
+/// The commands [`PROFILE_AT_START`] sends for the profile `read` reads.
+fn profile_lines(read: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    PROFILE_AT_START.iter().filter_map(|(key, cmd)| Some(format!("{cmd} {}", read(key)?))).collect()
+}
 
 /// Interface options moho reads from the profile itself: their FAF setters
 /// send no command (SupremeCommander.exe has the key names as strings), so
@@ -381,9 +388,14 @@ pub fn apply_profile(s: &mut RenderState) {
         tracing::warn!("display modes for the options: {e}");
     }
     let read = |key: &str| vm.lua().load(format!("local v = GetOptions('{key}') return v ~= nil and tostring(v) or nil")).eval::<Option<String>>().ok().flatten();
-    let mut lines: Vec<String> = PROFILE_AT_START.iter().filter_map(|(key, cmd)| Some(format!("{cmd} {}", read(key)?))).collect();
+    let mut lines = profile_lines(read);
     if let Some(mode) = read("primary_adapter").filter(|m| m != DEFAULT_ADAPTER && s.screenshot.is_none()) {
         lines.push(format!("SC_PrimaryAdapter {mode}"));
+    }
+    // As a game starts, FAF sends Frametime only when its own Vertical Sync
+    // option is off, which `--vsync off` leaves as it was.
+    if s.force_vsync == Some(false) && !s.front_end {
+        lines.extend(read("frametime").map(|ms| format!("sc_FrameTimeClamp {ms}")));
     }
     // `--bench-window`: the frame rate the machine makes, not its
     // display's or the Frametime option's (FAF's default is 8 ms a frame:
@@ -633,6 +645,19 @@ mod tests {
         assert!(super::set_or_toggle(false, ""), "bare: toggles on");
         assert!(!super::set_or_toggle(true, ""), "bare: toggles off");
         assert!(super::set_or_toggle(true, "maybe"), "unreadable: unchanged");
+    }
+
+    /// FAF applies Frametime itself when a game starts, not before: with it
+    /// set to 8, the menu's cap stays moho's 10 ms.
+    #[test]
+    fn frametime_waits_for_a_game() {
+        let profile = |key: &str| match key {
+            "vsync" => Some("0".to_owned()),
+            "frametime" => Some("8".to_owned()),
+            _ => None,
+        };
+        assert_eq!(super::profile_lines(profile), ["SC_VerticalSync 0"]);
+        assert_eq!(crate::render::present::DEFAULT_MIN_FRAME, std::time::Duration::from_millis(10));
     }
 
     /// Shadow render distance: the slider's values cut shadows off there,

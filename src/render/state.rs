@@ -236,7 +236,8 @@ pub struct RenderState {
     /// picks among them).
     pub present_modes: Vec<wgpu::PresentMode>,
     /// FAF's Frametime option (`sc_FrameTimeClamp`): the shortest time a
-    /// frame takes (a frame rate cap; zero: none).
+    /// frame takes (a frame rate cap; zero: none). Starts at moho's
+    /// default ([`super::present::DEFAULT_MIN_FRAME`]).
     pub min_frame: std::time::Duration,
     /// FAF's Lock Fullscreen Cursor To Window option (`SC_ToggleCursorClip`).
     pub cursor_clip: bool,
@@ -740,7 +741,7 @@ impl RenderState {
             os_cursors: Default::default(),
             prefs: options.prefs.clone(),
             present_modes,
-            min_frame: std::time::Duration::ZERO,
+            min_frame: super::present::DEFAULT_MIN_FRAME,
             cursor_clip: false,
             spinning: None,
             cam_free: false,

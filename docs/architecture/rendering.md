@@ -33,7 +33,7 @@
 
 ## Sim/render separation
 - Sim runs at default 10Hz tick rate
-- Render runs at its own rate: with Vertical Sync on (FAF's default) at the display's refresh rate (`Fifo`, `Mailbox` on Wayland); with it off, no faster than FAF's Frametime option allows (`sc_FrameTimeClamp`, 2-16 ms a frame, 8 by default: ~125 fps), or uncapped if that's unset. A hidden window and offscreen runs are paced slower. On macOS with vsync off a frame never waits for a drawable: it is drawn into a texture of the head's own and copied into a drawable when one is free (`render/drawables.rs`, below). A head never has more than two frames with the GPU: with nothing pacing the frames to the display (vsync off, a display that's asleep), a GPU slower than they are made would otherwise queue them without bound, each holding its command buffers' memory (`Presenter::wait_for_gpu`).
+- Render runs at its own rate: with Vertical Sync on (FAF's default) at the display's refresh rate (`Fifo`, `Mailbox` on Wayland); with it off, no faster than `sc_FrameTimeClamp` allows (moho's 10 ms until a game starts or the option is changed, then what FAF sends: its Frametime option, 2-16 ms a frame, 8 by default: ~125 fps). A hidden window and offscreen runs are paced slower. On macOS with vsync off a frame never waits for a drawable: it is drawn into a texture of the head's own and copied into a drawable when one is free (`render/drawables.rs`, below). A head never has more than two frames with the GPU: with nothing pacing the frames to the display (vsync off, a display that's asleep), a GPU slower than they are made would otherwise queue them without bound, each holding its command buffers' memory (`Presenter::wait_for_gpu`).
 - Render thread holds a **snapshot** of sim state; never writes back
 - Entity positions are interpolated/extrapolated between sim ticks on the render side
 
@@ -659,7 +659,10 @@ FAF's Options > Video items reach the renderer as the console commands their
 setters send (`ConExecute`, queued by the user layer). Moho runs every
 setter at start (`optionslogic.Apply(true)`), but some skip themselves then
 (moho reads those from the profile when it makes the device): `apply_profile`
-sends those from the profile when an interface (front end or game) starts.
+sends those from the profile when an interface (front end or game) starts
+(not Frametime, which FAF sends itself as a game starts; only under
+`--vsync off` does `apply_profile` send it, in a game, as FAF's own Vertical
+Sync option may still be on, and FAF then sends nothing).
 
 | Option | Command | Here |
 |---|---|---|
@@ -667,7 +670,7 @@ sends those from the profile when an interface (front end or game) starts.
 | Primary Adapter | `SC_PrimaryAdapter windowed\|w,h,hz` (not at start) | windowed, or fullscreen: always borderless over the window's monitor at the desktop's mode, never exclusive (on Windows winit's exclusive fullscreen stays always-on-top, so Alt-Tab can't leave it). The option's choices are the monitor's modes (filled in when an interface starts). At start the profile's value is applied unless it's FAF's default `1024,768,60` (written into every new profile, so not a choice) or a `--screenshot` run |
 | Secondary Adapter | `SC_SecondaryAdapter` (refills its list) | not supported (a second world view on another monitor): its only choice is Disabled |
 | Vertical Sync | `SC_VerticalSync 0\|1` (not at start) | the surface's present mode: Fifo on (Wayland: Mailbox where offered, paced to the refresh); off, Immediate where offered, else Mailbox |
-| Frametime | `sc_FrameTimeClamp ms` (not at start) | the shortest frame, with vsync off: the render loop keeps to one frame per `ms` (a frame rate cap). With vsync on it is ignored (the display paces frames; an engine choice) |
+| Frametime | `sc_FrameTimeClamp ms` (not at start: FAF sends it when a game starts or the option is changed; until then moho's 10 ms) | the shortest frame, with vsync off: the render loop keeps to one frame per `ms` (a frame rate cap). With vsync on it is ignored (the display paces frames; an engine choice). |
 | Lock Fullscreen Cursor To Window | `SC_ToggleCursorClip 0\|1` | the cursor confined to the window while fullscreen (re-applied on focus); macOS can't confine it, so there it stays free |
 | Anti-Aliasing | `SC_AntiAliasingSamples n` (not at start) | 0 off, 1 SMAA (see SMAA above) |
 | Level Of Detail | `SC_CameraScaleLOD`, `cam_SetLOD` | the camera's LOD scale |

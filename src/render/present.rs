@@ -257,6 +257,10 @@ const GPU_WAIT_LIMIT: Duration = Duration::from_secs(1);
 /// How long before a drawable is due a paced head asks for it
 /// ([`Presenter::pace`]): its slack for a late estimate.
 const PACE_MARGIN: Duration = Duration::from_millis(2);
+/// The Frametime cap the engine starts with: moho's `sc_FrameTimeClamp`
+/// default, which holds until an interface sets another (FAF's does as a game
+/// starts, `gamemain.AdjustFrameRate`, and when the option is changed).
+pub const DEFAULT_MIN_FRAME: Duration = Duration::from_millis(10);
 /// How long a surface that held a frame up is left alone, at first and at
 /// most ([`Presenter::rest_surface`]).
 const SURFACE_REST_MIN: Duration = Duration::from_secs(1);
@@ -424,7 +428,7 @@ impl Presenter {
             gpu_last_ms: 0.0,
             icon_cache: Default::default(),
             started: Instant::now(),
-            min_frame: Duration::ZERO,
+            min_frame: DEFAULT_MIN_FRAME,
             frame_due: Instant::now(),
             vsync_period: None,
             last_acquired: None,
