@@ -543,6 +543,7 @@ pub fn spawn_unit_built_by(
         Some(Box::new(crate::engine::sim::entity::StagingService {
             refuel_multiplier: field("RefuelingMultiplier", 1.0)?,
             repair_amount: field("RefuelingRepairAmount", 20.0)?,
+            scan_radius: field("StagingPlatformScanRadius", 300.0)?,
             repair_energy: field("RepairConsumeEnergy", 2.0)?,
             repair_mass: field("RepairConsumeMass", 0.5)?,
             carrier: bp.get::<Option<LuaTable>>("CategoriesHash")?.map(|c| c.get::<Option<bool>>("CARRIER")).transpose()?.flatten().unwrap_or(false),

@@ -255,7 +255,7 @@ fn targeted(lua: &Lua, name: &'static str, kind: CommandKind) -> LuaResult<()> {
 /// that ignores it (`SetIgnorePlayableRect`) anywhere strictly inside the
 /// map (`0 < x < width`, the same for z: moho's heightfield size less one,
 /// taken as the size in cells).
-fn playable(lua: &Lua, army: Option<u32>, p: FxVec3) -> bool {
+pub(crate) fn playable(lua: &Lua, army: Option<u32>, p: FxVec3) -> bool {
     use crate::engine::api::terrain::{IgnorePlayableRect, PlayableRect};
     use crate::engine::sim::math::Fx;
     let size = lua.app_data_ref::<crate::engine::sim::terrain::Terrain>().map(|t| (Fx::from_num(t.width), Fx::from_num(t.height)));
@@ -757,7 +757,9 @@ pub fn order_state(lua: &Lua, unit: EntityId, state: u32) -> bool {
     if ![attacking, guarding, patrolling, loading, waiting, unloading].contains(&state) {
         return false;
     }
-    let Some((kind, target)) = lua.app_data_ref::<Commands>().and_then(|c| c.current(unit).map(|c| (c.kind, c.target))) else { return false };
+    // (On a trip to an air staging pad of its own it's still on its order:
+    // the real one reads `Patrolling` or `Guarding`, probe_airrefuel.)
+    let Some((kind, target)) = lua.app_data_ref::<Commands>().and_then(|c| c.queue(unit).find(|c| !crate::engine::api::transport::on_pad_trip(lua, unit, c.id)).map(|c| (c.kind, c.target))) else { return false };
     use CommandKind as K;
     match kind {
         K::Attack | K::FormAttack => state == attacking,
@@ -1365,7 +1367,9 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         /// the real game shows `IssueBuildFactory(..., 3)` (`probe_queue`).
         GetCommandQueue = |lua, this: Obj<moho::Unit>| {
             let id = entity::entity_id(&this)?;
-            let queue: Vec<crate::engine::sim::command::Command> = commands(lua).queue(id).cloned().collect();
+            // (Not its own trip to an air staging pad: a subtask of the
+            // order in the real game, which lists the order only.)
+            let queue: Vec<crate::engine::sim::command::Command> = commands(lua).queue(id).filter(|c| !crate::engine::api::transport::on_pad_trip(lua, id, c.id)).cloned().collect();
             let t = lua.create_table_with_capacity(queue.len(), 0)?;
             let mut n = 0;
             for c in &queue {

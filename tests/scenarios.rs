@@ -1925,6 +1925,20 @@ fn staging_waits() {
     scenario("staging_waits", 2000);
 }
 
+/// Planes on patrol go to a pad by themselves when low on fuel or hurt, and
+/// back to the patrol.
+#[test]
+fn staging_patrol() {
+    scenario("staging_patrol", 900);
+}
+
+/// Which pads they go to by themselves, from which orders, and what they do
+/// when it's full or dies.
+#[test]
+fn staging_trips() {
+    scenario("staging_trips", 2000);
+}
+
 /// The same on the base game's own files, whose blueprints lack what FAF's
 /// loader adds: planes circled its pads and never came down (issue #343).
 #[test]

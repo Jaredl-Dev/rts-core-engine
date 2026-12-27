@@ -1772,6 +1772,24 @@ impl EntityWorld {
 }
 
 impl Entity {
+    /// Whether an aircraft on patrol, aggressive move or guard looks for an
+    /// air staging pad by itself: fuel under 0.2, or health under 0.75 of
+    /// full; either will do. Only one that uses fuel (`Physics.FuelUseTime`)
+    /// and has the Dock command. Moho's test (MohoEngine.dll 0x10218c80, FA
+    /// exe 0x62f030); the limits are its console variables
+    /// `NeedRefuelThresholdRatio` and `NeedRepairThresholdRatio`, not
+    /// blueprint fields.
+    pub fn needs_air_staging(&self) -> bool {
+        /// `RULEUCC_Dock`.
+        const DOCK: u32 = 0x400000;
+        let Some(u) = self.unit.as_deref() else { return false };
+        u.motion_params.kind == crate::engine::sim::movement::MotionKind::Air
+            && self.attachment.is_none()
+            && u.fuel_ratio >= Fx::ZERO
+            && u.command_caps & DOCK != 0
+            && (u.fuel_ratio.saturating_mul(Fx::from_num(5)) < Fx::ONE || self.health.saturating_mul(Fx::from_num(4)) < self.max_health.saturating_mul(Fx::from_num(3)))
+    }
+
     pub fn position(&self) -> FxVec3 {
         self.position
     }
@@ -1879,6 +1897,9 @@ pub struct StagingService {
     pub refuel_multiplier: Fx,
     /// `RefuelingRepairAmount` (20): health per second while damaged.
     pub repair_amount: Fx,
+    /// `StagingPlatformScanRadius` (300): aircraft on patrol this close (2D)
+    /// come to it by themselves.
+    pub scan_radius: Fx,
     /// `RepairConsumeEnergy` (2) / `RepairConsumeMass` (0.5): asked of the
     /// economy each tick of repair.
     pub repair_energy: Fx,

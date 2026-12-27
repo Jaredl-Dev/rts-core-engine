@@ -84,6 +84,7 @@ saved_types! {
     "loading" => api::transport::Loading,
     "pickups" => api::transport::Pickups,
     "pad_slots" => api::transport::PadSlots,
+    "pad_trips" => api::transport::PadTrips,
     "ferry_tasks" => api::transport::FerryTasks,
     "ferry_routes" => api::ferry::FerryRoutes,
     "ferry_waits" => api::ferry::FerryWaits,
