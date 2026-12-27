@@ -1510,6 +1510,12 @@ fn patrol_single() {
     scenario("patrol_single", 400);
 }
 
+/// Automatic reclaim passes by what the army's storage has no room for.
+#[test]
+fn auto_reclaim_storage() {
+    scenario("auto_reclaim_storage", 2200);
+}
+
 #[test]
 fn engineer_attack_move() {
     scenario("engineer_attack_move", 900);

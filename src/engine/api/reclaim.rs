@@ -41,7 +41,12 @@
 //!
 //! Inferred, not verified against the binary: range = build range + 2
 //! (moho tests the reclaimer's `MaxBuildDistance`, from a distance not
-//! traced), auto-reclaim only takes props already in range (no detours).
+//! traced). Ours, not moho's: auto-reclaim only takes props already in range;
+//! the real game's engineers leave their route for one some way off
+//! (dev/probes `probe_reclaimfull`).
+//!
+//! Auto-reclaimers pass by props of a resource the army has more than 3/4 of
+//! its storage of ([`storage_wants`]).
 
 use std::collections::BTreeMap;
 
@@ -52,6 +57,7 @@ use crate::engine::api::entity;
 use crate::lua_api::Obj;
 use crate::engine::sim::army::Armies;
 use crate::engine::sim::command::{CommandId, CommandKind, CommandTarget, Commands};
+use crate::engine::sim::economy::ResourceState;
 use crate::engine::sim::entity::{EntityId, EntityWorld};
 use crate::engine::sim::math::Fx;
 use crate::engine::sim::unit_state::UnitStates;
@@ -214,7 +220,36 @@ fn auto_candidates(lua: &Lua, tick: u64, busy: &BTreeMap<EntityId, Job>) -> Vec<
         .collect()
 }
 
-/// The nearest prop in reach with reclaim value (ties: lowest id).
+/// Which of the unit's army's storages are more than 3/4 full: (mass, energy).
+fn well_stocked(lua: &Lua, unit: EntityId) -> (bool, bool) {
+    let army = entity::world(lua).get(unit).and_then(|e| e.army);
+    let armies = lua.app_data_ref::<Armies>();
+    let Some(econ) = army.zip(armies.as_ref()).and_then(|(a, armies)| armies.get(a)).map(|a| &a.economy) else { return (false, false) };
+    let over = |r: &ResourceState| r.stored > r.capacity.saturating_mul(Fx::from_num(3) / Fx::from_num(4));
+    (over(&econ.mass), over(&econ.energy))
+}
+
+/// Whether an automatic reclaim takes `prop` with storages `stocked`
+/// ([`well_stocked`]): always with neither well stocked, else only when the
+/// prop's blueprint has some of a resource that isn't. It goes by the
+/// blueprint's `Economy.ReclaimMassMax` / `ReclaimEnergyMax`, not the
+/// values scripts set, so every wreck counts as mass (its blueprint has
+/// mass 1). Tested only when picking a prop: one already begun is finished,
+/// and a Reclaim order never asks. From moho's patrol task, which runs
+/// aggressive moves too (FA exe 0x61bf23), and dev/probes
+/// `probe_reclaimfull`.
+fn storage_wants(lua: &Lua, prop: EntityId, stocked: (bool, bool)) -> LuaResult<bool> {
+    if stocked == (false, false) {
+        return Ok(true);
+    }
+    let Some((kind, id)) = entity::world(lua).get(prop).map(|e| (e.cold.blueprint_kind, e.cold.blueprint_id.clone())) else { return Ok(false) };
+    let Some(economy) = entity::blueprint_table(lua, kind, &id)?.get::<Option<LuaTable>>("Economy")? else { return Ok(false) };
+    let has = |k: &str| -> LuaResult<bool> { Ok(economy.get::<Option<f64>>(k)?.unwrap_or(0.0) > 0.0) };
+    Ok((!stocked.0 && has("ReclaimMassMax")?) || (!stocked.1 && has("ReclaimEnergyMax")?))
+}
+
+/// The nearest prop in reach with reclaim value the army has room for
+/// (ties: lowest id).
 fn pick_prop(lua: &Lua, unit: EntityId, buf: &mut Vec<EntityId>) -> LuaResult<Option<EntityId>> {
     let ranked: Vec<(Fx, EntityId)> = {
         let w = entity::world(lua);
@@ -232,9 +267,11 @@ fn pick_prop(lua: &Lua, unit: EntityId, buf: &mut Vec<EntityId>) -> LuaResult<Op
         v.sort_unstable();
         v
     };
+    let stocked = well_stocked(lua, unit);
     for (_, id) in ranked {
         if let Some(obj) = entity::object(lua, id)?
-            && has_value(&obj)? {
+            && has_value(&obj)?
+            && storage_wants(lua, id, stocked)? {
             return Ok(Some(id));
         }
     }
