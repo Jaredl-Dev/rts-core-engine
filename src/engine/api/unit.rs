@@ -1079,6 +1079,8 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         /// FAF binary patch semantics: returns true (and sets nothing) when the stat
         /// does not exist yet, so Lua can create it via GetStat first. A
         /// string value is accepted and not kept (FAF only sets numbers).
+        /// Stats are whole numbers: a fraction is cut off towards zero, both
+        /// ways (dev/probes probe_unitstat: 12.75 reads 12, -5.7 reads -5).
         SetStat = |lua, (this, name, value): (Obj<moho::Unit>, String, LuaValue)| {
         // nil is accepted (FAF passes optional blueprint values) and stored as 0.
         let value = match value {
@@ -1091,7 +1093,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         with_unit(lua, &this, |u| match u.stats.get_mut(&name) {
             Some(v) => {
                 if let Some(value) = value {
-                    *v = value;
+                    *v = value.trunc();
                 }
                 false
             }
@@ -1104,7 +1106,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     #[allow(dead_code)]
     struct UnitStat {
         name: String,
-        /// `"Integer"`, `"Float"` or `"String"`.
+        /// `"Integer"` or `"String"`.
         r#type: String,
         /// Absent for a string stat.
         value: Option<f64>,
@@ -1114,8 +1116,8 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         /// which only gives it its type: its value starts at 0
         /// (`GetStat('X', 5).Value` is 0); without a default a missing stat
         /// is nil. A string default answers `{ Name, Type = 'String' }`
-        /// (dev/probes probe_unit_api, probe_api_spot). Integer or Float by
-        /// the value (inferred).
+        /// (dev/probes probe_unit_api, probe_api_spot). Any other stat is an
+        /// Integer, even with a fractional default (probe_unitstat).
         GetStat = |lua, (this, name, default): (Obj<moho::Unit>, String, LuaValue)| {
         let t = lua.create_table_with_capacity(0, 3)?;
         if matches!(default, LuaValue::String(_)) && with_unit(lua, &this, |u| !u.stats.contains_key(&name))? {
@@ -1128,7 +1130,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             return Ok(None);
         };
         t.raw_set("Name", name)?;
-        t.raw_set("Type", if value.fract() == 0.0 { "Integer" } else { "Float" })?;
+        t.raw_set("Type", "Integer")?;
         t.raw_set("Value", value)?;
         Ok(Some(shapes::Shaped::<UnitStat>::new(t)))
     })?;

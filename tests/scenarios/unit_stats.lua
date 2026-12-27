@@ -97,5 +97,11 @@ ForkThread(function()
     check(u:GetStat('ScenarioStat', 5).Value == 0, 'a default only types it')
     u:SetStat('ScenarioStat', 7)
     check(u:GetStat('ScenarioStat', 1).Value == 7, 'SetStat then sets it')
+    -- Whole numbers only, cut off towards zero (dev/probes probe_unitstat).
+    for value, reads in { [12.75] = 12, [99.99] = 99, [0.4] = 0, [-5.7] = -5 } do
+        u:SetStat('ScenarioStat', value)
+        local s = u:GetStat('ScenarioStat', 0.5)
+        check(s.Value == reads and s.Type == 'Integer', 'a stat set to ' .. value .. ' reads ' .. reads .. ', got ' .. s.Type .. ' ' .. s.Value)
+    end
     ScenarioResult.done = true
 end)

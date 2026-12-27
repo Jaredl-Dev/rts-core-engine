@@ -118,10 +118,9 @@ methods.GetStat = function(self, name, default)
     local v = u and u.stats and u.stats[name]
     -- Moho's interface reads a missing stat as 0 whatever the default
     -- (`probe_ui_units` A: `GetStat('NOPE', 7)` is `{ Name = 'NOPE', Type =
-    -- 'Integer', Value = 0 }`). Every measured stat was an `Integer`; a
-    -- fractional one as `Float` is a guess.
-    if v == nil then v = 0 end
-    return { Name = name, Type = math.floor(v) == v and 'Integer' or 'Float', Value = v }
+    -- 'Integer', Value = 0 }`). Stats are whole numbers (the sim's
+    -- `SetStat` cuts fractions off: `probe_unitstat`).
+    return { Name = name, Type = 'Integer', Value = v or 0 }
 end
 -- A name given here (FAF's rename dialog) wins over the sim's
 -- (`SetCustomName`: AI and campaign commanders).
