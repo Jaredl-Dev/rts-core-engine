@@ -4,7 +4,7 @@ use crate::lua_api::shapes;
 use mlua::prelude::*;
 
 use crate::engine::api::blueprints::{BlueprintKind, BlueprintRegistry};
-use crate::engine::api::callbacks::EntityCallbacks;
+use crate::engine::api::callbacks::{EntityCallbacks, UnitCallbacks};
 use crate::engine::api::{moho, script_object};
 use crate::lua_api::{MohoClass, Obj, Status, lua_fn, lua_method};
 use crate::engine::sim::entity::{EntityId, EntityKind, EntityWorld};
@@ -704,6 +704,13 @@ pub(crate) fn kill(lua: &Lua, this: Obj<moho::Entity>, instigator: shapes::Insti
     // over whatever the damage was (`Unit::Kill`, 0x10287983..0x10287a08).
     let id = entity_id(&this)?;
     let aboard = crate::engine::api::transport::let_go_killed(lua, id)?;
+    // A unit's script is told it's dead before anything else hears of it
+    // (`Unit::Kill` in FAF's exe, 0x6a82e6). Half the base game's aircraft
+    // killed in the air skip `Unit.OnKilled` (`DestroyNoFallRandomChance`),
+    // so nothing else marks them dead as they fall.
+    if world(lua).get(id).is_some_and(|e| e.unit.is_some()) {
+        UnitCallbacks::set_dead(lua, &Obj::<moho::Unit>::new(this.table().clone()), "unit")?;
+    }
     // Then the attachments hear of it (moho's `Entity::Kill`,
     // 0x1025e3b0, for every kind of entity): `parent:OnAttachedKilled(self)`,
     // then `child:OnParentKilled(self)` for each child.
