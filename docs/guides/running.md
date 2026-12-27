@@ -315,6 +315,14 @@ doesn't stall; once it's there a local `System: Screenshot saved: <name>` line s
 feed (red if it failed). Moho saved a `.bmp` and asked for a
 folder instead ([verifying-against-the-binary.md](../research/verifying-against-the-binary.md)).
 
+**In the menus and the lobby** (which have no chat feed) the confirmation, or why it failed, shows
+in the top-left corner for two seconds and fades. It is drawn after the frame is copied out, so it is
+in no screenshot.
+
+The key bound to `Dump_Frame` also works with a modal dialog up or a text box focused, where FAF
+blocks key bindings, if the chord types nothing (Ctrl or Alt held, or a function key). Every other
+key still goes to the dialog or text box.
+
 **From the command line:**
 The renderer saves its own frame, so no screen-recording permission is needed. It opens the window,
 waits for the tick, writes a PNG and exits. The sim holds at that tick until the frame is captured,

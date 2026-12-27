@@ -205,6 +205,7 @@ mod golden;
 #[cfg(test)]
 mod render_tests;
 pub mod scene;
+mod screenshot_note;
 #[cfg(test)]
 mod shader_tests;
 pub mod shadows;

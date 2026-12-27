@@ -2652,6 +2652,12 @@ pub fn key_down(lua: &Lua, name: &str, mods: Modifiers, repeat: bool) -> LuaResu
     Ok(Some(blocks))
 }
 
+/// Would [`key_down`] keep a key press from the key map? (An edit with the
+/// focus, a modal dialog's input capture, or a focus that blocks.)
+pub fn keeps_keys(lua: &Lua) -> LuaResult<bool> {
+    Ok(typing(lua) || input_capture(lua)?.is_some() || focused(lua).is_some_and(|f| f.1))
+}
+
 /// A `KeyDown` event for key `name`.
 fn key_event(lua: &Lua, name: &str, mods: Modifiers) -> LuaResult<LuaTable> {
     let raw = virtual_key(lua, name)?;

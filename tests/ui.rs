@@ -4804,3 +4804,77 @@ fn an_icon_mod_changes_strategic_icons() {
     assert!(left, "the pre-game data is only there while blueprints load");
     let _ = std::fs::remove_dir_all(&vault);
 }
+
+/// The screenshot key (`Dump_Frame`, Ctrl-F) works where FAF blocks key
+/// bindings: with a modal dialog up and in a focused text box, which keep
+/// every other key.
+#[test]
+fn screenshot_key_reaches_past_dialogs_and_text_boxes() {
+    let Some(vm) = vm() else { return };
+    vm.set_screen(1024.0, 768.0).unwrap();
+    vm.start_front_end().expect("main menu");
+    vm.lua()
+        .load(
+            r#"
+            local Group = import('/lua/maui/group.lua').Group
+            rawset(_G, 'Answers', {})
+            local dialog = Group(GetFrame(0))
+            import('/lua/ui/uiutil.lua').MakeInputModal(dialog, function() table.insert(Answers, 'enter') end, function() table.insert(Answers, 'esc') end)
+            rawset(_G, 'TheDialog', dialog)
+            "#,
+        )
+        .exec()
+        .unwrap();
+    vm.take_console().unwrap();
+    let dumps = |key: &str, ctrl: bool| {
+        assert!(vm.key(key, ctrl, false, false).unwrap(), "{key} is taken");
+        vm.take_console().unwrap()
+    };
+    assert_eq!(dumps("F", true), ["Dump_Frame"], "in a modal dialog");
+    for (key, ctrl) in [("A", true), ("C", true), ("Enter", false), ("Esc", false)] {
+        assert!(dumps(key, ctrl).is_empty(), "{key} stays with the dialog");
+    }
+    let answers: Vec<String> = vm.lua().load("return Answers").eval().unwrap();
+    assert_eq!(answers, ["enter", "esc"]);
+    vm.lua()
+        .load(
+            r#"
+            TheDialog:Destroy()
+            local edit = import('/lua/maui/edit.lua').Edit(GetFrame(0))
+            edit:SetMaxChars(20)
+            edit:AcquireFocus()
+            rawset(_G, 'TheEdit', edit)
+            "#,
+        )
+        .exec()
+        .unwrap();
+    assert!(vm.typing());
+    assert_eq!(dumps("F", true), ["Dump_Frame"], "in a text box");
+    // A typed key is the box's: its character follows the key press.
+    assert!(dumps("F", false).is_empty());
+    vm.text("f").unwrap();
+    let text: String = vm.lua().load("return TheEdit:GetText()").eval().unwrap();
+    assert_eq!(text, "f");
+}
+
+/// It is whatever chord the player bound to the screenshot key, if that
+/// chord types nothing.
+#[test]
+fn rebound_screenshot_key_reaches_a_text_box() {
+    let Some(vm) = vm() else { return };
+    let path = std::env::temp_dir().join(format!("rts-core-engine-test-shot-{}.prefs", std::process::id()));
+    std::fs::write(&path, "profile = {\n    current = 'player',\n    profiles = {\n        player = { Name = 'Player', UserKeyMap = { ['F11'] = 'cap_frame', ['K'] = 'cap_frame' } },\n    },\n}\n").unwrap();
+    vm.load_prefs(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    vm.set_screen(1024.0, 768.0).unwrap();
+    vm.start_front_end().expect("main menu");
+    vm.lua().load("import('/lua/maui/edit.lua').Edit(GetFrame(0)):AcquireFocus()").exec().unwrap();
+    vm.take_console().unwrap();
+    let dumps = |key: &str, ctrl: bool| {
+        vm.key(key, ctrl, false, false).unwrap();
+        vm.take_console().unwrap()
+    };
+    assert_eq!(dumps("F11", false), ["Dump_Frame"], "a function key types nothing");
+    assert!(dumps("F", true).is_empty(), "Ctrl-F isn't bound any more");
+    assert!(dumps("K", false).is_empty(), "K types");
+}

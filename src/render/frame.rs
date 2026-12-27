@@ -2735,9 +2735,11 @@ pub fn render_frame(s: &mut RenderState) {
             crate::render::console::run(s, &line);
         }
         // Screenshots written since the last frame: a line each in the chat
-        // feed (the main menu has none; the log has them all).
+        // feed. The front end has none: a note in the corner instead.
         for written in s.screenshot_rx.try_iter() {
-            if let Some(vm) = s.ui.as_ref().filter(|_| !s.front_end)
+            if s.front_end {
+                s.screenshot_note = Some(super::screenshot_note::Note::new(&written));
+            } else if let Some(vm) = s.ui.as_ref()
                 && let Err(e) = vm.screenshot_done(&written) {
                 tracing::warn!("screenshot message: {e}");
             }
@@ -2844,6 +2846,8 @@ pub fn render_frame(s: &mut RenderState) {
     let show_debug = s.show_debug;
     let mut show_status = s.show_status;
     let mut bar_points = 0.0;
+    s.screenshot_note = s.screenshot_note.take().filter(|n| s.front_end && !n.done());
+    let note = s.screenshot_note.as_ref();
     let egui_span = rts_core_engine::prof_span!("egui run");
     let full_output = s.egui_ctx.run_ui(raw_input, |ui| {
         // The stats bar (its button at the right hides it; the same button
@@ -2853,6 +2857,9 @@ pub fn render_frame(s: &mut RenderState) {
             egui::Area::new(egui::Id::new("cursor hint")).fixed_pos(at + egui::vec2(18.0, 18.0)).interactable(false).show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| ui.label(hint));
             });
+        }
+        if let Some(note) = note {
+            note.show(ui.ctx());
         }
         // The debug windows (Ctrl+` shows them).
         if show_debug {
