@@ -505,6 +505,12 @@ impl Engine {
                 info!(tick = i - 1, of = n, "game over: the run ends");
                 break;
             }
+            // The player left the session (`SessionEndGame`, from a window
+            // or `--headless-with-ui`'s interface): one last tick.
+            // (Closing a session sets `left` too: no last tick for that.)
+            if self.control.as_ref().is_some_and(|c| c.left() && !c.closed()) || snapshot::consumer_left(&self.sim_lua) {
+                self.end_left_game();
+            }
             if let (Some(control), Some((_, step))) = (&pace, speed_at.filter(|(t, _)| *t == i)) {
                 control.set_speed(snapshot::SimControl::percent_of(step));
             }
@@ -623,30 +629,33 @@ impl Engine {
         loop {
             self.sync_net_pause(&control);
             let tick = self.sim_lua.app_data_ref::<sim::scheduler::Scheduler>().map_or(0, |s| s.tick());
-            // The game is over (`EndGame`, the same tick on every client)
-            // or the player left it (`SessionEndGame`): no more ticks. The
-            // network stays up (chat, peers' leaving) and the renderer
-            // gets the final snapshot.
             // The renderer moved on (the main menu, another session).
             if control.closed() {
                 info!(tick, "session closed");
                 api::replay::end_recording(&self.sim_lua);
                 return Ok(());
             }
-            if api::sim_time::has_ended(&self.sim_lua) || control.left() {
+            // The game is over (`EndGame`, or we left): no more ticks.
+            // Unless we left, the network stays up (chat, peers' leaving).
+            // The renderer gets the final snapshot.
+            if api::sim_time::has_ended(&self.sim_lua) {
                 api::replay::end_recording(&self.sim_lua);
                 self.watchdog.beat();
                 if let Some(mut l) = self.sim_lua.remove_app_data::<crate::net::lockstep::Lockstep>() {
                     l.pump(&self.sim_lua);
                     self.sim_lua.set_app_data(l);
                 }
-                if (!snapshot::game_over_delivered(&self.sim_lua) || snapshot::resync_wanted(&self.sim_lua)) && !control.left() {
+                if !snapshot::game_over_delivered(&self.sim_lua) || snapshot::resync_wanted(&self.sim_lua) {
                     snapshot::republish(&self.sim_lua);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));
                 continue;
             }
-            if control.paused() || tick >= control.hold_at() {
+            // The player left the session: one last tick. As moho, none
+            // while paused: FAF's score screen resumes to get its scores.
+            if control.left() && !control.paused() {
+                self.end_left_game();
+            } else if control.paused() || tick >= control.hold_at() {
                 // Paused on purpose (or held for a screenshot): not a stall.
                 self.watchdog.beat();
                 // A save asked for while paused is taken now, not at the
@@ -749,6 +758,26 @@ impl Engine {
             Some(mut l) if requested != snapshot::SimControl::MAX => l.effective_speed(requested),
             _ => requested,
         }
+    }
+
+    /// The player left the session (`SessionEndGame`): as moho, this client
+    /// drops out of a networked game, then ends the game in its own sim only.
+    /// The next tick is its last: the end-of-game scripts put the final
+    /// scores in its `Sync`, which FAF's score screen waits for (real FAF
+    /// shows them after quitting mid-match).
+    fn end_left_game(&mut self) {
+        // A save asked for before leaving is of the game still running.
+        self.serve_save_requests();
+        // No more turns or checksums go out. (A window has closed the
+        // network already. The headless interface runs beside a tick that
+        // may still wait on the others, so it's closed here.)
+        if self.sim_lua.remove_app_data::<crate::net::lockstep::Lockstep>().is_some() {
+            crate::net::core::close_current();
+        }
+        // No keyframe of this last tick: replay seeks load them, and the
+        // recorded game had no game over here.
+        self.keyframes = None;
+        api::sim_time::end_game(&self.sim_lua);
     }
 
     /// A networked game: pausing is everyone's. A pause or resume from

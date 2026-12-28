@@ -413,7 +413,8 @@ pub struct SimControl {
     /// game, and as measured when running flat out ("max").
     effective: std::sync::atomic::AtomicU32,
     /// The player left the session (the interface's `SessionEndGame`: the
-    /// score screen, quitting): this client's sim runs no more ticks.
+    /// score screen, quitting): this client's sim ends its game with one
+    /// last tick.
     left: std::sync::atomic::AtomicBool,
     /// A networked game whose lobby fixed the game speed (`normal`, `fast`):
     /// the speed selector is off.
@@ -1343,6 +1344,8 @@ pub struct Handled {
     pub commands: u64,
     /// How long it took (wall time, for `--bench`).
     pub took: std::time::Duration,
+    /// It has left the session (`SessionEndGame`).
+    pub left: bool,
 }
 
 /// A consumer in lockstep with the sim ([`SnapshotSink::lockstep`]).
@@ -1359,6 +1362,8 @@ struct Consumer {
     /// Its time on the snapshots it has handled since the last
     /// [`take_consumer_time`].
     took: std::time::Duration,
+    /// It has left the session ([`consumer_left`]).
+    left: bool,
 }
 
 /// A connected sink/receiver pair (capacity: a few snapshots) and the
@@ -1399,7 +1404,7 @@ impl SnapshotSink {
     /// returned sender. A consumer that goes away ends the lockstep.
     pub fn lockstep(&mut self) -> std::sync::mpsc::Sender<Handled> {
         let (tx, rx) = std::sync::mpsc::channel();
-        self.consumer = Some(Consumer { rx, sent: 0, handled: 0, commands: 0, took: std::time::Duration::ZERO });
+        self.consumer = Some(Consumer { rx, sent: 0, handled: 0, commands: 0, took: std::time::Duration::ZERO, left: false });
         tx
     }
 
@@ -1449,6 +1454,7 @@ pub fn await_consumer(lua: &mlua::Lua, waiting: impl Fn()) {
                     consumer.handled += 1;
                     consumer.commands = h.commands;
                     consumer.took += h.took;
+                    consumer.left |= h.left;
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => waiting(),
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -1475,6 +1481,11 @@ pub fn take_consumer_time(lua: &mlua::Lua) -> Option<std::time::Duration> {
 /// rest wait for a later tick). `None`: no lockstep, take what has come.
 pub fn consumer_commands(lua: &mlua::Lua) -> Option<u64> {
     lua.app_data_ref::<SnapshotSink>()?.consumer.as_ref().map(|c| c.commands)
+}
+
+/// In lockstep with a consumer: it has left the session (`SessionEndGame`).
+pub fn consumer_left(lua: &mlua::Lua) -> bool {
+    lua.app_data_ref::<SnapshotSink>().is_some_and(|s| s.consumer.as_ref().is_some_and(|c| c.left))
 }
 
 /// `v.to_num::<f32>()`, bit for bit, without `fixed`'s generic conversion

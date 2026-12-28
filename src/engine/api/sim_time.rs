@@ -14,7 +14,9 @@ pub const SECONDS_PER_TICK: f64 = 0.1;
 /// `requested` and `IsGameOver` is true from then on; the end of that tick's
 /// beat latches it into `ended` (the user layer hears of it with that beat),
 /// and every later tick does nothing. Sim state: every client calls
-/// `EndGame` at the same tick, so every client stops at the same tick.
+/// `EndGame` at the same tick, so every client stops at the same tick (a
+/// client that left the session ends only its own, out of the lockstep:
+/// `Engine::end_left_game`).
 #[derive(Default, Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct GameOver {
     pub requested: bool,

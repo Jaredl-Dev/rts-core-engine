@@ -1781,7 +1781,8 @@ fn update_ui(s: &mut RenderState, dt: f32) {
         tracing::warn!("UI game over: {e}");
     }
     // The player left the session (FAF's score screen, quitting): this
-    // client's sim stops, and a networked game's players are told.
+    // client's sim ends its game with one last tick, and a networked game's
+    // players are told.
     if vm.take_session_left().unwrap_or(false) {
         tracing::info!("the player left the session");
         s.control.leave();

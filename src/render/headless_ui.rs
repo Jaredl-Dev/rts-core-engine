@@ -112,7 +112,10 @@ pub fn run(rx: Receiver<Snapshot>, request: SharedDebugRequest, handled: Sender<
         if !d.failed {
             d.update();
         }
-        if handled.send(rts_core_engine::engine::snapshot::Handled { commands: sent.sent(), took: started.elapsed() }).is_err() {
+        // (What a window does with `SessionEndGame`, `frame::update_ui`: the
+        // sim hears of it with this reply.)
+        let left = d.vm.as_ref().is_some_and(|vm| vm.take_session_left().unwrap_or(false));
+        if handled.send(rts_core_engine::engine::snapshot::Handled { commands: sent.sent(), took: started.elapsed(), left }).is_err() {
             break;
         }
     }

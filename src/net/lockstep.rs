@@ -531,9 +531,9 @@ impl Lockstep {
                 break;
             }
             // The player left (score screen, quit) or the session closed:
-            // this client runs no more ticks, so stop waiting. The tick
-            // finishes without the missing turns, on this client only,
-            // which nobody sees (no more turns or checksums go out).
+            // stop waiting. The tick finishes without the missing turns, on
+            // this client only, which the others don't see (no more turns or
+            // checksums go out).
             if self.stopped() {
                 tracing::warn!(tick = now, ?waiting, "lockstep: stopped waiting for players (the player left)");
                 break;

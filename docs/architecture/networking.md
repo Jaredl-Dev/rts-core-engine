@@ -349,6 +349,10 @@ for any mod.
   stays, taking no orders. A player who leaves says goodbye and is dropped at
   once; a crashed one's link times out after 20 s. A frozen but connected
   one shows in the dialog after 5 s quiet and Eject resumes the game.
+- **Leaving** (`SessionEndGame`). The client closes its connection, drops the
+  lockstep and ends the game in its own sim with one last tick
+  (`Engine::end_left_game`), which syncs its final scores to the interface;
+  the others play on.
 - **Leaving while stalled.** The wait for players' turns ends when the
   player leaves (`SessionEndGame`) or the session closes (back to the menu):
   `SimControl::left`, which the engine gives the lockstep
