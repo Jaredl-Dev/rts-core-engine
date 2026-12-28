@@ -189,6 +189,7 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
             WindowEvent::Resized(size) => {
+                s.cursor_held = None;
                 s.resize(*size);
                 s.visibility.minimised = size.width == 0 || size.height == 0;
                 s.pace_main();
@@ -200,11 +201,18 @@ impl ApplicationHandler<UserEvent> for App {
                 s.apply_visibility();
                 return;
             }
-            // The OS releases a confined cursor when the window loses focus,
-            // and the cursor image is set again (another app's may show).
-            WindowEvent::Focused(true) => {
-                s.apply_cursor_clip();
-                s.os_cursor = None;
+            // The OS releases a held cursor when the window loses focus: it
+            // isn't held again until the pointer is back over the window (no
+            // pulling it in). Back, the cursor image is set again (another
+            // app's may show).
+            WindowEvent::Focused(focused) => {
+                if *focused {
+                    s.os_cursor = None;
+                } else {
+                    s.pointer_in_main = false;
+                }
+                s.cursor_held = None;
+                s.hold_cursor();
             }
             // Back over the window: its cursor is set again.
             WindowEvent::CursorEntered { .. } => s.os_cursor = None,
@@ -221,7 +229,10 @@ impl ApplicationHandler<UserEvent> for App {
             }
             // Onto another monitor: with a second head, its refresh paces
             // this window's frames too.
-            WindowEvent::Moved(_) => s.pace_main(),
+            WindowEvent::Moved(_) => {
+                s.cursor_held = None;
+                s.pace_main();
+            }
             // Frames are the present thread's: one it asked for is made
             // now (`DEFER_FRAMES`); others (egui's, the OS's) make none.
             WindowEvent::RedrawRequested => {
@@ -443,6 +454,7 @@ fn make_frame(s: &mut RenderState, event_loop: &ActiveEventLoop, head: usize) {
     // The second head the interface's profile asked for.
     s.make_second_head(event_loop);
     apply_cursor(s, event_loop);
+    s.hold_cursor();
     // The interface's Exit (`ExitApplication`).
     if s.ui.as_ref().is_some_and(|vm| vm.exit_requested().unwrap_or(false)) {
         event_loop.exit();

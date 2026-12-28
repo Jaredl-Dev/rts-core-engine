@@ -378,9 +378,11 @@ fn spin_camera(s: &mut RenderState, pointer: Option<&crate::render::camera::View
                 && let Some(cam) = s.world.cameras.get_mut(&name) {
                 cam.revert_rotation();
             }
-            s.apply_cursor_clip();
-            let _ = s.window.set_cursor_position(winit::dpi::PhysicalPosition::new(at.0, at.1));
+            // Shown first: winit keeps a hidden, held cursor at the window's centre, where the move back would be lost.
             s.window.set_cursor_visible(s.os_cursor != Some(rts_core_engine::ui::cursor::Wanted::Hidden));
+            s.cursor_held = None;
+            s.hold_cursor();
+            let _ = s.window.set_cursor_position(winit::dpi::PhysicalPosition::new(at.0, at.1));
         }
     }
 }

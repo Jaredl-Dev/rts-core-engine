@@ -196,6 +196,7 @@ pub mod selection_box;
 pub mod particles;
 pub mod pending_orders;
 pub mod player;
+pub mod pointer;
 pub mod present;
 pub mod ranges;
 pub mod recovery;
@@ -336,6 +337,9 @@ pub struct Options {
     pub bench_uncapped: bool,
     /// `--vsync on|off`: vsync whatever the profile or the bench says.
     pub vsync: Option<bool>,
+    /// A `--screenshot`, `--bench-window` or `--ticks` run: nobody is at the
+    /// mouse, so the cursor is left alone.
+    pub unattended: bool,
 }
 
 /// The game's graphics devices are numbered as they are made (the first

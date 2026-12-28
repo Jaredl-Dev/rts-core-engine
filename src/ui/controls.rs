@@ -2330,6 +2330,11 @@ fn input_capture(lua: &Lua) -> LuaResult<Option<ControlId>> {
     Ok(capture.and_then(|c| id_of(&c).ok()).filter(|id| controls(lua).map.contains_key(id)))
 }
 
+/// Whether a pop-up takes all input (`AddInputCapture`).
+pub fn modal_open(lua: &Lua) -> bool {
+    input_capture(lua).ok().flatten().is_some()
+}
+
 /// The topmost visible, hit-testable control under (x, y). With an input
 /// capture, only the capture and what's under it are searched, and the
 /// capture itself takes the event when none of them is under the mouse,

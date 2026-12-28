@@ -716,6 +716,7 @@ fn main() -> std::process::ExitCode {
         orders,
         bench_uncapped: cli.bench_window && cli.prefs.is_none(),
         vsync: cli.vsync,
+        unattended: cli.screenshot.is_some() || cli.bench_window || cli.ticks.is_some(),
     };
     render::run(collector, debug_ui, snapshots, request, control, options);
     close_gpgnet();

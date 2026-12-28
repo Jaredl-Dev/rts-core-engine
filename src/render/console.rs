@@ -5,6 +5,7 @@
 use rts_core_engine::engine::snapshot::ViewKind;
 
 use crate::render::camera::SCALE_LOD;
+use crate::render::pointer::LockWhen;
 use crate::render::world::World;
 use crate::render::state::RenderState;
 
@@ -151,11 +152,21 @@ pub fn run(s: &mut RenderState, line: &str) {
                 s.settings.bloom_blur = v.clamp(0.0, 10.0);
             }
         }
-        // The Video options' Lock Fullscreen Cursor To Window.
+        // The engine's own: the two Lock ... Cursor To Window rows.
+        "eng_lockfullscreencursor" => {
+            if let Some(when) = LockWhen::from_console(rest) {
+                s.pointer.lock_fullscreen = when;
+            }
+        }
+        "eng_lockwindowedcursor" => {
+            if let Some(when) = LockWhen::from_console(rest) {
+                s.pointer.lock_windowed = when;
+            }
+        }
+        // The original's Lock Fullscreen Cursor To Window: on holds it in the menus too.
         "sc_togglecursorclip" => {
             if let Some(on) = console_bool(rest) {
-                s.cursor_clip = on;
-                s.apply_cursor_clip();
+                s.pointer.lock_fullscreen = if on { LockWhen::Always } else { LockWhen::Off };
             }
         }
         // The Gameplay options' camera controls.

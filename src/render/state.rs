@@ -1,4 +1,5 @@
 use crate::debug_ui::DebugUiState;
+use crate::render::pointer::{inside, WindowState, CAN_HOLD};
 use std::sync::{Arc, Mutex};
 use winit::window::Window;
 
@@ -227,8 +228,9 @@ pub struct RenderState {
     pub egui_cursor: crate::render::app::EguiCursor,
     /// The pointer is over an egui window: its cursor is egui's.
     pub egui_owns_cursor: bool,
-    /// The pointer is in the main window (as egui-winit tracks it: since a
-    /// `CursorMoved`, until a `CursorLeft`).
+    /// The pointer is in the main window: since a `CursorMoved`, until a
+    /// `CursorLeft` (as egui-winit tracks it) or a loss of focus. A drag that
+    /// leaves the window sets it again (`window_state` asks the position too).
     pub pointer_in_main: bool,
     /// Hardware cursors made from FAF's textures, by path (`None`: failed).
     pub os_cursors: std::collections::BTreeMap<String, Option<winit::window::CustomCursor>>,
@@ -238,8 +240,13 @@ pub struct RenderState {
     /// FAF's Frametime option (`sc_FrameTimeClamp`): the shortest time a
     /// frame takes (a frame rate cap; zero: none).
     pub min_frame: std::time::Duration,
-    /// FAF's Lock Fullscreen Cursor To Window option (`SC_ToggleCursorClip`).
-    pub cursor_clip: bool,
+    /// The Lock ... Cursor To Window options.
+    pub pointer: super::pointer::PointerOptions,
+    /// What the window was last told about holding the cursor (`hold_cursor`); `None`: tell it again (the OS drops the hold
+    /// when the window loses focus, moves or changes mode).
+    pub cursor_held: Option<bool>,
+    /// [`super::Options::unattended`].
+    pub unattended: bool,
     /// FAF's Pan Speed and Accelerated Pan Speed Multiplier (`ui_KeyboardPanSpeed`, `..AccelerateMultiplier`).
     pub pan_speed: f32,
     pub pan_accelerate: f32,
@@ -744,7 +751,9 @@ impl RenderState {
             prefs: options.prefs.clone(),
             present_modes,
             min_frame: std::time::Duration::ZERO,
-            cursor_clip: false,
+            pointer: Default::default(),
+            cursor_held: None,
+            unattended: options.unattended,
             pan_speed: super::camera::KEYBOARD_PAN_SPEED,
             pan_accelerate: super::camera::KEYBOARD_PAN_ACCELERATE,
             spinning: None,
@@ -802,17 +811,41 @@ impl RenderState {
         }
     }
 
-    /// Keeps the cursor inside the window while it's fullscreen with the
-    /// Lock Fullscreen Cursor To Window option on (re-applied when the
-    /// window regains focus or changes mode: the OS drops it). macOS can't
-    /// confine the cursor (winit: only lock it in place), so there it stays
-    /// free.
-    pub fn apply_cursor_clip(&self) {
-        use winit::window::CursorGrabMode;
-        let mode = if self.cursor_clip && self.window.fullscreen().is_some() { CursorGrabMode::Confined } else { CursorGrabMode::None };
-        if let Err(e) = self.window.set_cursor_grab(mode) {
-            tracing::debug!(?mode, "cursor clip: {e}");
+    /// What the window is doing, for the cursor lock and edge panning
+    /// (`render/pointer.rs`).
+    pub fn window_state(&self) -> WindowState {
+        WindowState {
+            fullscreen: self.window.fullscreen().is_some(),
+            in_game: !self.front_end && self.ui.is_some(),
+            focused: self.window.has_focus(),
+            // (A drag that leaves the window reports its moves after the `CursorLeft`, so the position is asked too.)
+            pointer_inside: self.pointer_in_main && self.input.cursor.is_some_and(|at| inside(at, (self.surface_config.width, self.surface_config.height))),
+            modal: self.ui.as_ref().is_some_and(|vm| vm.modal_open()),
+            second_window: self.second.as_ref().is_some_and(|h| h.window.is_some()),
+            unattended: self.unattended,
         }
+    }
+
+    /// Holds the cursor inside the window, or frees it, as the options and
+    /// the window ask. The OS is told on a change, and again once it may have
+    /// dropped the hold (`cursor_held` cleared). macOS can't confine the
+    /// cursor (winit: only lock it in place), so there it stays free.
+    pub fn hold_cursor(&mut self) {
+        use winit::window::CursorGrabMode;
+        // A Space turn has its own hold (`spin_camera`).
+        if self.spinning.is_some() {
+            return;
+        }
+        let hold = CAN_HOLD && self.pointer.holds(&self.window_state());
+        if self.cursor_held == Some(hold) {
+            return;
+        }
+        let mode = if hold { CursorGrabMode::Confined } else { CursorGrabMode::None };
+        let told = self.window.set_cursor_grab(mode);
+        if let Err(e) = &told {
+            tracing::debug!(?mode, "cursor hold: {e}");
+        }
+        self.cursor_held = told.is_ok().then_some(hold);
     }
 
     /// FAF's Primary Adapter (`SC_PrimaryAdapter`): `windowed`, or
@@ -829,7 +862,7 @@ impl RenderState {
         tracing::info!(mode = value, "display mode");
         self.window.set_fullscreen(fullscreen);
         self.display_mode = value;
-        self.apply_cursor_clip();
+        self.cursor_held = None;
     }
 
     /// The Primary Display's fullscreen modes as (width, height, refresh

@@ -2895,6 +2895,11 @@ impl UserVm {
         Ok(Some(ids))
     }
 
+    /// Whether a pop-up takes all input.
+    pub fn modal_open(&self) -> bool {
+        controls::modal_open(&self.lua)
+    }
+
     /// Is (x, y) over the interface (a control other than a world view)?
     pub fn hit_interface(&self, x: f32, y: f32) -> LuaResult<bool> {
         controls::over_interface(&self.lua, x, y)
