@@ -109,13 +109,23 @@ impl EconomyEvent {
         self.granted_energy += need.1 * fraction;
     }
 
+    /// [`Self::take_grant`] for an owner that runs after the army's economy
+    /// pass (a capture), so a grant made this tick counts at once. Only when
+    /// something was granted: the pass counts a free event's ticks itself,
+    /// and taking them here too would count each twice.
+    pub(crate) fn use_grant(&mut self) {
+        if self.granted_mass > Fx::ZERO || self.granted_energy > Fx::ZERO {
+            self.take_grant();
+        }
+    }
+
     /// A whole-step event whose last grant is complete uses it and moves
     /// one tick on. Moho's event tick runs from `Unit::MotionTick`
     /// (0x1028873d), ahead of the army's economy pass in the beat, so it
     /// sees the grant a tick after it was made: an event of `n` ticks is
     /// done on tick `n + 1` (FAF probe `probe_econ`: 2.0 s -> 21 ticks,
     /// 0.5 s -> 6, 0.05 s -> 2).
-    fn take_grant(&mut self) {
+    pub(crate) fn take_grant(&mut self) {
         if !self.whole_steps || self.held || self.done() {
             return;
         }

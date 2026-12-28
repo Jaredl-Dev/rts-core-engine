@@ -10,7 +10,10 @@
 //!    tick, and each tick it's granted all of it the capture moves one whole
 //!    tick on, so a capture drains the target's `BuildCostEnergy` and stalls
 //!    with the army's energy (`AiUnitCapture.cpp`, MohoEngine.dll
-//!    0x101efd32..0x101f00d9). Shown as the captor's work progress.
+//!    0x101efd32..0x101f00d9). Shown as the captor's work progress. The
+//!    capture runs after the economy pass, so it moves on in the tick of the
+//!    grant and `n` ticks take `n` (`CreateEconomyEvent`'s take `n + 1`:
+//!    dev/probes probe_capture_timing).
 //! 3. Finish (progress 1): `OnStopCapture(target)` / `OnStopBeingCaptured
 //!    (captor)`, then `target:OnCaptured(captor)` (FAF's script transfers it
 //!    with `ChangeUnitArmy`), and the order pops.
@@ -214,7 +217,16 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
                     pop_order(lua, captor, command);
                     continue;
                 };
-                let event = lua.app_data_mut::<EconomyEvents>().expect("EconomyEvents").create_ticks(captor, energy, mass, ticks);
+                let event = {
+                    let mut events = lua.app_data_mut::<EconomyEvents>().expect("EconomyEvents");
+                    let id = events.create_ticks(captor, energy, mass, ticks);
+                    // A free capture takes its first step in the tick it
+                    // starts (dev/probes probe_capture_timing `free`).
+                    if let Some(ev) = events.map.get_mut(&id) {
+                        ev.take_grant();
+                    }
+                    id
+                };
                 let job = Job { target, command, event };
                 lua.app_data_mut::<Captures>().expect("Captures").0.insert(captor, job);
                 set_work(lua, captor, Some(target), Fx::ZERO)?;
@@ -259,15 +271,17 @@ pub fn tick(lua: &Lua) -> LuaResult<()> {
 /// all finish together, as in the real game (dev/probes probe_unit_build
 /// G7: two engineers, 16 ticks for 750 energy against 31 for one; both get
 /// `OnStopCapture` / `OnCaptured`). A captor that drops out takes its share
-/// with it (inferred).
+/// with it (inferred). Every captor's grant is counted before the sum, so
+/// their work bars agree (`probe_capture_timing` `two.a` / `two.b`).
 fn shared(lua: &Lua, target: EntityId) -> (Fx, bool, Vec<(EntityId, CommandId)>) {
     let captures = lua.app_data_ref::<Captures>().expect("Captures");
-    let events = lua.app_data_ref::<EconomyEvents>().expect("EconomyEvents");
+    let mut events = lua.app_data_mut::<EconomyEvents>().expect("EconomyEvents");
     let mut captors = Vec::new();
     let (mut paid, mut ticks, mut sum, mut same) = (Fx::ZERO, None, Fx::ZERO, true);
     for (&c, job) in captures.0.iter().filter(|(_, j)| j.target == target) {
         captors.push((c, job.command));
-        let Some(ev) = events.map.get(&job.event) else { continue };
+        let Some(ev) = events.map.get_mut(&job.event) else { continue };
+        ev.use_grant();
         paid = paid.saturating_add(ev.paid);
         sum = sum.saturating_add(ev.progress());
         same &= *ticks.get_or_insert(ev.ticks) == ev.ticks;
