@@ -29,8 +29,9 @@
 //! up and they all finish it together (dev/probes probe_unit_build G7).
 //!
 //! Inferred, not verified against the binary: a captor that drops out
-//! takes its share with it, a paused captor holds (its event asks for
-//! nothing), range = build range + 2.
+//! takes its share with it, range = build range + 2. A paused captor holds
+//! (its event asks for nothing), which the real game's does not: it goes on
+//! capturing and paying (dev/probes probe_capture_timing `paused`).
 
 use std::collections::BTreeMap;
 
