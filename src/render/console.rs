@@ -158,6 +158,12 @@ pub fn run(s: &mut RenderState, line: &str) {
                 s.apply_cursor_clip();
             }
         }
+        // The Gameplay options' camera controls.
+        "ui_keyboardpanspeed" => {
+            if let Some(v) = rest.parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0) {
+                s.pan_speed = v;
+            }
+        }
         // The Video options' Shadow Resolution.
         "ren_shadowsize" => {
             if let Ok(size) = rest.parse::<f32>() {
@@ -304,15 +310,16 @@ pub fn run(s: &mut RenderState, line: &str) {
 
 /// Options applied at start as the command their setter sends on a change:
 /// the Video ones FAF's setters skip at start (moho reads them from the
-/// profile when it makes the device), and Interface ones moho's start-up
-/// `optionslogic.Apply(true)` sends (strategic icons); the profile key and
-/// the command.
+/// profile when it makes the device), and Interface and Gameplay ones moho's
+/// start-up `optionslogic.Apply(true)` sends (strategic icons, the camera
+/// controls); the profile key and the command.
 const PROFILE_AT_START: &[(&str, &str)] = &[
     ("antialiasing", "SC_AntiAliasingSamples"),
     ("vsync", "SC_VerticalSync"),
     ("frametime", "sc_FrameTimeClamp"),
     ("strat_icons_always_on", "ui_AlwaysRenderStrategicIcons"),
     ("strat_icon_scale", "ui_StrategicIconScale"),
+    ("keyboard_pan_speed", "ui_KeyboardPanSpeed"),
 ];
 
 /// Interface options moho reads from the profile itself: their FAF setters
