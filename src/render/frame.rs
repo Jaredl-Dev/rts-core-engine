@@ -1,4 +1,5 @@
 use crate::engine::vfs::tree::FsDir;
+use crate::render::pointer::{edge_direction, CAN_HOLD, EDGE_ZONE};
 use crate::render::state::RenderState;
 use rts_core_engine::engine::sim::command::CommandTarget;
 
@@ -107,15 +108,20 @@ fn update_camera(s: &mut RenderState, head: usize, dt: f32) {
     let axis = |neg: &[K], pos: &[K]| -> f32 {
         (pos.iter().any(|k| keys.contains(k)) as i32 - neg.iter().any(|k| keys.contains(k)) as i32) as f32
     };
-    // The keys pan `ui_KeyboardPanSpeed` pixels of ground a (60 Hz) frame,
-    // `ui_KeyboardPanAccelerateMultiplier` times that with Ctrl (moho's
-    // world view, SupremeCommander.exe 0x876d6f); the camera's pan
-    // (0x7ae490) takes a pixel as zoom / the view's width.
+    // The keys and the window's edges pan `ui_KeyboardPanSpeed` pixels of
+    // ground a (60 Hz) frame, `ui_KeyboardPanAccelerateMultiplier` times that
+    // with Ctrl (moho's world view, SupremeCommander.exe 0x876d6f); the
+    // camera's pan (0x7ae490) takes a pixel as zoom / the view's width.
     let main_width = s.world.head_views(head).iter().find(|v| v.camera.eq_ignore_ascii_case(crate::render::camera::MAIN)).map_or(1.0, |v| v.size()[0]).max(1.0);
     let accelerate = if s.input.mods.ctrl { s.pan_accelerate } else { 1.0 };
     let speed = s.pan_speed * accelerate * dt * 60.0 / main_width;
+    // The edges add to the keys: the same way twice as fast, opposite ways
+    // not at all (moho's adds them up).
     let (px, pz) = match main_here {
-        true => (axis(&[K::KeyA, K::ArrowLeft], &[K::KeyD, K::ArrowRight]), axis(&[K::KeyW, K::ArrowUp], &[K::KeyS, K::ArrowDown])),
+        true => {
+            let (ex, ez) = edge_pan(s);
+            (axis(&[K::KeyA, K::ArrowLeft], &[K::KeyD, K::ArrowRight]) + ex, axis(&[K::KeyW, K::ArrowUp], &[K::KeyS, K::ArrowDown]) + ez)
+        }
         false => (0.0, 0.0),
     };
     let turn = if main_here { axis(&[K::Delete], &[K::Insert]) } else { 0.0 };
@@ -385,6 +391,23 @@ fn spin_camera(s: &mut RenderState, pointer: Option<&crate::render::camera::View
             let _ = s.window.set_cursor_position(winit::dpi::PhysicalPosition::new(at.0, at.1));
         }
     }
+}
+
+/// The pan the pointer at the window's edges asks for (`render/pointer.rs`):
+/// none during a middle drag, a Space turn, with Alt held, or while the main
+/// view's input is locked (cinematics; the original's world view skips its
+/// panning then).
+fn edge_pan(s: &RenderState) -> (f32, f32) {
+    let size = (s.surface_config.width, s.surface_config.height);
+    let pan = s.input.cursor.map_or((0.0, 0.0), |at| edge_direction(at, size, f64::from(EDGE_ZONE * s.ui_scale())));
+    // Only at an edge is the rest worth asking (the input lock is a walk over the controls).
+    let free = pan != (0.0, 0.0)
+        && !s.input.middle_down
+        && !s.input.mods.alt
+        && s.spinning.is_none()
+        && s.pointer.edges_pan(&s.window_state(), CAN_HOLD)
+        && !s.ui.as_ref().is_some_and(|vm| vm.camera_input_locked(crate::render::camera::MAIN));
+    if free { pan } else { (0.0, 0.0) }
 }
 
 /// Frames a camera request waits for its camera (a world view opened the

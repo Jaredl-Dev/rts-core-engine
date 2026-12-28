@@ -2335,6 +2335,11 @@ pub fn modal_open(lua: &Lua) -> bool {
     input_capture(lua).ok().flatten().is_some()
 }
 
+/// Whether a world view showing `camera` has its input locked (`LockInput`: cinematics).
+pub fn camera_input_locked(lua: &Lua, camera: &str) -> bool {
+    controls(lua).map.values().any(|c| matches!(&c.kind, Kind::WorldView(v) if v.input_locks > 0 && v.camera.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(camera))))
+}
+
 /// The topmost visible, hit-testable control under (x, y). With an input
 /// capture, only the capture and what's under it are searched, and the
 /// capture itself takes the event when none of them is under the mouse,

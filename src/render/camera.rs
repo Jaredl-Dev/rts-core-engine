@@ -163,9 +163,10 @@ pub const REVERT_STEP: f32 = 0.1;
 pub const ZOOM_SPEED_SMALL: f32 = 0.5;
 pub const ZOOM_SPEED_LARGE: f32 = 5.0;
 /// `ui_KeyboardPanSpeed` ("How fast arrow keys pans camera", .data
-/// 0xfb7968): pixels of ground the keys move the view a frame (the world
-/// view's frame, 0x876d6f, with no frame time: taken as a 60 Hz frame's
-/// here), times `ui_KeyboardPanAccelerateMultiplier` (0xfb796c) with Ctrl.
+/// 0xfb7968): pixels of ground the keys and the window's edges move the view
+/// a frame (the world view's frame, 0x876d6f, with no frame time: taken as a
+/// 60 Hz frame's here), times `ui_KeyboardPanAccelerateMultiplier` (0xfb796c)
+/// with Ctrl. The defaults of the Pan Speed options.
 pub const KEYBOARD_PAN_SPEED: f32 = 90.0;
 pub const KEYBOARD_PAN_ACCELERATE: f32 = 4.0;
 

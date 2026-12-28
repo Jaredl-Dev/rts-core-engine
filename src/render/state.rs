@@ -240,7 +240,7 @@ pub struct RenderState {
     /// FAF's Frametime option (`sc_FrameTimeClamp`): the shortest time a
     /// frame takes (a frame rate cap; zero: none).
     pub min_frame: std::time::Duration,
-    /// The Lock ... Cursor To Window options.
+    /// The Lock ... Cursor To Window and Screen Edge Pans Main View options.
     pub pointer: super::pointer::PointerOptions,
     /// What the window was last told about holding the cursor (`hold_cursor`); `None`: tell it again (the OS drops the hold
     /// when the window loses focus, moves or changes mode).
