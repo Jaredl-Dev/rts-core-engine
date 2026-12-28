@@ -1092,6 +1092,11 @@ impl UserVm {
         self.lua.load(include_str!("loading.lua")).set_name("=[engine loading]").exec()
     }
 
+    /// This interface is showing [`Self::start_loading_dialog`]'s dialog.
+    pub fn is_loading(&self) -> bool {
+        session::state(&self.lua).loading
+    }
+
     /// A sim beat: the UI's clock moves to `tick`, its economy view is
     /// `economy` (for the focus army), then FAF's beat functions run
     /// (`gamemain.OnBeat`, which updates the economy bar and other panels).

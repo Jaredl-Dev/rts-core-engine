@@ -1005,6 +1005,9 @@ fn template_builds(s: &RenderState) -> Vec<(String, glam::Vec3)> {
 fn launch_game(s: &mut RenderState, launched: rts_core_engine::engine::session::Launch) {
     use rts_core_engine::engine::session::Launch;
     let Some(launch) = &s.launch else { return };
+    // A seek restarts the replay behind the interface's back (the real game
+    // has no seek, so no loading dialog).
+    let seek = matches!(launched, Launch::Seek(_));
     let replay = match &launched {
         Launch::Replay(path) => {
             s.timeline = crate::render::state::read_timeline(path);
@@ -1034,10 +1037,24 @@ fn launch_game(s: &mut RenderState, launched: rts_core_engine::engine::session::
     tracing::info!(replay, "launched a game");
     s.carried_prefs = s.ui.as_ref().and_then(|vm| vm.prefs().inspect_err(|e| tracing::warn!("interface preferences: {e}")).ok());
     s.front_end = false;
-    s.ui = None;
+    // The interface that launched the match shows moho's loading dialog
+    // while the game's loads.
+    s.command_line_start = false;
+    if let Some(vm) = s.ui.take().filter(|_| !seek) {
+        if let Err(e) = vm.start_loading_dialog() {
+            tracing::warn!("loading dialog: {e}");
+        }
+        s.loading_ui = Some(vm);
+        s.loading_wait = Some(std::time::Instant::now() + LOADING_WAIT);
+    }
     s.ui_booting = None;
     s.ui_failed = false;
 }
+
+/// How long the game interface's boot waits at most for the loading movie
+/// to show (it blocks the render thread: the screen keeps what was last
+/// drawn).
+const LOADING_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Ends the running session on the render side: its sim runs no more ticks
 /// and the engine thread moves on to the next launch (`SimControl::close`);
@@ -1138,6 +1155,7 @@ fn return_to_front_end(s: &mut RenderState, carried: Option<crate::engine::sim::
     s.seek = None;
     s.ui = None;
     s.ui_booting = None;
+    s.loading_ui = None;
     s.ui_failed = false;
 }
 
@@ -1165,6 +1183,40 @@ fn lay_out_interface(s: &RenderState, vm: &rts_core_engine::ui::UserVm) {
     }
 }
 
+/// A loading dialog's draw list in physical pixels over black (moho's cleared
+/// screen), on a head `size` physical pixels large.
+fn over_black(list: mlua::Result<Vec<rts_core_engine::ui::controls::DrawItem>>, size: [f32; 2], scale: f32) -> Vec<rts_core_engine::ui::controls::DrawItem> {
+    let black = rts_core_engine::ui::controls::DrawItem::Quad { rect: [0.0, 0.0, size[0], size[1]], texture: None, uv: [0.0, 0.0, 1.0, 1.0], color: [0.0, 0.0, 0.0, 1.0], tiled: false };
+    let list = list.unwrap_or_else(|e| {
+        tracing::warn!("loading dialog draw list: {e}");
+        Vec::new()
+    });
+    std::iter::once(black).chain(list.into_iter().map(|i| to_physical(i, scale))).collect()
+}
+
+/// Runs and draws the loading dialog of the interface that launched the
+/// match, or of the game's own while it has no session. It takes no input.
+/// Returns whether the loading movie is on screen.
+fn draw_loading(s: &mut RenderState, dt: f32) -> bool {
+    let Some(vm) = s.loading_ui.as_ref().or(s.ui_booting.as_ref().filter(|vm| vm.is_loading())) else { return false };
+    let _span = rts_core_engine::prof_span!("loading dialog");
+    lay_out_interface(s, vm);
+    if let Err(e) = vm.frame(dt) {
+        tracing::warn!("loading dialog frame: {e}");
+    }
+    let size = [s.surface_config.width as f32, s.surface_config.height as f32];
+    let items = over_black(vm.draw_list(), size, s.ui_scale());
+    let movie = items.iter().any(|i| matches!(i, rts_core_engine::ui::controls::DrawItem::Movie { .. }));
+    let head_scale = s.head_scale(1);
+    if let Some(h) = s.second.as_mut() {
+        let size = [h.size.0 as f32, h.size.1 as f32];
+        h.ui_items = std::sync::Arc::new(over_black(vm.head_draw_list(1), size, head_scale));
+    }
+    s.ui_cursor = vm.cursor();
+    s.ui_items = items;
+    movie
+}
+
 fn update_ui(s: &mut RenderState, dt: f32) {
     let _span = rts_core_engine::prof_span!("interface");
     if s.ui.is_none() {
@@ -1172,7 +1224,22 @@ fn update_ui(s: &mut RenderState, dt: f32) {
             // No interface to read Secondary Adapter from: `--second-head`
             // alone decides.
             s.decide_second_head(None);
+            // (The loading dialog hid the cursor and drew on both heads.)
+            s.loading_ui = None;
             s.ui_items.clear();
+            s.ui_cursor = rts_core_engine::ui::cursor::Wanted::System;
+            if let Some(h) = s.second.as_mut() {
+                h.ui_items = Default::default();
+            }
+            return;
+        }
+        // While the game's interface boots, the loading dialog. The boot
+        // waits until a frame with the movie has been shown.
+        let held = s.loading_wait.is_some_and(|until| std::time::Instant::now() < until);
+        if draw_loading(s, dt) {
+            s.loading_wait = None;
+        }
+        if held {
             return;
         }
         let Some(vfs) = s.world.models_vfs() else { return };
@@ -1240,6 +1307,18 @@ fn update_ui(s: &mut RenderState, dt: f32) {
                         vm.set_heads(2);
                         let _ = vm.set_head_screen(1, w as f32 / scale, h as f32 / scale);
                     }
+                    // `--session` and a command-line replay have no earlier
+                    // interface: the game's own shows the loading dialog
+                    // while the session starts, from the next frame on (held
+                    // as a launch's is, however soon the session is up).
+                    if !s.front_end && s.command_line_start {
+                        if let Err(e) = vm.start_loading_dialog() {
+                            tracing::warn!("loading dialog: {e}");
+                        }
+                        s.ui_booting = Some(vm);
+                        s.loading_wait = Some(std::time::Instant::now() + LOADING_WAIT);
+                        return;
+                    }
                     s.ui_booting = Some(vm);
                 }
                 Err(e) => {
@@ -1302,6 +1381,7 @@ fn update_ui(s: &mut RenderState, dt: f32) {
                 s.ui_alliances = s.world.alliances.clone();
                 s.ui_army_display = s.world.army_display.clone();
                 s.ui = Some(vm);
+                s.loading_ui = None;
                 crate::render::console::apply_profile(s);
                 // Its first beat (the units) before its first frame: FAF's
                 // OnFirstUpdate zooms to the ACU (GetArmyAvatars).

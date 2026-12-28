@@ -31,8 +31,16 @@ returning from a match. `GetCurrentUIState()` is `'frontend'`.
 **Lobby.** Skirmish opens FAF's `lobby.lua` on the engine's `CLobby` (`src/ui/lobby.lua`): a lobby
 with no network. LAN and Direct Connect lobbies are networked ([networking.md](networking.md)).
 `LaunchGame(config)` hands the configuration to the renderer (`UserVm::take_launch_request`), which
-sends it to the engine thread, drops the front end's VM and boots a fresh one for the game, carrying
-the preferences over. Moho switches Lua states the same way.
+sends it to the engine thread and boots a fresh VM for the game, carrying the preferences over.
+Moho switches Lua states the same way.
+
+**Loading.** While a match loads (from the menu or a lobby, on restart, or loading a save), every
+sound stops (the menu's music too), and the interface that launched it gets new root frames and
+runs `src/ui/loading.lua`: `SetupUI`, FAF's world UI provider and its `StartLoadingDialog` (the
+faction's loading movie, with `WorldIsLoading()` true). `--session` and command-line replays have no
+earlier interface, so the game's own shows it once `init()` is done. A replay seek shows none. The
+dialog takes no input. The game interface boots on the render thread, so the movie holds its last
+frame while that runs.
 
 **Game.** `UserVm::new` registers the engine globals, then a stub for every global FAF declares in
 `/engine/User.lua` and `/engine/Core.lua`, then the implemented ones (`ui::user_api`, `ui::prefs`,
