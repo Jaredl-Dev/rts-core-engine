@@ -38,8 +38,8 @@ the preferences over. Moho switches Lua states the same way.
 `/engine/User.lua` and `/engine/Core.lua`, then the implemented ones (`ui::user_api`, `ui::prefs`,
 `ui::controls`). `init()` loads blueprints and runs `/lua/userInit.lua`. Once the session's armies
 and units are in a frame, `start_hud()` (`src/ui/hud.lua`) starts the game interface as moho does:
-`UserSync.lua`, `uimain.SetupUI()`, FAF's world UI provider, `CreateGameInterface(false)` (FAF's
-whole `gamemain.CreateUI`) and `StopLoadingDialog()`.
+`UserSync.lua`, `uimain.SetupUI()`, FAF's world UI provider, `StopLoadingDialog()` (the faction's
+picture, which fades) and `CreateGameInterface(false)` (FAF's whole `gamemain.CreateUI`).
 
 Restarting or leaving a session: [replays.md](replays.md#recordings). Saving and loading games
 (`InternalSaveGame`, `LoadSavedGame`): [replays.md](replays.md#save-games).

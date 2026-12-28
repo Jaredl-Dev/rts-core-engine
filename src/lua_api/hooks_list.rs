@@ -118,7 +118,7 @@ pub const HOOKS: &[Hook] = &[
         params: &[],
         returns: "",
         required: true,
-        doc: "Called when the game interface starts, after uimain.SetupUI and the key map; the provider it registers is then asked to create the game interface.",
+        doc: "Called after uimain.SetupUI when a match starts loading and when the game interface starts; the provider it registers then shows the loading dialog, or ends it and creates the game interface.",
         file: "src/ui/hud.lua",
     },
     Hook {
@@ -228,7 +228,7 @@ pub const HOOKS: &[Hook] = &[
         params: &[],
         returns: "",
         required: true,
-        doc: "Called first when the in-game interface or the front end starts.",
+        doc: "Called first when the in-game interface, the loading dialog or the front end starts.",
         file: "src/ui/hud.lua",
     },
     Hook {
@@ -438,7 +438,17 @@ pub const HOOKS: &[Hook] = &[
         params: &[],
         returns: "",
         required: true,
-        doc: "Called on the world UI provider right after CreateGameInterface.",
+        doc: "Called on the world UI provider right before CreateGameInterface.",
         file: "src/ui/hud.lua",
+    },
+    Hook {
+        vm: "user",
+        at: At::Class("WldUIProvider"),
+        name: "StartLoadingDialog",
+        params: &[],
+        returns: "",
+        required: true,
+        doc: "Called on the world UI provider when a match starts loading.",
+        file: "src/ui/loading.lua",
     },
 ];

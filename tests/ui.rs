@@ -4944,3 +4944,19 @@ fn startup_movies_turned_off_go_straight_to_the_main_menu() {
     run_for(&vm, 7.0);
     assert!(main_menu_shows(&vm));
 }
+
+/// The loading screen (`gamemain.lua`'s `LoadDialog`): the faction's loading
+/// movie while `WorldIsLoading`, until the game interface takes its place.
+#[test]
+fn loading_dialog_plays_until_the_game_interface_starts() {
+    let Some(vm) = vm() else { return };
+    vm.set_focus_army(1).unwrap();
+    let loading = || -> bool { vm.lua().load("return WorldIsLoading()").eval().unwrap() };
+    vm.start_loading_dialog().expect("loading dialog");
+    assert!(a_movie_shows(&vm), "the loading movie plays");
+    assert!(loading());
+    vm.start_hud().expect("game interface");
+    vm.frame(1.0 / 60.0).unwrap();
+    assert!(!loading());
+    assert!(!draws_movie(&vm), "the loading movie is gone");
+}

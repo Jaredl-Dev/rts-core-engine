@@ -53,6 +53,8 @@ pub struct Session {
     /// The startup movies ended (`EngineStartFrontEndUI`): the main menu
     /// starts, not yet taken.
     pub front_end_request: bool,
+    /// The loading dialog is up (`WorldIsLoading`).
+    pub loading: bool,
 }
 
 /// The VM's session state (made on first use, so a bare VM in a test has one).

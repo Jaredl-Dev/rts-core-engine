@@ -1,8 +1,8 @@
 -- The in-game interface, set up the way moho does at game start: the user
 -- layer's SetupUI (skin, layout, cursor), then the world UI provider from
--- FAF's gamemain.lua creates the game interface (gamemain.CreateUI: FAF's
--- panels, unchanged) and the loading dialog ends (its initial animations
--- show the interface).
+-- FAF's gamemain.lua ends the loading dialog (the faction's picture fades,
+-- then the initial animations show the interface) and creates the game
+-- interface (gamemain.CreateUI: FAF's panels, unchanged).
 -- Argument: whether the sim has set `Sync.CampaignMode` (`UserVm::start_hud_with`).
 local campaignMode = ...
 import('/lua/ui/uimain.lua').SetupUI()
@@ -21,5 +21,6 @@ end
 local gamemain = import('/lua/ui/game/gamemain.lua')
 gamemain.CreateWldUIProvider()
 local provider = __engine_wld_provider()
-provider:CreateGameInterface(false)
+-- (moho's order: exe 0x88c577, then 0x88c5cd.)
 provider:StopLoadingDialog()
+provider:CreateGameInterface(false)
