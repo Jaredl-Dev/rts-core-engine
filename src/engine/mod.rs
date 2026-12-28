@@ -115,6 +115,7 @@ impl Engine {
         }
         let mut hook_paths = init_script_output.hook_paths.clone();
         hook_paths.push(ENGINE_HOOK.to_string());
+        hook_paths.push(ENGINE_HOOK_ALL.to_string());
 
         // The game files are the same for every session in the process: the
         // index, the translated scripts and the compiled bytecode are built
@@ -1175,8 +1176,8 @@ fn init_vault(lua: &Lua) -> PathBuf {
 
 /// The engine's replacements for FAF files, built into the binary and
 /// mounted ahead of everything else.
-/// Files under [`ENGINE_HOOK`] are the engine's own hooks, applied after
-/// the init file's.
+/// Files under [`ENGINE_HOOK`] and [`ENGINE_HOOK_ALL`] are the engine's own
+/// hooks, applied after the init file's.
 pub(crate) const LUA_OVERRIDES: &[(&str, &[u8])] = &[
     ("/engine_hook/lua/gamecolors.lua", include_bytes!("../lua_overrides/engine_hook/lua/gamecolors.lua")),
     ("/engine_hook/lua/ui/lobby/lobby.lua", include_bytes!("../lua_overrides/engine_hook/lua/ui/lobby/lobby.lua")),
@@ -1202,12 +1203,18 @@ pub(crate) const LUA_OVERRIDES: &[(&str, &[u8])] = &[
     ("/engine_hook/lua/options/options.lua", include_bytes!("../lua_overrides/engine_hook/lua/options/options.lua")),
     // FAF's campaign Launch button: says to run on the base game's Lua.
     ("/engine_hook/lua/ui/campaign/operationbriefing.lua", include_bytes!("../lua_overrides/engine_hook/lua/ui/campaign/operationbriefing.lua")),
+    // Every game's scripts: the cursor lock and edge panning rows and their tooltips.
+    ("/engine_hook_all/lua/options/options.lua", include_bytes!("../lua_overrides/engine_hook_all/lua/options/options.lua")),
+    ("/engine_hook_all/lua/ui/help/tooltips.lua", include_bytes!("../lua_overrides/engine_hook_all/lua/ui/help/tooltips.lua")),
 ];
 
 /// The engine's hook folder, after the init file's `hook` folders: its
 /// files are appended to FAF's scripts of the same path, so FAF's files
 /// stay untouched and FAF's own hooks still apply.
 pub(crate) const ENGINE_HOOK: &str = "/engine_hook";
+
+/// The engine's hooks for every game's scripts (FAF, LOUD, the original): what they change is in all three.
+pub(crate) const ENGINE_HOOK_ALL: &str = "/engine_hook_all";
 
 /// FAF's development init file mounts the repository at
 /// `local locationOfRepository = '<path>'`, a path each developer edits

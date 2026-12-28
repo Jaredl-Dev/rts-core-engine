@@ -19,7 +19,8 @@ pub fn load_file(lua: &Lua, source: &str) -> LuaResult<()> {
         let (k, v) = pair?;
         set.call::<()>((k, v))?;
     }
-    migrate_profiles(lua)
+    migrate_profiles(lua)?;
+    carry_over_cursor_lock(lua)
 }
 
 /// Moho's profiles are a list and `current` an index into it (what FAF's
@@ -51,6 +52,30 @@ fn migrate_profiles(lua: &Lua) -> LuaResult<()> {
         profile.profiles = profiles
         profile.current = current or (table.getn(profiles) > 0 and 1 or nil)
         SetPreference('profile', profile)
+        "#,
+    )
+    .set_name("=[engine prefs migration]")
+    .exec()
+}
+
+/// The engine's two lock rows take the place of the original's Lock Fullscreen
+/// Cursor To Window, whose On held the cursor in the menus too: in every
+/// profile it carries over as Always, before the options' defaults are filled
+/// in (FAF's `optionslogic.GetCurrent`).
+fn carry_over_cursor_lock(lua: &Lua) -> LuaResult<()> {
+    lua.load(
+        r#"
+        local profile = GetPreference('profile')
+        if type(profile) ~= 'table' or type(profile.profiles) ~= 'table' then return end
+        local changed = false
+        for _, p in pairs(profile.profiles) do
+            local options = type(p) == 'table' and p.options
+            if type(options) == 'table' and options.lock_fullscreen_cursor_to_window == 1 and options.eng_lock_fullscreen_cursor == nil then
+                options.eng_lock_fullscreen_cursor = 2
+                changed = true
+            end
+        end
+        if changed then SetPreference('profile', profile) end
         "#,
     )
     .set_name("=[engine prefs migration]")
