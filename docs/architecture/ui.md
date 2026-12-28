@@ -39,6 +39,8 @@ whole `gamemain.CreateUI`) and `StopLoadingDialog()`.
 
 Restarting or leaving a session: [replays.md](replays.md#recordings). Saving and loading games
 (`InternalSaveGame`, `LoadSavedGame`): [replays.md](replays.md#save-games).
+Closing a session (restart, loading a save, returning to the menu, a replay seek) stops every
+sound, as moho's session teardown does (`World::silence`).
 
 **Without a window** (`--headless-with-ui`), `render::headless_ui` boots it the same way and runs it in
 lockstep with the sim, a tick behind it: one beat and one frame per tick

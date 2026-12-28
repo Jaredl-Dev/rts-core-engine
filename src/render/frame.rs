@@ -1049,6 +1049,7 @@ fn close_session(s: &mut RenderState, end: crate::render::player::SessionEnd) {
     s.settings.force_lod = None;
     s.settings.follow_projectiles = true;
     s.world.begin_session();
+    s.world.silence();
     s.player.end_session(end);
     s.pending_orders.clear();
     s.ui_selection.clear();
