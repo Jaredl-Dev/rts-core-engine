@@ -147,13 +147,11 @@ Files live at `savegames/<profile>/<name>.rtssave` (`.rtscampaignsave` for the c
 - **The interface after a load.** `OnPostLoad` re-sends what the game code keeps for the interface:
   objectives (`SimObjectives`), unit data and `IsSavedGame` (`SimSync`), transmissions and
   `CampaignMode` (`SimUIState`). The campaign flag is also kept in the keyframe
-  (`sync::CampaignMode`), so the game interface is built as the campaign's from the start. On the
-  retail Lua, `OnSync` stops at `SetAlliedVictory` (its `diplomacy.lua` fails to import:
-  `parent.Items` with `parent = false`), before `IsSavedGame`, so `gamemain.IsSavedGame` stays false.
+  (`sync::CampaignMode`), so the game interface is built as the campaign's from the start.
 - **Checked by** `tests/save_games.rs`: a skirmish saved and loaded plays on with the original's
   checksum every tick (only the checksum: `OnPostLoad` may make objects the original doesn't, so
   the gcids and heap needn't match), and the first campaign operation saved by its interface and loaded with
-  `--load` has its objectives and the campaign flag again.
+  `--load` has its objectives, the campaign flag and `IsSavedGame` again.
 
 ## Replays: seeking and playing ahead
 
