@@ -1152,9 +1152,21 @@ pub fn save_prefs(path: Option<&std::path::Path>, vm: &rts_core_engine::ui::User
     }
 }
 
+/// Lays `vm`'s interface out on the heads' screens, in logical pixels. The
+/// main one is laid out above the stats bar (#302), which egui draws over the
+/// window's bottom; positions are from the top, so the mouse's are the same.
+/// (Only a change lays it out again: `set_screen`.)
+fn lay_out_interface(s: &RenderState, vm: &rts_core_engine::ui::UserVm) {
+    let scale = s.ui_scale();
+    let _ = vm.set_screen(s.surface_config.width as f32 / scale, interface_height(s.surface_config.height as f32, s.bar.reserve.height, scale));
+    if let Some(h) = &s.second {
+        let scale = s.head_scale(1);
+        let _ = vm.set_head_screen(1, h.size.0 as f32 / scale, h.size.1 as f32 / scale);
+    }
+}
+
 fn update_ui(s: &mut RenderState, dt: f32) {
     let _span = rts_core_engine::prof_span!("interface");
-    let screen = [s.surface_config.width as f32, s.surface_config.height as f32];
     if s.ui.is_none() {
         if s.ui_failed {
             // No interface to read Secondary Adapter from: `--second-head`
@@ -1309,15 +1321,9 @@ fn update_ui(s: &mut RenderState, dt: f32) {
     };
     // The interface's screen is logical pixels (as the base game's at this
     // window size); its draw list is scaled back up below.
+    let screen = [s.surface_config.width as f32, s.surface_config.height as f32];
     let ui_scale = s.ui_scale();
-    // Laid out above the stats bar (#302), which egui draws over the
-    // window's bottom; positions are from the top, so the mouse's are the
-    // same. (Only a change lays it out again: `set_screen`.)
-    let _ = vm.set_screen(screen[0] / ui_scale, interface_height(screen[1], s.bar.reserve.height, ui_scale));
-    if let Some(h) = &s.second {
-        let scale = h.scale_factor.max(0.25);
-        let _ = vm.set_head_screen(1, h.size.0 as f32 / scale, h.size.1 as f32 / scale);
-    }
+    lay_out_interface(s, vm);
     // FAF's camera API: it reads our cameras and asks for moves / zooms,
     // each for the camera it names (the main one when it names none). The
     // requests wait for the world to show, and a request for a camera not
