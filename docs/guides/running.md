@@ -89,7 +89,8 @@ goes back to every army. A player in a live game keeps their own army's view (ch
 
 | Input | Action |
 |---|---|
-| WASD / arrow keys (Ctrl: 4x faster), middle-drag | pan |
+| WASD / arrow keys / the window's edges (Ctrl: 4x faster), middle-drag | pan |
+| Alt-Tab, or a pop-up such as Options | free the cursor, which a game holds in the window (the Lock ... Cursor To Window options) |
 | mouse wheel | an eased zoom, in toward the cursor and out about the middle of the view; straight down when zoomed out, tilting to 40 degrees close in (moho's camera curve) |
 | left-click / left-drag | select a unit / box-select (shift adds; click empty ground to clear) |
 | double-click | every unit of that type (and army) on screen |

@@ -19,7 +19,7 @@
     - translucent water plane, every unit and prop as its model (below); a unit whose model failed to load as a box (its collision volume) in army colour, so missing assets stay noticeable (a model still loading draws nothing, as in moho). 
     - Army colours come from the sim (`Snapshot::army_colors`: the session's `GameColors` picks, then `SetArmyColor` / `SetArmyColorIndex`), kept as `Scene::army_rgb`.
     - Entities are interpolated between the last two snapshots (lerp + slerp), one tick of latency: on the GPU, by the entity table's blend pass (below). Where the CPU needs one as drawn (a selected unit's bracket, an effect's bone) it blends that one on demand (`scene::Drawn`, `World::entity`).
-- `render/camera.rs`: RTS camera (WASD/arrows, wheel zoom with tilt, middle-drag pan, hold Space and move the mouse to turn and tilt it while zoomed in closer than 125, eased back on letting go unless `cam_Free` (FAF's Ctrl-V) is on; Insert / Delete turn it and it stays turned until the view is reset (FAF's V) or the interface reverts it). 
+- `render/camera.rs`: RTS camera (WASD/arrows and the window's edges, wheel zoom with tilt, middle-drag pan, hold Space and move the mouse to turn and tilt it while zoomed in closer than 125, eased back on letting go unless `cam_Free` (FAF's Ctrl-V) is on; Insert / Delete turn it and it stays turned until the view is reset (FAF's V) or the interface reverts it). 
     - Zoom is moho's: the ground across the view's longer side, which the field of view also spans.
 - egui: status bar (`status_bar.rs`: FPS, sim, tick, entity counts, the network panel), Logs and VFS as collapsible windows; the windows hidden until Ctrl+` (`RenderState::show_debug`), the bar shown with its own toggle at the bottom right (`show_status`).
 - Stage 3, debug views
@@ -654,6 +654,22 @@ Anti-Aliasing keys are FA's sample counts, 0 off and 1 SMAA
 as SMAA until MSAA is drawn). The Overlays window toggles it; `--no-aa`
 (alias `--no-fxaa`) keeps it off.
 
+## The cursor and edge panning (`render/pointer.rs`)
+The two lock rows are the engine's own, in the place of the original's Lock
+Fullscreen Cursor To Window (`engine_hook_all/lua/options/options.lua`, on
+every game's scripts; an old "On" carries over as Always). The cursor is held
+only while the window has the focus and the pointer has come back over it, so
+holding it never pulls it in; never while a pop-up takes all input
+(`AddInputCapture`), with a second window, or in a screenshot, bench or
+`--ticks` run. macOS can't confine the cursor (winit), so there it stays free.
+
+Screen Edge Pans Main View (`ui_ScreenEdgeScrollView 0|1|2`: off, fullscreen
+and windowed, fullscreen only) pans from a 3-pixel (logical) edge while the
+cursor is held (on macOS, while the window has it), adding to the keys' pan;
+not with Alt, a middle drag, a Space turn or the view's input locked
+(cinematics). Pan Speed and its Ctrl multiplier (`ui_KeyboardPanSpeed`,
+`ui_KeyboardPanAccelerateMultiplier`) set the speed of both.
+
 ## Video options (`render/console.rs`)
 FAF's Options > Video items reach the renderer as the console commands their
 setters send (`ConExecute`, queued by the user layer). Moho runs every
@@ -668,7 +684,7 @@ sends those from the profile when an interface (front end or game) starts.
 | Secondary Adapter | `SC_SecondaryAdapter` (refills its list) | not supported (a second world view on another monitor): its only choice is Disabled |
 | Vertical Sync | `SC_VerticalSync 0\|1` (not at start) | the surface's present mode: Fifo on (Wayland: Mailbox where offered, paced to the refresh); off, Immediate where offered, else Mailbox |
 | Frametime | `sc_FrameTimeClamp ms` (not at start) | the shortest frame, with vsync off: the render loop keeps to one frame per `ms` (a frame rate cap). With vsync on it is ignored (the display paces frames; an engine choice) |
-| Lock Fullscreen Cursor To Window | `SC_ToggleCursorClip 0\|1` | the cursor confined to the window while fullscreen (re-applied on focus); macOS can't confine it, so there it stays free |
+| Lock Fullscreen / Windowed Cursor To Window | `eng_LockFullscreenCursor 0\|1\|2`, `eng_LockWindowedCursor 0\|1\|2` (`SC_ToggleCursorClip 0\|1`: fullscreen Off / Always) | the cursor held in the window: Off, In Game (the default: a match or replay) or Always (menus too); see below |
 | Anti-Aliasing | `SC_AntiAliasingSamples n` (not at start) | 0 off, 1 SMAA (see SMAA above) |
 | Level Of Detail | `SC_CameraScaleLOD`, `cam_SetLOD` | the camera's LOD scale |
 | Render World Border | `UpdateWorldBorderState` (Lua): `MapBorderClear`, `MapBorderAdd(mesh)` | the skin's border mesh round the map (`ui/world_mesh.rs`): centred on the map, scaled by its width x the blueprint's `UniformScale` (the model spans 512 units a map), drawn with `MapImager` (`MapImagerPS0` / `PS1`); casts no shadow |

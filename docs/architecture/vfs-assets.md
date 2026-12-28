@@ -27,7 +27,7 @@ engine reads init.lua / init_faf.lua
 ## Hook system
 `/hook/lua/foo.lua` is merged/appended into `/lua/foo.lua` after it loads. FAF uses this heavily. Hooks patch specific functions without copying entire files.
 
-Hook folders apply in order: the init file's `hook` list (FAF: `/schook`), the engine's own `/engine_hook`, then each active mod's (below). A hook file is appended to the script's text, so it runs in the same chunk.
+Hook folders apply in order: the init file's `hook` list (FAF: `/schook`), the engine's own `/engine_hook` (FAF's scripts only) and `/engine_hook_all` (every game's), then each active mod's (below). A hook file is appended to the script's text, so it runs in the same chunk.
 
 ## Mods (`src/engine/mods.rs`)
 - **Found**: every `*mod_info.lua` under `/mods` (`discover`), read as FAF's `/lua/mods.lua` `LoadModInfo` does (its defaults, `location` = the file's folder; `enabled = false` left out), for what the engine resolves itself: launch uids, `--mod`, the lobby's hashes. Every mod is found, a `Hotstats` too: leaving that one out is FAF's `mods.lua`'s rule, and it applies through FAF's own Lua (below). `/mods` holds the base game's `mods.scd` and the player's vault mods, which FAF's init file mounts (`SHGetFolderPath('PERSONAL') .. 'My Games/Gas Powered Games/Supreme Commander Forged Alliance/mods'`); `--vault <dir>` also mounts `<dir>/mods/<name>`.
