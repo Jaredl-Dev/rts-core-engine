@@ -41,8 +41,7 @@ pub struct Session {
     pub ui_state: UiState,
     /// `ExitApplication` was called.
     pub exit_request: bool,
-    /// The game ended (the sim's `EndGame`) or this player left it
-    /// (`SessionEndGame`).
+    /// The game ended, as the sim's beats say (`UserVm::set_game_over`).
     pub game_over: bool,
     /// FAF has been told the sim ended the game (`uimain.NoteGameOver`).
     pub game_over_noted: bool,
@@ -91,17 +90,13 @@ fn scenario_info(lua: &Lua) -> LuaResult<LuaTable> {
     Ok(t)
 }
 
-/// This player leaves the session: the sim stops here and a networked
-/// game is told we left (`UserVm::take_session_left`). A session's end is
-/// when moho hands the interface its score data, which FAF's score screen
-/// waits for; ours fills it in here, whichever end took it.
+/// This player leaves the session: a networked game is told we left and
+/// this client's sim ends its game (`UserVm::take_session_left`). Its last
+/// tick is what hands the interface the game over and the final scores, which
+/// FAF's score screen waits for.
 fn end_game(lua: &Lua) -> LuaResult<()> {
-    {
-        let mut s = state(lua);
-        s.game_over = true;
-        s.session_left = true;
-    }
-    crate::ui::armies::fill_score_data(lua)
+    state(lua).session_left = true;
+    Ok(())
 }
 
 /// Seconds of game time: moho's sim runs 10 ticks a second.

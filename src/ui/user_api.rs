@@ -1081,8 +1081,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             Ok(())
         })?;
     lua_fn!(lua, global,
-        /// The game ended (the sim's `EndGame`, `UserVm::set_game_over`) or this
-        /// player left it (`SessionEndGame`).
+        /// The game ended (the sim's `EndGame`, `UserVm::set_game_over`).
         SessionIsGameOver = |lua, ()| Ok(crate::ui::session::state(lua).game_over))?;
     lua_fn!(lua, global,
         /// This client has no army of its own (watching, or a replay).

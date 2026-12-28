@@ -61,11 +61,6 @@ fn alliance(lua: &Lua, a: &LuaValue, b: &LuaValue, relation: &str) -> LuaResult<
     })
 }
 
-/// A table with each of `keys` set to 0.
-fn zeros(lua: &Lua, keys: &[&str]) -> LuaResult<LuaTable> {
-    lua.create_table_from(keys.iter().map(|k| (*k, 0)))
-}
-
 pub fn register(lua: &Lua) -> LuaResult<()> {
     lua_fn!(lua, global,
         /// The session's armies: `armiesTable` (by army, 1-based) is the
@@ -89,7 +84,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             }
             let t = lua.create_table()?;
             for key in ["stored", "maxStorage", "income", "lastUseRequested", "lastUseActual", "reclaimed"] {
-                t.raw_set(key, zeros(lua, &["MASS", "ENERGY"])?)?;
+                t.raw_set(key, lua.create_table_from([("MASS", 0), ("ENERGY", 0)])?)?;
             }
             Ok(Shaped::new(t))
         })?;
@@ -157,54 +152,4 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             Ok((at.unwrap_or(humans.len()) + 1) as f64)
         })?;
     Ok(())
-}
-
-/// Fills the score screen's score data (FAF's `hotstats.scoreData`, which
-/// its score screen waits for; the retail game's is `scoreaccum.scoreData`,
-/// as its `score.lua` reads, with no `hotstats.lua`) with every playing army
-/// at zero, in the shape of the sim's score table, unless the sim's has
-/// already arrived.
-pub fn fill_score_data(lua: &Lua) -> LuaResult<()> {
-    const HOTSTATS: &str = "/lua/ui/dialogs/hotstats.lua";
-    const SCOREACCUM: &str = "/lua/ui/game/scoreaccum.lua";
-    let import: LuaFunction = lua.globals().get("import")?;
-    let exists: LuaFunction = lua.globals().get("DiskGetFileInfo")?;
-    let module = if truthy(&exists.call::<LuaValue>(HOTSTATS)?) { HOTSTATS } else { SCOREACCUM };
-    let score_data: LuaTable = import.call::<LuaTable>(module)?.get("scoreData")?;
-    if ["interval", "current", "history"].iter().all(|k| score_data.get::<LuaValue>(*k).is_ok_and(|v| truthy(&v))) {
-        return Ok(());
-    }
-    let group = |keys: &[&str], of: &[&str]| -> LuaResult<LuaTable> {
-        let t = lua.create_table()?;
-        for key in keys {
-            t.raw_set(*key, zeros(lua, of)?)?;
-        }
-        Ok(t)
-    };
-    let current = lua.create_table()?;
-    for pair in armies(lua)?.pairs::<LuaValue, LuaTable>() {
-        let (index, army) = pair?;
-        if truthy(&army.get::<LuaValue>("civilian")?) {
-            continue;
-        }
-        let general = group(&["kills", "built", "lost"], &["count", "mass", "energy"])?;
-        for key in ["score", "currentunits", "currentcap"] {
-            general.raw_set(key, 0)?;
-        }
-        let resources = lua.create_table()?;
-        resources.raw_set("massin", zeros(lua, &["total", "rate", "reclaimed", "reclaimRate"])?)?;
-        resources.raw_set("massout", zeros(lua, &["total", "rate", "excess"])?)?;
-        resources.raw_set("energyin", zeros(lua, &["total", "rate", "reclaimed", "reclaimRate"])?)?;
-        resources.raw_set("energyout", zeros(lua, &["total", "rate", "excess"])?)?;
-        resources.raw_set("storage", zeros(lua, &["storedMass", "storedEnergy", "maxMass", "maxEnergy"])?)?;
-        let score = lua.create_table()?;
-        score.raw_set("name", army.get::<LuaValue>("nickname")?)?;
-        score.raw_set("general", general)?;
-        score.raw_set("units", group(&["cdr", "land", "naval", "air", "experimental", "structures"], &["kills", "built", "lost"])?)?;
-        score.raw_set("resources", resources)?;
-        current.raw_set(index, score)?;
-    }
-    score_data.set("interval", 30)?;
-    score_data.set("current", current)?;
-    score_data.set("history", lua.create_table()?)
 }

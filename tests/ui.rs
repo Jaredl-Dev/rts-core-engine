@@ -3305,33 +3305,46 @@ fn game_over_reaches_the_interface() {
 }
 
 /// The retail game's score screen reads `scoreaccum.scoreData` (it has no
-/// FAF `hotstats.lua`): `SessionEndGame` fills that one, without importing
-/// a file the retail game doesn't have (the campaign's end screen called
-/// it and stopped there).
+/// FAF `hotstats.lua`), which its `UserSync.lua` fills from the sim:
+/// `SessionEndGame` neither imports a file the retail game doesn't have nor
+/// writes over those scores. Zeros over them lacked the mass, energy and
+/// wasted columns, and the score screen errored; retail shows them all.
 #[test]
-fn session_end_fills_the_retail_score_data() {
+fn session_end_keeps_the_retail_sims_scores() {
     let Some(vm) = retail_vm() else { return };
     vm.set_screen(1280.0, 720.0).unwrap();
     vm.set_focus_army(1).unwrap();
+    // What `UserSync.lua` does with the sim's `Sync.Score`.
+    vm.lua()
+        .load("import('/lua/ui/game/scoreaccum.lua').UpdateScoreData({ { general = { score = 330, mass = 720, energy = 7104 }, resources = { massover = 2, energyover = 52 } } })")
+        .exec()
+        .expect("the sim's scores");
     vm.lua().load("SessionEndGame()").exec().expect("SessionEndGame on the retail Lua");
-    let score: f64 = vm
+    let scores: Vec<f64> = vm
         .lua()
-        .load("return import('/lua/ui/game/scoreaccum.lua').scoreData.current[1].general.score")
+        .load("local s = import('/lua/ui/game/scoreaccum.lua').scoreData.current[1] return { s.general.score, s.general.mass, s.general.energy, s.resources.massover, s.resources.energyover }")
         .eval()
         .expect("the retail score data");
-    assert_eq!(score, 0.0);
+    assert_eq!(scores, [330.0, 720.0, 7104.0, 2.0, 52.0]);
 }
 
-/// Ending a session with no game over (FAF's `/end-mission`, quitting):
-/// moho hands the interface its score data at a session's end, which FAF's
-/// score screen waits for (`hotstats.scoreData`); without it its wait
-/// thread would spin forever and the end-game screen never shows. The
-/// engine fills it (`SessionEndGame`) in the shape of FAF's sim score
-/// table, and the score screen then builds.
+/// Quitting mid-match (`SessionEndGame`): as moho, this client's own sim
+/// then ends its game with one last tick, which syncs its scores to the
+/// interface. FAF's score screen waits for those (`hotstats.scoreData`: real
+/// FAF shows them after quitting mid-match), then builds.
 #[test]
-fn session_end_gives_the_score_screen_its_data() {
-    use rts_core_engine::engine::snapshot::ArmyInfo;
-    let Some(vm) = vm() else { return };
+fn quitting_a_match_gets_the_score_screen_the_sims_scores() {
+    use rts_core_engine::engine::api::sim_time::current_tick;
+    use rts_core_engine::engine::snapshot::{self, ArmyInfo};
+    let Some(data) = rts_core_engine::test_data::require_game("UI tests") else { return };
+    let mut engine = data.engine();
+    let session = engine::session::SessionConfig { ticks: Some(0), ai: false, ..Default::default() };
+    engine.start(&session).expect("session");
+    // Long enough for the commanders to have made some mass.
+    for _ in 0..100 {
+        engine.tick().expect("tick");
+    }
+    let vm = vm_on(&data);
     vm.set_screen(1280.0, 720.0).unwrap();
     vm.set_focus_army(1).unwrap();
     vm.set_armies(&[
@@ -3346,15 +3359,42 @@ fn session_end_gives_the_score_screen_its_data() {
             .eval::<bool>()
             .unwrap_or(false)
     };
-    assert!(!ready(), "nothing has score data before the session ends");
+    let (sink, rx, _request) = snapshot::channel();
+    engine.set_snapshot_sink(sink);
+    let control = snapshot::SimControl::new(100);
+    engine.set_sim_control(control.clone());
     vm.lua().load("SessionEndGame()").exec().unwrap();
-    assert!(ready(), "SessionEndGame gives the score screen its data");
-    let names: String = vm
+    assert!(!ready(), "the score screen waits for the sim's scores");
+    // What the window does with `SessionEndGame` (`render::frame`).
+    assert!(vm.take_session_left().unwrap());
+    control.leave();
+    let left_at = current_tick(engine.sim_lua());
+    let renderer = std::thread::spawn(move || {
+        let mut synced = Vec::new();
+        while let Ok(mut s) = rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            drop(s.ticket.take());
+            synced.append(&mut s.sync);
+            if s.game_over {
+                break;
+            }
+        }
+        // Time for more ticks (100 ms each), were the sim still running.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        control.close();
+        synced
+    });
+    engine.run_realtime().expect("sim");
+    for v in renderer.join().unwrap() {
+        vm.sync(&v).expect("sync");
+    }
+    assert_eq!(current_tick(engine.sim_lua()), left_at + 1, "one last tick, then the sim stays stopped");
+    assert!(ready(), "the sim's last tick gives the score screen its data");
+    let mined: f64 = vm
         .lua()
-        .load("local s = import('/lua/ui/dialogs/hotstats.lua').scoreData local names = {} for _, c in s.current do table.insert(names, tostring(c.name)) end return table.concat(names, ', ')")
+        .load("return import('/lua/ui/dialogs/hotstats.lua').scoreData.current[1].resources.massin.total")
         .eval()
         .expect("scores");
-    assert!(names.contains("Player") && names.contains("Rival"), "the armies' names in the score data: {names}");
+    assert!(mined > 0.0, "the sim's scores: {mined} mass");
     // The score screen FAF's score tab opens: it waits (its thread pumps
     // frames) for the data, then builds the dialog.
     vm.lua().load("import('/lua/ui/game/tabs.lua').EndGame()").exec().unwrap();
