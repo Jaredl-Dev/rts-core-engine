@@ -4889,3 +4889,58 @@ fn rebound_screenshot_key_reaches_a_text_box() {
     assert!(dumps("F", true).is_empty(), "Ctrl-F isn't bound any more");
     assert!(dumps("K", false).is_empty(), "K types");
 }
+
+/// Runs the interface for `seconds` of frames.
+fn run_for(vm: &UserVm, seconds: f32) {
+    for _ in 0..(seconds * 60.0) as u32 {
+        vm.frame(1.0 / 60.0).unwrap();
+    }
+}
+
+fn draws_movie(vm: &UserVm) -> bool {
+    vm.draw_list().unwrap().iter().any(|i| matches!(i, DrawItem::Movie { .. }))
+}
+
+/// Runs frames until a movie is drawn (its decoder has a thread of its own).
+fn a_movie_shows(vm: &UserVm) -> bool {
+    (0..500).any(|_| {
+        vm.frame(1.0 / 60.0).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        draws_movie(vm)
+    })
+}
+
+/// The main menu's Change Profile button is drawn.
+fn main_menu_shows(vm: &UserVm) -> bool {
+    vm.draw_list().unwrap().iter().any(|i| matches!(i, DrawItem::Text { text, .. } if text == "Change Profile"))
+}
+
+/// The startup movies (FAF's `splash.lua`): a key skips to the intro, another
+/// to the main menu, which takes their place (`EngineStartFrontEndUI`).
+#[test]
+fn startup_movies_give_way_to_the_main_menu() {
+    let Some(vm) = vm() else { return };
+    vm.set_screen(1024.0, 768.0).unwrap();
+    vm.start_splash_screens().expect("startup movies");
+    assert!(a_movie_shows(&vm), "a logo movie plays");
+    assert!(!main_menu_shows(&vm), "no main menu yet");
+    vm.key("Esc", false, false, false).unwrap();
+    assert!(a_movie_shows(&vm), "the intro plays");
+    vm.key("Esc", false, false, false).unwrap();
+    run_for(&vm, 7.0);
+    assert!(main_menu_shows(&vm), "the main menu is up");
+    let captured: bool = vm.lua().load("return GetInputCapture() ~= nil").eval().unwrap();
+    assert!(!captured, "the splash let go of the input");
+}
+
+/// With the movies turned off (`movie.nologo`, as `/nomovie`) the main menu
+/// starts at once.
+#[test]
+fn startup_movies_turned_off_go_straight_to_the_main_menu() {
+    let Some(vm) = vm() else { return };
+    vm.set_screen(1024.0, 768.0).unwrap();
+    vm.lua().load("SetPreference('movie.nologo', true)").exec().unwrap();
+    vm.start_splash_screens().expect("main menu");
+    run_for(&vm, 7.0);
+    assert!(main_menu_shows(&vm));
+}

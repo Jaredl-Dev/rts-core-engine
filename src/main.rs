@@ -690,6 +690,9 @@ fn main() -> std::process::ExitCode {
         startup_lua: cli.viewer_lua(),
         replay: cli.replay.clone(),
         front_end,
+        // Not for the runs that script or measure the menu. (`front_end.lua`
+        // skips them under `/gpgnet`, FAF's `splash.lua` under `/nomovie`.)
+        splash: front_end && cli.screenshot.is_none() && cli.ui_lua.is_none() && !cli.bench_window,
         launch: Some(launch),
         aa: !cli.no_aa,
         gpu_passes: cli.gpu_passes,

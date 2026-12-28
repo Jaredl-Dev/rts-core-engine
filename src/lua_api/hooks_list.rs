@@ -254,6 +254,16 @@ pub const HOOKS: &[Hook] = &[
     Hook {
         vm: "user",
         at: At::Module("/lua/ui/uimain.lua"),
+        name: "StartSplashScreen",
+        params: &[],
+        returns: "",
+        required: true,
+        doc: "Called instead of StartFrontEndUI at the first start of the main menu, for the startup movies.",
+        file: "src/ui/front_end.lua",
+    },
+    Hook {
+        vm: "user",
+        at: At::Module("/lua/ui/uimain.lua"),
         name: "UpdateDisconnectDialog",
         params: &[],
         returns: "",

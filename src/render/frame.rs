@@ -1241,7 +1241,9 @@ fn update_ui(s: &mut RenderState, dt: f32) {
         if s.front_end {
             let Some(vm) = s.ui_booting.take() else { return };
             let _s = rts_core_engine::prof_span!("interface start (front end)");
-            match vm.start_front_end() {
+            // The startup movies play once, before the first main menu.
+            let started = if std::mem::take(&mut s.splash) { vm.start_splash_screens() } else { vm.start_front_end() };
+            match started {
                 Ok(()) => {
                     tracing::info!("front end started");
                     s.ui = Some(vm);

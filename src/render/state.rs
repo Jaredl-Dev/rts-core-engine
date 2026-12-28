@@ -81,6 +81,8 @@ pub struct RenderState {
     /// The interface VM once its blueprints and `userInit.lua` have run,
     /// waiting for the session (armies, scenario) to build the panels.
     pub ui_booting: Option<rts_core_engine::ui::UserVm>,
+    /// The startup movies are still to play (`Options::splash`).
+    pub splash: bool,
     /// The user layer failed to start (don't retry every frame).
     pub ui_failed: bool,
     /// Snapshot tick the UI last had its beat for.
@@ -666,6 +668,7 @@ impl RenderState {
             formation_preview: Default::default(),
             ui: None,
             ui_booting: None,
+            splash: options.splash,
             ui_failed: false,
             ui_tick: 0,
             ui_snapshots: 0,

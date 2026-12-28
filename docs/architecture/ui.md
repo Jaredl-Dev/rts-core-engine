@@ -21,8 +21,12 @@ same rule as the renderer: [overview.md](overview.md).
 ## Lifecycle
 
 **Front end.** A plain `cargo run` has no session. The engine mounts the files and runs
-`src/ui/front_end.lua`: `uimain.SetupUI()`, then FAF's main menu (`uimain.StartFrontEndUI()`).
-`GetCurrentUIState()` is `'frontend'`.
+`src/ui/front_end.lua`: `uimain.SetupUI()`, then, the first time, FAF's startup movies
+(`uimain.StartSplashScreen()`, `splash.lua`), which end with `EngineStartFrontEndUI`: the root
+frames are cleared and FAF's main menu starts (`uimain.StartFrontEndUI()`). No movies under
+`/gpgnet` (`front_end.lua`), `/nomovie` or the `movie.nologo` preference (`splash.lua`), in the
+runs that script or measure the menu (`--screenshot`, `--ui-lua`, `--bench-window`), or on
+returning from a match. `GetCurrentUIState()` is `'frontend'`.
 
 **Lobby.** Skirmish opens FAF's `lobby.lua` on the engine's `CLobby` (`src/ui/lobby.lua`): a lobby
 with no network. LAN and Direct Connect lobbies are networked ([networking.md](networking.md)).

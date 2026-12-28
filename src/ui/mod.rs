@@ -1032,8 +1032,22 @@ impl UserVm {
     /// (skin, layout, cursor), then `uimain.StartFrontEndUI()` (FAF's
     /// `menus/main.lua`).
     pub fn start_front_end(&self) -> LuaResult<()> {
+        self.run_front_end(false)
+    }
+
+    /// Starts the front end with the startup movies first, as moho does when
+    /// the command line names no session (exe 0x8ced67):
+    /// `uimain.StartSplashScreen()`. FAF's `splash.lua` goes on to the main
+    /// menu with `EngineStartFrontEndUI`.
+    pub fn start_splash_screens(&self) -> LuaResult<()> {
+        self.run_front_end(true)
+    }
+
+    fn run_front_end(&self, splash: bool) -> LuaResult<()> {
         session::state(&self.lua).ui_state = session::UiState::Frontend;
-        self.lua.load(include_str!("front_end.lua")).set_name("=[engine front end]").exec()
+        self.lua.load(include_str!("front_end.lua")).set_name("=[engine front end]").call::<()>(splash)?;
+        // (`movie.nologo`: the splash asked for the menu at once.)
+        self.take_front_end_request()
     }
 
     /// `EngineStartFrontEndUI`, if asked: the root frames are cleared, then

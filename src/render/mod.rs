@@ -318,6 +318,9 @@ pub struct Options {
     pub replay: Option<std::path::PathBuf>,
     /// No session: the interface is the main menu (moho's front end).
     pub front_end: bool,
+    /// The startup movies before the main menu (FAF's `splash.lua`), at the
+    /// front end's first start.
+    pub splash: bool,
     /// Where the front end's lobby sends its launch (the engine thread
     /// starts that session).
     pub launch: Option<std::sync::mpsc::Sender<crate::engine::session::Launch>>,
