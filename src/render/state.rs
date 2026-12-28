@@ -240,8 +240,9 @@ pub struct RenderState {
     pub min_frame: std::time::Duration,
     /// FAF's Lock Fullscreen Cursor To Window option (`SC_ToggleCursorClip`).
     pub cursor_clip: bool,
-    /// FAF's Pan Speed (`ui_KeyboardPanSpeed`).
+    /// FAF's Pan Speed and Accelerated Pan Speed Multiplier (`ui_KeyboardPanSpeed`, `..AccelerateMultiplier`).
     pub pan_speed: f32,
+    pub pan_accelerate: f32,
     /// Space and the mouse are spinning this camera; the cursor (hidden
     /// meanwhile) goes back to where it was when it ends.
     pub spinning: Option<(String, (f64, f64))>,
@@ -745,6 +746,7 @@ impl RenderState {
             min_frame: std::time::Duration::ZERO,
             cursor_clip: false,
             pan_speed: super::camera::KEYBOARD_PAN_SPEED,
+            pan_accelerate: super::camera::KEYBOARD_PAN_ACCELERATE,
             spinning: None,
             cam_free: false,
             display_mode: "windowed".into(),

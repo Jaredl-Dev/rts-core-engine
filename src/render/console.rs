@@ -164,6 +164,11 @@ pub fn run(s: &mut RenderState, line: &str) {
                 s.pan_speed = v;
             }
         }
+        "ui_keyboardpanacceleratemultiplier" => {
+            if let Some(v) = rest.parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0) {
+                s.pan_accelerate = v;
+            }
+        }
         // The Video options' Shadow Resolution.
         "ren_shadowsize" => {
             if let Ok(size) = rest.parse::<f32>() {
@@ -320,6 +325,7 @@ const PROFILE_AT_START: &[(&str, &str)] = &[
     ("strat_icons_always_on", "ui_AlwaysRenderStrategicIcons"),
     ("strat_icon_scale", "ui_StrategicIconScale"),
     ("keyboard_pan_speed", "ui_KeyboardPanSpeed"),
+    ("keyboard_pan_accelerate_multiplier", "ui_KeyboardPanAccelerateMultiplier"),
 ];
 
 /// Interface options moho reads from the profile itself: their FAF setters

@@ -112,7 +112,7 @@ fn update_camera(s: &mut RenderState, head: usize, dt: f32) {
     // world view, SupremeCommander.exe 0x876d6f); the camera's pan
     // (0x7ae490) takes a pixel as zoom / the view's width.
     let main_width = s.world.head_views(head).iter().find(|v| v.camera.eq_ignore_ascii_case(crate::render::camera::MAIN)).map_or(1.0, |v| v.size()[0]).max(1.0);
-    let accelerate = if s.input.mods.ctrl { crate::render::camera::KEYBOARD_PAN_ACCELERATE } else { 1.0 };
+    let accelerate = if s.input.mods.ctrl { s.pan_accelerate } else { 1.0 };
     let speed = s.pan_speed * accelerate * dt * 60.0 / main_width;
     let (px, pz) = match main_here {
         true => (axis(&[K::KeyA, K::ArrowLeft], &[K::KeyD, K::ArrowRight]), axis(&[K::KeyW, K::ArrowUp], &[K::KeyS, K::ArrowDown])),
