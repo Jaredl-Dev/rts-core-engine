@@ -248,7 +248,7 @@ pub const HOOKS: &[Hook] = &[
         params: &[],
         returns: "",
         required: true,
-        doc: "Called to start the main menu, after SetupUI.",
+        doc: "Called to start the main menu, after SetupUI, or when the startup movies end (EngineStartFrontEndUI).",
         file: "src/ui/front_end.lua",
     },
     Hook {

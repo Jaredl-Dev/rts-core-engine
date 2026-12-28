@@ -1036,6 +1036,16 @@ impl UserVm {
         self.lua.load(include_str!("front_end.lua")).set_name("=[engine front end]").exec()
     }
 
+    /// `EngineStartFrontEndUI`, if asked: the root frames are cleared, then
+    /// the main menu starts.
+    fn take_front_end_request(&self) -> LuaResult<()> {
+        if std::mem::take(&mut session::state(&self.lua).front_end_request) {
+            controls::clear_frames(&self.lua, None)?;
+            self.lua.load("import('/lua/ui/uimain.lua').StartFrontEndUI()").set_name("=[engine front end]").exec()?;
+        }
+        Ok(())
+    }
+
     /// A sim beat: the UI's clock moves to `tick`, its economy view is
     /// `economy` (for the focus army), then FAF's beat functions run
     /// (`gamemain.OnBeat`, which updates the economy bar and other panels).
@@ -2560,6 +2570,8 @@ impl UserVm {
         self.lua.set_app_data(world_draw::FrameDelta(dt));
         controls::on_frame(&self.lua, dt)?;
         movie::tick(&self.lua, dt)?;
+        // A splash movie that ended, or was skipped, asks for the main menu.
+        self.take_front_end_request()?;
         user_api::deliver_save_results(&self.lua)?;
         self.update_frame_rate(dt)?;
         engine_stats::update_cursor(&self.lua)?;

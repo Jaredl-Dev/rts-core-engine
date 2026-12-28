@@ -637,6 +637,25 @@ fn destroy(lua: &Lua, id: ControlId) -> LuaResult<()> {
     Ok(())
 }
 
+/// Destroys every control in head `head`'s root frame (`None`: every head's),
+/// keeping the frames.
+pub fn clear_frames(lua: &Lua, head: Option<i64>) -> LuaResult<()> {
+    let roots: Vec<ControlId> = {
+        let c = controls(lua);
+        match head {
+            Some(h) => c.frames.get(&h).copied().into_iter().collect(),
+            None => c.frames.values().copied().collect(),
+        }
+    };
+    for root in roots {
+        let children = controls(lua).map.get(&root).map(|c| c.children.clone()).unwrap_or_default();
+        for ch in children {
+            destroy(lua, ch)?;
+        }
+    }
+    Ok(())
+}
+
 /// The root frame for head `index` (created on first use: FAF's `Frame`
 /// spanning the screen).
 fn frame(lua: &Lua, index: i64) -> LuaResult<Obj<moho::Frame>> {
@@ -904,22 +923,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         /// Destroys every control in head `head`'s root frame (nil: every
         /// head's); the frame stays (FAF's `multihead.CreateSecondView`
         /// clears head 1, then builds on `GetFrame(1)`).
-        ClearFrame = |lua, head: Option<f64>| {
-            let roots: Vec<ControlId> = {
-                let c = controls(lua);
-                match head {
-                    Some(h) => c.frames.get(&(h as i64)).copied().into_iter().collect(),
-                    None => c.frames.values().copied().collect(),
-                }
-            };
-            for root in roots {
-                let children = controls(lua).map.get(&root).map(|c| c.children.clone()).unwrap_or_default();
-                for ch in children {
-                    destroy(lua, ch)?;
-                }
-            }
-            Ok(())
-        })?;
+        ClearFrame = |lua, head: Option<f64>| clear_frames(lua, head.map(|h| h as i64)))?;
 
     lua_method!(lua, moho::Control,
         /// Destroys the control and its descendants.
