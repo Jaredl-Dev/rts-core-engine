@@ -1203,9 +1203,20 @@ pub(crate) const LUA_OVERRIDES: &[(&str, &[u8])] = &[
     ("/engine_hook/lua/options/options.lua", include_bytes!("../lua_overrides/engine_hook/lua/options/options.lua")),
     // FAF's campaign Launch button: says to run on the base game's Lua.
     ("/engine_hook/lua/ui/campaign/operationbriefing.lua", include_bytes!("../lua_overrides/engine_hook/lua/ui/campaign/operationbriefing.lua")),
-    // Every game's scripts: the cursor lock and edge panning rows and their tooltips.
+    // Every game's scripts: the cursor lock and edge panning rows, their tooltips and wording.
     ("/engine_hook_all/lua/options/options.lua", include_bytes!("../lua_overrides/engine_hook_all/lua/options/options.lua")),
     ("/engine_hook_all/lua/ui/help/tooltips.lua", include_bytes!("../lua_overrides/engine_hook_all/lua/ui/help/tooltips.lua")),
+    ("/engine_hook_all/loc/cn/strings_db.lua", include_bytes!("../lua_overrides/engine_hook_all/loc/cn/strings_db.lua")),
+    ("/engine_hook_all/loc/cz/strings_db.lua", include_bytes!("../lua_overrides/engine_hook_all/loc/cz/strings_db.lua")),
+    ("/engine_hook_all/loc/de/strings_db.lua", include_bytes!("../lua_overrides/engine_hook_all/loc/de/strings_db.lua")),
+    ("/engine_hook_all/loc/es/strings_db.lua", include_bytes!("../lua_overrides/engine_hook_all/loc/es/strings_db.lua")),
+    ("/engine_hook_all/loc/fr/strings_db.lua", include_bytes!("../lua_overrides/engine_hook_all/loc/fr/strings_db.lua")),
+    ("/engine_hook_all/loc/it/strings_db.lua", include_bytes!("../lua_overrides/engine_hook_all/loc/it/strings_db.lua")),
+    ("/engine_hook_all/loc/ko/strings_db.lua", include_bytes!("../lua_overrides/engine_hook_all/loc/ko/strings_db.lua")),
+    ("/engine_hook_all/loc/pl/strings_db.lua", include_bytes!("../lua_overrides/engine_hook_all/loc/pl/strings_db.lua")),
+    ("/engine_hook_all/loc/ru/strings_db.lua", include_bytes!("../lua_overrides/engine_hook_all/loc/ru/strings_db.lua")),
+    ("/engine_hook_all/loc/tw/strings_db.lua", include_bytes!("../lua_overrides/engine_hook_all/loc/tw/strings_db.lua")),
+    ("/engine_hook_all/loc/tzm/strings_db.lua", include_bytes!("../lua_overrides/engine_hook_all/loc/tzm/strings_db.lua")),
 ];
 
 /// The engine's hook folder, after the init file's `hook` folders: its
