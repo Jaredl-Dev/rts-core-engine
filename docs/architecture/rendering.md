@@ -614,7 +614,9 @@ built by `build.rs`) decodes them on a thread per movie, three frames ahead,
 streaming from the file through Rust callbacks. The movie's clock is
 interface time; if decoding falls behind, the clock waits rather than
 skipping frames. A missing or broken movie finishes as soon as it's played,
-with a warning, so FAF's flows waiting on it carry on.
+with a warning, so FAF's flows waiting on it carry on. Their sound is cues
+FAF's `movie.lua` plays beside them. The startup movies and the loading screen
+are such controls ([ui.md](ui.md#lifecycle)).
 
 ## Sky (`render/sky.rs`, `shaders/sky.wesl`)
 FA's sky dome (moho's `SkyDome`, `effects/sky.fx`), drawn first in the scene

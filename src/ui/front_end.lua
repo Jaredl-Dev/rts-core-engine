@@ -4,6 +4,9 @@
 -- again), the user layer's SetupUI (skin, layout, cursor), then FAF's
 -- StartFrontEndUI (menus/main.lua, unchanged). Esc reaches FAF's escape
 -- handlers through the key map's `escape` action.
+-- Argument: whether the startup movies come first (splash.lua, which goes on
+-- to the menu itself; `UserVm::start_splash_screens`).
+local splash = ...
 IN_AddKeyMapTable(import('/lua/keymap/keymapper.lua').GetKeyMappings())
 local uimain = import('/lua/ui/uimain.lua')
 uimain.SetupUI()
@@ -58,6 +61,8 @@ end
 
 if GpgNetActive() then
     ForkThread(gpgnetLobby)
+elseif splash then
+    uimain.StartSplashScreen()
 else
     uimain.StartFrontEndUI()
 end

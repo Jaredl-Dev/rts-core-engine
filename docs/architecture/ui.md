@@ -21,24 +21,38 @@ same rule as the renderer: [overview.md](overview.md).
 ## Lifecycle
 
 **Front end.** A plain `cargo run` has no session. The engine mounts the files and runs
-`src/ui/front_end.lua`: `uimain.SetupUI()`, then FAF's main menu (`uimain.StartFrontEndUI()`).
-`GetCurrentUIState()` is `'frontend'`.
+`src/ui/front_end.lua`: `uimain.SetupUI()`, then, the first time, FAF's startup movies
+(`uimain.StartSplashScreen()`, `splash.lua`), which end with `EngineStartFrontEndUI`: the root
+frames are cleared and FAF's main menu starts (`uimain.StartFrontEndUI()`). No movies under
+`/gpgnet` (`front_end.lua`), `/nomovie` or the `movie.nologo` preference (`splash.lua`), in the
+runs that script or measure the menu (`--screenshot`, `--ui-lua`, `--bench-window`), or on
+returning from a match. `GetCurrentUIState()` is `'frontend'`.
 
 **Lobby.** Skirmish opens FAF's `lobby.lua` on the engine's `CLobby` (`src/ui/lobby.lua`): a lobby
 with no network. LAN and Direct Connect lobbies are networked ([networking.md](networking.md)).
 `LaunchGame(config)` hands the configuration to the renderer (`UserVm::take_launch_request`), which
-sends it to the engine thread, drops the front end's VM and boots a fresh one for the game, carrying
-the preferences over. Moho switches Lua states the same way.
+sends it to the engine thread and boots a fresh VM for the game, carrying the preferences over.
+Moho switches Lua states the same way.
+
+**Loading.** While a match loads (from the menu or a lobby, on restart, or loading a save), every
+sound stops (the menu's music too), and the interface that launched it gets new root frames and
+runs `src/ui/loading.lua`: `SetupUI`, FAF's world UI provider and its `StartLoadingDialog` (the
+faction's loading movie, with `WorldIsLoading()` true). `--session` and command-line replays have no
+earlier interface, so the game's own shows it once `init()` is done. A replay seek shows none. The
+dialog takes no input. The game interface boots on the render thread, so the movie holds its last
+frame while that runs.
 
 **Game.** `UserVm::new` registers the engine globals, then a stub for every global FAF declares in
 `/engine/User.lua` and `/engine/Core.lua`, then the implemented ones (`ui::user_api`, `ui::prefs`,
 `ui::controls`). `init()` loads blueprints and runs `/lua/userInit.lua`. Once the session's armies
 and units are in a frame, `start_hud()` (`src/ui/hud.lua`) starts the game interface as moho does:
-`UserSync.lua`, `uimain.SetupUI()`, FAF's world UI provider, `CreateGameInterface(false)` (FAF's
-whole `gamemain.CreateUI`) and `StopLoadingDialog()`.
+`UserSync.lua`, `uimain.SetupUI()`, FAF's world UI provider, `StopLoadingDialog()` (the faction's
+picture, which fades) and `CreateGameInterface(false)` (FAF's whole `gamemain.CreateUI`).
 
 Restarting or leaving a session: [replays.md](replays.md#recordings). Saving and loading games
 (`InternalSaveGame`, `LoadSavedGame`): [replays.md](replays.md#save-games).
+Closing a session (restart, loading a save, returning to the menu, a replay seek) stops every
+sound, as moho's session teardown does (`World::silence`).
 
 **Without a window** (`--headless-with-ui`), `render::headless_ui` boots it the same way and runs it in
 lockstep with the sim, a tick behind it: one beat and one frame per tick

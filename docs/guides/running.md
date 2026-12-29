@@ -69,7 +69,9 @@ cargo run -- --auto-teams left-right        # teams by start position, as FAF's 
                                             # north-south (tvsb), left-right (lvsr), odd-even (pvsi); replaces --teams
 ```
 
-A plain `cargo run` opens FAF's main menu, as the real game starts. From there, Skirmish opens FAF's
+A plain `cargo run` opens FAF's main menu after the logo and intro movies, as the real game starts
+(Esc, Enter, Space or a click skips to the intro, then to the menu; the game's `/nomovie` leaves
+them out). From there, Skirmish opens FAF's
 lobby, and LAN / Direct Connect play over the network
 ([networking.md](../architecture/networking.md)); FAF's online services aren't supported.
 `--session` skips the menu and starts the game the options describe. Any session option (`--map`,

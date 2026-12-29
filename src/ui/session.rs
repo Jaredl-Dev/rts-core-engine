@@ -50,6 +50,11 @@ pub struct Session {
     pub session_left: bool,
     /// `ExitGame` asked for the main menu, not yet taken.
     pub menu_request: bool,
+    /// The startup movies ended (`EngineStartFrontEndUI`): the main menu
+    /// starts, not yet taken.
+    pub front_end_request: bool,
+    /// The loading dialog is up (`WorldIsLoading`).
+    pub loading: bool,
 }
 
 /// The VM's session state (made on first use, so a bare VM in a test has one).
@@ -161,6 +166,13 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     lua_fn!(lua, global,
         /// 'frontend' (the main menu) or 'game'.
         GetCurrentUIState = |lua, ()| Ok(state(lua).ui_state))?;
+    lua_fn!(lua, global,
+        /// Ends the startup movies: at the end of this frame the root frames
+        /// are cleared and FAF's main menu starts.
+        EngineStartFrontEndUI = |lua, ()| {
+            state(lua).front_end_request = true;
+            Ok(())
+        })?;
     lua_fn!(lua, global,
         /// The renderer closes the window (`UserVm::exit_requested`).
         ExitApplication = |lua, ()| {

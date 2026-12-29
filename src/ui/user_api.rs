@@ -1034,7 +1034,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         InternalSaveGame = |lua, (filename, friendlyname, oncompletion): (String, String, LuaFunction)| {
             internal_save_game(lua, filename, friendlyname, oncompletion)
         })?;
-    lua_fn!(lua, global, WorldIsLoading = |_, ()| Ok(false))?;
+    lua_fn!(lua, global, WorldIsLoading = |lua, ()| Ok(crate::ui::session::state(lua).loading))?;
     lua_fn!(lua, global,
         /// The modifier keys, by name or Windows virtual key (the renderer sets
         /// them each frame, `UserVm::set_modifiers`); other keys read as up.

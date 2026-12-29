@@ -443,6 +443,8 @@ pub struct World {
     /// (`Snapshot::resync`, or a new session's first), nothing is handed
     /// on to the scene, which couldn't place a snapshot's changes.
     scene_waits: bool,
+    /// [`Self::silence`], until the next session's first snapshot.
+    muted: bool,
 }
 
 impl World {
@@ -525,6 +527,7 @@ impl World {
             icons_cache: Default::default(),
             session: 0,
             scene_waits: false,
+            muted: false,
         }
     }
 
@@ -546,6 +549,17 @@ impl World {
         };
         *self = fresh;
         self.rebuild_army_rgb();
+    }
+
+    /// The session closed: every sound stops, as in moho's session teardown
+    /// (exe 0x88c860, `StopAllSounds` at 0x88c915; `ExitGame` runs it too),
+    /// and what still arrives from the closed session's engine (a tick that
+    /// was running) makes none.
+    pub fn silence(&mut self) {
+        if let Some(audio) = &self.audio {
+            audio.send(crate::audio::Command::StopAll);
+        }
+        self.muted = true;
     }
 
     /// The scene started over with nothing: [`Self::receive`] hands it no
@@ -936,7 +950,7 @@ impl World {
             self.game_over |= snap.game_over;
             self.campaign_mode |= snap.campaign_mode;
             // World sounds (presentation: nothing goes back to the sim).
-            if let Some(audio) = &self.audio {
+            if let Some(audio) = self.audio.as_ref().filter(|_| !self.muted) {
                 if !snap.sounds.is_empty() {
                     audio.send(crate::audio::Command::World(std::mem::take(&mut snap.sounds)));
                 }

@@ -337,7 +337,7 @@ fn resume(s: &mut RenderState, lost: Instant, started: Instant, n: u32, quick: u
     (s.gpu, s.kept, s.presenter, s.surface_config, s.present_modes) = (Some(gpu), Some(new.kept), presenter, new.config, new.present_modes);
     s.presenter.command(Command::MinFrame(s.min_frame));
     s.presenter.command(Command::PresentMode { mode: s.surface_config.present_mode, vsync: s.vsync });
-    let interface = s.ui.is_some() || s.ui_booting.is_some();
+    let interface = s.ui.is_some() || s.ui_booting.is_some() || s.loading_ui.is_some();
     if let Some(vfs) = s.world.models_vfs().filter(|_| interface) {
         s.presenter.command(Command::UiVfs(vfs));
     }

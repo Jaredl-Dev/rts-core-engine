@@ -81,6 +81,17 @@ pub struct RenderState {
     /// The interface VM once its blueprints and `userInit.lua` have run,
     /// waiting for the session (armies, scenario) to build the panels.
     pub ui_booting: Option<rts_core_engine::ui::UserVm>,
+    /// The interface that launched a match, showing moho's loading dialog
+    /// until the game's interface is up.
+    pub loading_ui: Option<rts_core_engine::ui::UserVm>,
+    /// The session starting is the command line's (`--session`, `--replay`):
+    /// no interface launched it, so the game's own shows the loading dialog.
+    pub command_line_start: bool,
+    /// Until this time at most, the game interface's boot (which blocks this
+    /// thread) waits for the loading movie to have shown a frame.
+    pub loading_wait: Option<std::time::Instant>,
+    /// The startup movies are still to play (`Options::splash`).
+    pub splash: bool,
     /// The user layer failed to start (don't retry every frame).
     pub ui_failed: bool,
     /// Snapshot tick the UI last had its beat for.
@@ -666,6 +677,10 @@ impl RenderState {
             formation_preview: Default::default(),
             ui: None,
             ui_booting: None,
+            loading_ui: None,
+            command_line_start: true,
+            loading_wait: None,
+            splash: options.splash,
             ui_failed: false,
             ui_tick: 0,
             ui_snapshots: 0,
@@ -1079,7 +1094,7 @@ impl RenderState {
         self.input.cursor = None;
         self.world.set_head_views(1, Vec::new());
         self.world.set_active_head(0);
-        for vm in self.ui.iter().chain(&self.ui_booting) {
+        for vm in self.ui.iter().chain(&self.ui_booting).chain(&self.loading_ui) {
             vm.set_heads(1);
         }
         tracing::info!("second head closed");

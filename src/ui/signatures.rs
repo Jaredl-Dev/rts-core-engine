@@ -101,7 +101,6 @@ signatures! {
         CreateUnitAtMouse(blueprint_id: String, owner_army_index: f64, offset_mouse_world_pos_x: f64, offset_mouse_world_pos_z: f64, rotation: f64) -> Obj<moho::UserUnit>;
         DecreaseBuildCountInQueue(queue_index: f64, count: f64);
         DeleteCommand(command_id: f64);
-        EngineStartFrontEndUI();
         EngineStartSplashScreens();
         ExecLuaInSim(func: String, arg: LuaValue);
         FlushEvents();
