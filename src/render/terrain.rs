@@ -455,16 +455,60 @@ const SPLAT_RING: u32 = 16384;
 /// MohoEngine.dll 0x1043cc46) and drops it at 0.
 pub const SPLAT_FADE: f32 = 2.0;
 
-/// One texture's splats: a ring of instances, all drawn every frame
-/// (the shader hides those not born yet or faded).
+/// One texture's splats: a ring of instances, of which the live ones are
+/// drawn (the shader hides those not born yet).
 struct SplatRing {
     group: usize,
     instances: wgpu::Buffer,
+    live: LiveSplats,
+}
+
+/// Which of a ring's marks are drawn: from the oldest not yet faded to the
+/// newest. Drawing every mark laid instead made a long game slower and
+/// slower: each costs its grid's vertices, faded or not.
+#[derive(Default)]
+struct LiveSplats {
+    /// Where the next mark goes.
     head: u32,
-    /// Marks laid so far, up to the ring's size.
-    count: u32,
-    /// The largest half diagonal laid: sizes the grid every instance draws.
+    /// Oldest first, ending at `head`: the game second each has faded by,
+    /// and its half diagonal.
+    marks: std::collections::VecDeque<(f32, f32)>,
+    /// The largest half diagonal among them: sizes the grid every one draws.
     radius: f32,
+}
+
+impl LiveSplats {
+    /// Marks written at `head`, at most a ring's worth; they overwrite the
+    /// oldest once the ring is full.
+    fn lay(&mut self, marks: &[SplatInstance]) {
+        self.marks.extend(marks.iter().map(|m| (m.heading_time[1] + m.heading_time[2] + SPLAT_FADE, m.centre_half[2].hypot(m.centre_half[3]))));
+        self.head = (self.head + marks.len() as u32) % SPLAT_RING;
+        self.marks.drain(..self.marks.len().saturating_sub(SPLAT_RING as usize));
+        self.size();
+    }
+
+    /// Drops the oldest marks faded by game second `now`. (One faded behind
+    /// a longer-lived one waits for it: a ring draws in one or two runs.)
+    fn expire(&mut self, now: f32) {
+        let faded = self.marks.iter().take_while(|m| m.0 <= now).count();
+        if faded > 0 {
+            self.marks.drain(..faded);
+            self.size();
+        }
+    }
+
+    fn size(&mut self) {
+        self.radius = self.marks.iter().fold(0.0, |r, m| r.max(m.1));
+    }
+
+    /// The live marks' instances, oldest first: two runs where they wrap
+    /// round the ring's end (either may be empty).
+    fn runs(&self) -> [std::ops::Range<u32>; 2] {
+        let n = self.marks.len() as u32;
+        let from = (self.head + SPLAT_RING - n) % SPLAT_RING;
+        let first = n.min(SPLAT_RING - from);
+        [from..from + first, 0..n - first]
+    }
 }
 
 #[derive(Default)]
@@ -1050,11 +1094,11 @@ impl TerrainRenderer {
         self.splats.rings.keys().map(|t| t.to_string()).collect()
     }
 
-    /// Marks laid into the splat ring of each texture whose path contains
+    /// Live marks in the splat ring of each texture whose path contains
     /// `name` (render-state tests).
     #[allow(dead_code)]
     pub fn splat_count(&self, name: &str) -> u32 {
-        self.splats.rings.iter().filter(|(t, _)| t.contains(name)).map(|(_, r)| r.count).sum()
+        self.splats.rings.iter().filter(|(t, _)| t.contains(name)).map(|(_, r)| r.live.marks.len() as u32).sum()
     }
 
     /// Decals built into the map's layer and into the sim's (render-state
@@ -1172,6 +1216,13 @@ impl TerrainRenderer {
         !self.splats.waiting.is_empty()
     }
 
+    /// Stops drawing the splats faded by game seconds `now`.
+    pub fn expire_splats(&mut self, now: f32) {
+        for ring in self.splats.rings.values_mut() {
+            ring.live.expire(now);
+        }
+    }
+
     /// Lays splats (tread marks, footprints, CreateSplat) at game seconds `now`, with those
     /// still waiting for their texture. A mark whose texture is loading
     /// waits; one whose texture failed, or whose lifetime is over, is
@@ -1191,7 +1242,7 @@ impl TerrainRenderer {
         // Each texture's bind group and new marks, found once per texture
         // rather than per mark (tread marks come by the thousand from a
         // few textures, each sharing its texture's `Arc`).
-        let mut batches: Vec<(Arc<str>, Option<usize>, f32, Vec<SplatInstance>)> = Vec::new();
+        let mut batches: Vec<(Arc<str>, Option<usize>, Vec<SplatInstance>)> = Vec::new();
         for m in waiting.iter().chain(marks) {
             if m.born + m.lifetime + SPLAT_FADE <= now {
                 continue;
@@ -1200,11 +1251,11 @@ impl TerrainRenderer {
                 Some(b) => b,
                 None => {
                     let group = request_group(&mut self.script, &self.gpu, device, &self.decal_layout, &self.no_spec, &vfs, bc, &m.texture, "");
-                    batches.push((m.texture.clone(), group, 0.0, Vec::new()));
+                    batches.push((m.texture.clone(), group, Vec::new()));
                     batches.len() - 1
                 }
             };
-            let (_, group, radius, instances) = &mut batches[b];
+            let (_, group, instances) = &mut batches[b];
             if group.is_none() {
                 if matches!(self.script.textures.get(&*m.texture), Some(DecalTexture::Loading)) {
                     self.splats.waiting.push(m.clone());
@@ -1216,30 +1267,26 @@ impl TerrainRenderer {
                 continue;
             }
             let (hx, hz) = (m.size[0] / 2.0, m.size[1] / 2.0);
-            *radius = radius.max(hx.hypot(hz));
             instances.push(SplatInstance { centre_half: [m.centre[0], m.centre[1], hx, hz], heading_time: [m.heading, m.born, m.lifetime, m.lod] });
         }
         let stride = std::mem::size_of::<SplatInstance>() as u64;
-        for (texture, group, radius, marks) in batches {
+        for (texture, group, marks) in batches {
             let Some(group) = group.filter(|_| !marks.is_empty()) else { continue };
             let ring = self.splats.rings.entry(texture).or_insert_with_key(|texture| SplatRing {
                 group,
                 instances: device.create_buffer(&wgpu::BufferDescriptor { label: Some(&format!("splats: {texture}")), size: (SPLAT_RING as usize * std::mem::size_of::<SplatInstance>()) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }),
-                head: 0,
-                count: 0,
-                radius: 0.0,
+                live: LiveSplats::default(),
             });
-            ring.radius = ring.radius.max(radius);
             // More than a ring's worth at once: keep the newest.
             let marks = &marks[marks.len().saturating_sub(SPLAT_RING as usize)..];
             let n = marks.len() as u32;
-            let first = n.min(SPLAT_RING - ring.head);
-            queue.write_buffer(&ring.instances, ring.head as u64 * stride, bytemuck::cast_slice(&marks[..first as usize]));
+            let head = ring.live.head;
+            let first = n.min(SPLAT_RING - head);
+            queue.write_buffer(&ring.instances, head as u64 * stride, bytemuck::cast_slice(&marks[..first as usize]));
             if first < n {
                 queue.write_buffer(&ring.instances, 0, bytemuck::cast_slice(&marks[first as usize..]));
             }
-            ring.head = (ring.head + n) % SPLAT_RING;
-            ring.count = (ring.count + n).min(SPLAT_RING);
+            ring.live.lay(marks);
         }
     }
 
@@ -1548,12 +1595,14 @@ impl TerrainRenderer {
             pass.timed_push("splats");
             pass.set_pipeline(&self.splat_pipeline);
             for ring in self.splats.rings.values() {
-                // Every instance draws the grid the ring's largest mark
+                // Every instance draws the grid the largest live mark
                 // needs at this step (`vs_splat` collapses the rest).
-                let n = (2.0 * ring.radius / decals.step.max(1) as f32).ceil() as u32 + 2;
+                let n = (2.0 * ring.live.radius / decals.step.max(1) as f32).ceil() as u32 + 2;
                 pass.set_bind_group(2, &self.script.groups[ring.group], &[]);
                 pass.set_vertex_buffer(0, ring.instances.slice(..));
-                pass.draw(0..n * n * 6, 0..ring.count);
+                for run in ring.live.runs().into_iter().filter(|r| !r.is_empty()) {
+                    pass.draw(0..n * n * 6, run);
+                }
             }
             pass.timed_pop();
         }
@@ -1912,6 +1961,34 @@ const SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/terrain.wgsl"));
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A splat ring draws from its oldest mark not yet faded to its newest,
+    /// in two runs where they wrap, on a grid sized for the largest of
+    /// those: neither faded marks nor a big one long gone cost anything.
+    #[test]
+    fn a_splat_ring_draws_only_its_live_marks() {
+        let mark = |born: f32, life: f32, half: f32| SplatInstance { centre_half: [0.0, 0.0, half, 0.0], heading_time: [0.0, born, life, 0.0] };
+        let mut ring = LiveSplats::default();
+        assert_eq!(ring.runs(), [0..0, 0..0]);
+        ring.lay(&[mark(0.0, 10.0, 17.0), mark(0.0, 20.0, 2.0), mark(5.0, 5.0, 3.0)]);
+        assert_eq!((ring.runs(), ring.radius), ([0..3, 0..0], 17.0));
+        // Still fading out.
+        ring.expire(11.9);
+        assert_eq!((ring.runs(), ring.radius), ([0..3, 0..0], 17.0));
+        // The third has faded too, but waits behind the second.
+        ring.expire(12.0);
+        assert_eq!((ring.runs(), ring.radius), ([1..3, 0..0], 3.0));
+        ring.expire(22.0);
+        assert_eq!((ring.runs(), ring.radius), ([3..3, 0..0], 0.0));
+        // Round the end of the ring.
+        ring.lay(&vec![mark(30.0, 1.0, 1.0); SPLAT_RING as usize - 4]);
+        ring.lay(&[mark(40.0, 1.0, 1.0); 3]);
+        ring.expire(33.0);
+        assert_eq!(ring.runs(), [SPLAT_RING - 1..SPLAT_RING, 0..2]);
+        // More than the ring holds: the oldest are overwritten.
+        ring.lay(&vec![mark(50.0, 1.0, 1.0); SPLAT_RING as usize]);
+        assert_eq!(ring.runs(), [2..SPLAT_RING, 0..2]);
+    }
 
     /// A decal's footprint snaps out to the mesh's grid from its position
     /// (the corner), runs `scale` along x and z unturned, and its texture

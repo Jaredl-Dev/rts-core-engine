@@ -1650,6 +1650,7 @@ impl Scene {
             let splats = std::mem::take(&mut self.pending_splats);
             self.map.lay_splats(device, queue, &splats, self.frame_game_seconds);
         }
+        self.map.expire_splats(self.frame_game_seconds);
         {
             let stage = &mut self.stage;
             stage.latest = self.latest.clone();
