@@ -33,8 +33,10 @@ use super::frame_compute::MAIN_LIST;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// The terrain's level of detail: the coarsest whose cells are at most this
-/// many pixels across at the camera's target.
-const TERRAIN_LOD_PIXELS: f32 = 3.0;
+/// many pixels across at the camera's target. Below about 3 pixels a GPU
+/// spends more on the triangles than on what they show; at 8, ridge lines
+/// (lit by the mesh's own normals) turn jagged.
+const TERRAIN_LOD_PIXELS: f32 = 5.0;
 
 /// The terrain mesh: one vertex buffer, an index buffer per level of
 /// detail (every 1st, 2nd, 4th, 8th vertex; the same triangulation), each
