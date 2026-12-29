@@ -4,7 +4,7 @@
 // not inside any ring's radius less its line (so overlapping rings show one
 // outline), or on a minimum range's line. The rings tested are the ones the
 // point's grid cell lists (`ranges_grid`, binned by `ranges_bin`). Bindings
-// 2 to 5 of group 0 and group 1, wherever this is imported.
+// 2 to 5 of group 0, wherever this is imported.
 import package::ranges_grid::{Ring, Grid, OVERFLOW, cell_word};
 
 // A group of rings in one colour: rgb, a = glow; x = its grid.
@@ -16,7 +16,6 @@ struct Group {
 @group(0) @binding(3) var<storage, read> grids: array<Grid>;
 @group(0) @binding(4) var<storage, read> cells: array<u32>;
 @group(0) @binding(5) var<storage, read> lists: array<u32>;
-@group(1) @binding(0) var<uniform> grp: Group;
 
 // Ring `r` at ground distance `d`, ORed into `m`: x = inside its radius,
 // y = inside its radius less its line, z = on its minimum range's line.
@@ -24,9 +23,9 @@ fn test_ring(m: vec3<bool>, r: vec4<f32>, d: f32) -> vec3<bool> {
     return m | vec3<bool>(d <= r.x, d <= r.x - r.y, r.z > 0.0 && d <= r.z && d >= r.z - r.w);
 }
 
-// Is ground point `xz` on the line of the group being drawn (`grp`)?
-fn on_ring_line(xz: vec2<f32>) -> bool {
-    let g = grids[grp.index.x];
+// Is ground point `xz` on the line of group `group`?
+fn on_ring_line(group: u32, xz: vec2<f32>) -> bool {
+    let g = grids[group];
     let at = floor((xz - g.origin_cell.xy) / g.origin_cell.z);
     if (any(at < vec2<f32>(0.0)) || any(at >= vec2<f32>(g.dims.xy))) {
         return false;

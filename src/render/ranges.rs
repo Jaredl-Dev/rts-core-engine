@@ -12,9 +12,9 @@
 //! colour) gets a grid over the ground its rings reach, binned each frame by
 //! compute passes (`shaders/ranges_bin.wesl`): a cell lying wholly inside one
 //! ring's radius less its line is covered (no outer line shows there), and
-//! each cell lists the rings that could still draw in it. Then a full-screen
-//! pass per group finds the ground under each pixel and tests its cell's
-//! rings: the edge is where the point is inside a ring but not inside any
+//! each cell lists the rings that could still draw in it. Then one
+//! full-screen pass finds the ground under each pixel and tests its cell's
+//! rings, a group at a time from the last (whose line lies on top): the edge is where the point is inside a ring but not inside any
 //! ring less its line (overlapping rings show one outline), or on a minimum
 //! range's line, opaque in the group's colour with its glow. The test per
 //! pixel is the one the volumes made, so the picture is the same; the cost
@@ -32,7 +32,8 @@ use super::globals::{FRAME_FORMAT, GLOW_FORMAT};
 
 const SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/ranges.wgsl"));
 const BIN_SHADER: &str = include_str!(concat!(env!("OUT_DIR"), "/ranges_bin.wgsl"));
-/// Group uniforms are this far apart (the dynamic offset alignment).
+/// The minimap's group uniforms are this far apart (the dynamic offset
+/// alignment).
 pub(super) const GROUP_STRIDE: u64 = 256;
 pub(super) const MAX_GROUPS: usize = 64;
 /// The cells of all a view's grids, at most.
@@ -56,7 +57,7 @@ struct FrameUniform {
     eye: [f32; 4],
     /// x = water height (-1e9 without), yz = the view's size.
     params: [f32; 4],
-    /// xy = the view's top left in the frame.
+    /// xy = the view's top left in the frame, z = groups.
     origin: [f32; 4],
 }
 
@@ -206,7 +207,7 @@ pub struct Ranges {
 #[derive(Default)]
 pub struct RangesFrame {
     gpu: Option<FrameGpu>,
-    /// One per group.
+    /// Groups to draw.
     draws: usize,
     /// Rings, and cell words to clear.
     rings: u32,
@@ -264,10 +265,10 @@ pub(super) fn fit(device: &wgpu::Device, buffer: &mut wgpu::Buffer, label: &str,
 
 impl Ranges {
     pub fn new(device: &wgpu::Device, depth_format: wgpu::TextureFormat, w: u32, h: u32) -> Self {
-        let uniform = |binding, visibility, dynamic| wgpu::BindGroupLayoutEntry {
+        let uniform = |binding, visibility| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
-            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: dynamic, min_binding_size: None },
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
             count: None,
         };
         let buffer = |binding, visibility, read_only| wgpu::BindGroupLayoutEntry {
@@ -280,7 +281,7 @@ impl Ranges {
         let layout = crate::render::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor {
             label: Some("ranges: layout"),
             entries: &[
-                uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT, false),
+                uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 wgpu::BindGroupLayoutEntry { binding: 1, visibility: fragment, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
                 buffer(2, fragment, true),
                 buffer(3, fragment, true),
@@ -288,7 +289,7 @@ impl Ranges {
                 buffer(5, fragment, true),
             ],
         });
-        let group_layout = crate::render::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor { label: Some("ranges: filter group layout"), entries: &[uniform(0, fragment, true)] });
+        let group_layout = crate::render::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor { label: Some("ranges: filter group layout"), entries: &[uniform(0, fragment)] });
         let shader = crate::render::shader_module(device, "ranges: shader", SHADER);
         let pipeline_layout = crate::render::pipeline_layout(device, &wgpu::PipelineLayoutDescriptor { label: Some("ranges: pipeline layout"), bind_group_layouts: &[Some(&layout), Some(&group_layout)], immediate_size: 0 });
         let over = Some(wgpu::BlendState::ALPHA_BLENDING);
@@ -332,12 +333,12 @@ impl Ranges {
         out.get_or_insert_with(|| {
             let uniform = |label, size| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
             let frame = uniform("ranges: frame", std::mem::size_of::<FrameUniform>() as u64);
-            let groups = uniform("ranges: filter groups", GROUP_STRIDE * MAX_GROUPS as u64);
+            let groups = uniform("ranges: filter groups", (MAX_GROUPS * std::mem::size_of::<[f32; 4]>()) as u64);
             let params = uniform("ranges: binning params", 16);
             let group_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ranges: filter groups"),
                 layout: &self.group_layout,
-                entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &groups, offset: 0, size: wgpu::BufferSize::new(std::mem::size_of::<GroupUniform>() as u64) }) }],
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: groups.as_entire_binding() }],
             });
             let grids = storage(device, "ranges: grids", (MAX_GROUPS * std::mem::size_of::<Grid>()) as u64);
             let (rings, cells, lists) = (storage(device, "ranges: rings", 4096), storage(device, "ranges: grid cells", 4096), storage(device, "ranges: cell lists", 4096));
@@ -385,16 +386,15 @@ impl Ranges {
         queue.write_buffer(&gpu.rings, 0, bytemuck::cast_slice(&rings));
         queue.write_buffer(&gpu.grids, 0, bytemuck::cast_slice(&grids));
         queue.write_buffer(&gpu.params, 0, bytemuck::cast_slice(&[rings.len() as u32, groups.len() as u32, cells as u32, (gpu.lists.size() / 4).min(self.max_list as u64) as u32]));
-        for (i, g) in groups.iter().enumerate() {
-            queue.write_buffer(&gpu.groups, i as u64 * GROUP_STRIDE, bytemuck::bytes_of(&GroupUniform { color: g.color, index: [i as u32, 0, 0, 0] }));
-        }
+        let colors: Vec<[f32; 4]> = groups.iter().map(|g| g.color).collect();
+        queue.write_buffer(&gpu.groups, 0, bytemuck::cast_slice(&colors));
         (out.draws, out.rings, out.cells) = (groups.len(), rings.len() as u32, words as u32);
         let frame = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
             inv_view_proj: view_proj.inverse().to_cols_array_2d(),
             eye: [eye[0], eye[1], eye[2], 0.0],
             params: [water.unwrap_or(-1e9), rect[2] - rect[0], rect[3] - rect[1], 0.0],
-            origin: [rect[0], rect[1], 0.0, 0.0],
+            origin: [rect[0], rect[1], groups.len() as f32, 0.0],
         };
         queue.write_buffer(&gpu.frame, 0, bytemuck::bytes_of(&frame));
     }
@@ -427,10 +427,8 @@ impl Ranges {
         view.bind(&mut pass);
         pass.set_pipeline(&self.composite_pipeline);
         pass.set_bind_group(0, &gpu.bind, &[]);
-        for i in 0..rings.draws {
-            pass.set_bind_group(1, &gpu.group_bind, &[(i as u64 * GROUP_STRIDE) as u32]);
-            pass.draw(0..3, 0..1);
-        }
+        pass.set_bind_group(1, &gpu.group_bind, &[]);
+        pass.draw(0..3, 0..1);
     }
 }
 

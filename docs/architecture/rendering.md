@@ -471,7 +471,7 @@ a cell lying wholly inside one ring's radius less its line is covered, and
 each cell lists the rings that could still draw in it (every ring reaching
 it; on a covered cell only those whose minimum range line does), with
 conservative margins so no cell misses a ring a point inside it would find.
-Then one full-screen pass per group finds the ground under each pixel and
+Then one full-screen pass for all the groups finds the ground under each pixel and
 tests its cell's rings for the edge (inside a ring's radius but not inside
 any ring's radius less its line, or on a minimum range's line), stopping at
 the first ring that decides it. It is the test the volumes made, so the
