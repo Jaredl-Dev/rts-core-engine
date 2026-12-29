@@ -180,8 +180,8 @@ fn marks(log: &str) -> Vec<String> {
 /// its interface (`--headless-with-ui`) until its objectives are up, then
 /// saved by the interface (`InternalSaveGame`), and the save loaded
 /// (`--load`): the loaded game's interface has the objectives again
-/// (`SimObjectives.OnPostLoad`), knows it's the campaign, and plays on
-/// without errors.
+/// (`SimObjectives.OnPostLoad`), knows it's the campaign and a saved game,
+/// and plays on without errors.
 #[test]
 fn a_campaign_save_loads_with_its_objectives() {
     let Some(data) = rts_core_engine::test_data::require_retail("campaign save test") else {
@@ -215,12 +215,8 @@ fn a_campaign_save_loads_with_its_objectives() {
         tostring(import('/lua/ui/campaign/campaignmanager.lua').campaignMode), ' ', tostring(import('/lua/ui/game/gamemain.lua').IsSavedGame))"#;
     let load = [&common[..], &["--load", path.to_str().unwrap(), "--ticks", "200", "--ui-lua", check_ui]].concat();
     let log = run_engine(&load, &dir.join("load.log"));
-    // `IsSavedGame` (the last word) stays false on the retail Lua: its
-    // `OnPostLoad` also syncs `SetAlliedVictory`, whose handler imports
-    // `/lua/ui/game/diplomacy.lua`, which fails on its own line 24
-    // (`parent.Items` with `parent = false`) and ends that `OnSync` first.
     let loaded = marks(&log);
-    assert!(loaded.iter().any(|m| m.starts_with(&format!("loaded {given} true "))), "after the load (want {given} objectives and the campaign): {loaded:?}");
+    assert!(loaded.contains(&format!("loaded {given} true true")), "after the load (want {given} objectives, the campaign and IsSavedGame): {loaded:?}");
     let errors: Vec<&str> = log.lines().filter(|l| l.contains(" ERROR ") || l.contains("OnPostLoad() failed")).take(5).collect();
     assert!(errors.is_empty(), "errors in the loaded game: {errors:?}");
     let _ = std::fs::remove_dir_all(&dir);
