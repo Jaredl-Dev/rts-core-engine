@@ -373,7 +373,7 @@ fn finish(lua: &Lua, c: &PlayerCommand, units: &[EntityId], target: CommandTarge
         // and it's done for all when the structure is (`construction`).
         CommandKind::BuildMobile if matches!(target, CommandTarget::Ground(_)) => {
             let Some(bp) = c.blueprint.as_deref().map(str::to_lowercase) else { return Ok(()) };
-            issue(lua, units, CommandKind::BuildMobile, target, Some(bp), 1);
+            crate::engine::api::command::issue_from(lua, units, CommandKind::BuildMobile, target, Some(bp), 1, true);
         }
         // Script tasks (enhancements, abilities aimed at a spot): the order
         // table from its fields, as `IssueScript` stores it. An aimed one

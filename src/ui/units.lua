@@ -118,10 +118,9 @@ methods.GetStat = function(self, name, default)
     local v = u and u.stats and u.stats[name]
     -- Moho's interface reads a missing stat as 0 whatever the default
     -- (`probe_ui_units` A: `GetStat('NOPE', 7)` is `{ Name = 'NOPE', Type =
-    -- 'Integer', Value = 0 }`). Every measured stat was an `Integer`; a
-    -- fractional one as `Float` is a guess.
-    if v == nil then v = 0 end
-    return { Name = name, Type = math.floor(v) == v and 'Integer' or 'Float', Value = v }
+    -- 'Integer', Value = 0 }`). Stats are whole numbers (the sim's
+    -- `SetStat` cuts fractions off: `probe_unitstat`).
+    return { Name = name, Type = 'Integer', Value = v or 0 }
 end
 -- A name given here (FAF's rename dialog) wins over the sim's
 -- (`SetCustomName`: AI and campaign commanders).
@@ -327,7 +326,7 @@ end
 __engine_unit_fresh = fresh
 
 -- Toggles as the selected units have them (the first unit's state).
-local function first(units) local u = units and units[1] return u and data[u._id] end
+local function first(units) local u = units and units[1] return u and fresh(u._id) end
 -- The units' shared fire state; -1 if any unit has no retaliate toggle or
 -- they differ (`probe_ui_units` A: engineer, radar, transport and
 -- `{tank, factory}` give -1; the sim still has a state for the radar).
@@ -351,7 +350,7 @@ function GetScriptBit(units, bit)
     return math.mod(math.floor(u.scriptBits / (2 ^ bit)), 2) == 1
 end
 function GetIsPaused(units) local u = first(units) return u and u.paused or false end
-function GetIsPausedOfUnit(unit) local u = unit and data[unit._id] return u and u.paused or false end
+function GetIsPausedOfUnit(unit) local u = unit and fresh(unit._id) return u and u.paused or false end
 
 -- The selected structures as a template, offsets from the first one
 -- (inferred: FAF re-centres on the first entry's footprint itself).

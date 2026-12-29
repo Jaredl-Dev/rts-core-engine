@@ -1896,6 +1896,144 @@ fn a_silo_building_a_missile_shows_its_drain() {
     assert_eq!(econ[0], econ[4], "fully served");
 }
 
+/// A player can queue a build behind a commander's upgrade that the upgrade
+/// will allow (FAF's construction panel offers it: `ModifyBuildablesForACU`);
+/// it's built once the upgrade is done. What the blueprint can never build
+/// is refused, as is the same order from a script (`probe_acuassist`).
+#[test]
+fn a_build_the_upgrade_will_allow_queues_behind_it() {
+    let Some((mut engine, _tanks, _)) = setup() else { return };
+    let ids: Vec<u32> = engine
+        .sim_lua()
+        .load(
+            r#"
+            local b = ArmyBrains[1]
+            b:__engine_SetStorage('MASS', 50000) b:__engine_SetStorage('ENERGY', 500000)
+            b:GiveResource('MASS', 50000) b:GiveResource('ENERGY', 500000)
+            local acu = CreateUnitHPR('uel0001', 'ARMY_1', 426, GetTerrainHeight(426, 620), 620, 0, 0, 0)
+            local eng = CreateUnitHPR('uel0105', 'ARMY_1', 440, GetTerrainHeight(440, 620), 620, 0, 0, 0)
+            rawset(_G, 'acu', acu)
+            IssueScript({ acu }, { TaskName = 'EnhanceTask', Enhancement = 'AdvancedEngineering' })
+            return { tonumber(acu:GetEntityId()), tonumber(eng:GetEntityId()) }
+            "#,
+        )
+        .eval()
+        .unwrap();
+    let (acu, eng) = (ids[0], ids[1]);
+    for _ in 0..5 {
+        engine.tick().unwrap();
+    }
+    // Scripts are refused, upgrading or not.
+    engine.sim_lua().load("IssueBuildMobile({ acu }, { 427, GetTerrainHeight(427, 606), 606 }, 'ueb1201', {})").exec().unwrap();
+    let queued = |engine: &engine::Engine, id: u32| engine.sim_lua().app_data_ref::<Commands>().unwrap().queue(id).map(|c| c.kind).collect::<Vec<_>>();
+    assert_eq!(queued(&engine, acu), vec![CommandKind::Script], "a script's order is refused");
+    let build = |units: Vec<u32>| PlayerCommand { kind: CommandKind::BuildMobile, units, queue: true, blueprint: Some("ueb1201".into()), ..move_to(1, &[], 427.0, 606.0) };
+    let t = tick_now(&engine) + 1;
+    send(&engine, t, 0, build(vec![acu]));
+    send(&engine, t, 1, build(vec![eng]));
+    engine.tick().unwrap();
+    engine.tick().unwrap();
+    assert_eq!(queued(&engine, acu), vec![CommandKind::Script, CommandKind::BuildMobile], "the player's waits behind the upgrade");
+    assert_eq!(queued(&engine, eng), Vec::<CommandKind>::new(), "a T1 engineer never builds it");
+    let built = |engine: &engine::Engine| engine.sim_lua().load("return table.getn(ArmyBrains[1]:GetListOfUnits(categories.ueb1201, false)) > 0").eval::<bool>().unwrap();
+    for _ in 0..3000 {
+        if built(&engine) {
+            break;
+        }
+        engine.tick().unwrap();
+    }
+    assert!(engine.sim_lua().load("return acu:HasEnhancement('AdvancedEngineering')").eval::<bool>().unwrap(), "upgraded");
+    assert!(built(&engine), "then it builds the T2 generator");
+}
+
+/// What an own unit works on, and that it's paused, reach the interface
+/// selected or not (`GetFocus`, `GetIsPaused`); an enemy's don't.
+#[test]
+fn unselected_own_units_carry_their_job() {
+    let Some((mut engine, _tanks, _)) = setup() else { return };
+    let ids: Vec<u32> = engine
+        .sim_lua()
+        .load(
+            r#"
+            local ids = {}
+            for army, x in { ARMY_1 = 426, ARMY_2 = 466 } do
+                local u = CreateUnitHPR('ueb0101', army, x, GetTerrainHeight(x, 620), 620, 0, 0, 0)
+                IssueUpgrade({ u }, 'ueb0201')
+                u:SetPaused(true)
+                ids[army == 'ARMY_1' and 1 or 2] = tonumber(u:GetEntityId())
+            end
+            return ids
+            "#,
+        )
+        .eval()
+        .unwrap();
+    let (sink, rx, request) = engine::snapshot::channel();
+    engine.set_snapshot_sink(sink);
+    request.lock().unwrap().view = engine::snapshot::View::Army(1);
+    let mut last = None;
+    for _ in 0..10 {
+        engine.tick().unwrap();
+        while let Ok(mut s) = rx.try_recv() {
+            drop(s.ticket.take());
+            last = Some(s.debug.jobs.clone());
+        }
+    }
+    let jobs = last.expect("a snapshot");
+    let (_, focus, paused) = *jobs.iter().find(|j| j.0 == ids[0]).expect("the upgrading factory");
+    assert!(focus.is_some() && paused, "{jobs:?}");
+    assert!(!jobs.iter().any(|j| j.0 == ids[1]), "an enemy's isn't sent");
+}
+
+/// The hovered unit's details reach the interface unselected (FAF's hover
+/// panel: veterancy, regeneration, fuel, the queue of the factory it
+/// assists); of an enemy only its stats and fuel, not its orders.
+#[test]
+fn the_hovered_unit_carries_its_details() {
+    let Some((mut engine, _tanks, _)) = setup() else { return };
+    let ids: Vec<u32> = engine
+        .sim_lua()
+        .load(
+            r#"
+            local function make(bp, army, x) return CreateUnitHPR(bp, army, x, GetTerrainHeight(x, 620), 620, 0, 0, 0) end
+            local main, helper = make('ueb0101', 'ARMY_1', 426), make('ueb0101', 'ARMY_1', 440)
+            local enemy, other = make('uel0105', 'ARMY_2', 466), make('uel0201', 'ARMY_2', 470)
+            IssueBuildFactory({ main }, 'uel0201', 3)
+            IssueFactoryAssist({ helper }, main)
+            IssueGuard({ enemy }, other)
+            for _, u in { main, helper, enemy } do u:UpdateStat('VetExperience', 12.75) end
+            return { tonumber(main:GetEntityId()), tonumber(helper:GetEntityId()), tonumber(enemy:GetEntityId()) }
+            "#,
+        )
+        .eval()
+        .unwrap();
+    let (main, helper, enemy) = (ids[0], ids[1], ids[2]);
+    let (sink, rx, request) = engine::snapshot::channel();
+    engine.set_snapshot_sink(sink);
+    request.lock().unwrap().view = engine::snapshot::View::Army(1);
+    let mut hover = |unit: Option<u32>| {
+        request.lock().unwrap().hovered = unit;
+        let mut last = None;
+        for _ in 0..5 {
+            engine.tick().unwrap();
+            while let Ok(mut s) = rx.try_recv() {
+                drop(s.ticket.take());
+                last = Some(s.debug.units.clone());
+            }
+        }
+        last.expect("a snapshot")
+    };
+    assert!(hover(None).is_empty(), "nothing hovered or selected");
+    let units = hover(Some(helper));
+    assert_eq!(units.iter().map(|u| u.id).collect::<Vec<_>>(), vec![helper, main], "with the factory it assists");
+    assert_eq!(units[0].guarding, Some(main));
+    assert!(units[0].stats.iter().any(|(k, v)| k == "VetExperience" && *v == 12.0), "{:?}", units[0].stats);
+    assert!(!units[1].commands.is_empty(), "the main factory's queue");
+    let units = hover(Some(enemy));
+    assert_eq!(units.iter().map(|u| u.id).collect::<Vec<_>>(), vec![enemy], "not what an enemy assists");
+    assert_eq!(units[0].guarding, None);
+    assert!(units[0].stats.iter().any(|(k, _)| k == "VetExperience"));
+}
+
 /// Every own unit's economy reaches the interface, selected or not
 /// (`GetEconData`: FAF's assist-to-upgrade reads an unselected T2 mass
 /// extractor's production to see its adjacency, #254); an enemy's doesn't.
@@ -2897,7 +3035,7 @@ fn show_units(engine: &engine::Engine, vm: &rts_core_engine::ui::UserVm, units: 
         .map(|&id| {
             let e = w.get(id).unwrap();
             let (x, y, z) = e.position().to_f64();
-            UnitInfo { id, blueprint: e.cold.blueprint_id.as_str().into(), army: 1, health: 1.0, max_health: 1.0, build_rate: 0.0, build: 1.0, position: [x as f32, y as f32, z as f32], work: 0.0, shield: 0.0, econ: [0.0; 6], detail: None }
+            UnitInfo { id, blueprint: e.cold.blueprint_id.as_str().into(), army: 1, health: 1.0, max_health: 1.0, build_rate: 0.0, build: 1.0, position: [x as f32, y as f32, z as f32], work: 0.0, shield: 0.0, econ: [0.0; 6], focus: None, paused: false, detail: None }
         })
         .collect();
     let facings: Vec<f32> = units.iter().map(|&id| w.get(id).unwrap().orientation.heading().to_num::<f32>()).collect();

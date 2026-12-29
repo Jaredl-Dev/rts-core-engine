@@ -554,15 +554,29 @@ pub fn can_build(lua: &Lua, builder: crate::engine::sim::entity::EntityId, targe
     can_build_as(lua, builder, None, target)
 }
 
+/// Could unit `builder` ever build blueprint `target`: [`can_build`] without
+/// the unit's own build restrictions, which an upgrade takes away. FAF's
+/// construction panel offers a commander what its running and queued
+/// upgrades will allow (`ModifyBuildablesForACU`), to be queued behind them.
+pub fn could_build(lua: &Lua, builder: crate::engine::sim::entity::EntityId, target: &str) -> LuaResult<bool> {
+    allowed(lua, builder, None, target, false)
+}
+
 /// [`can_build`], by blueprint `as_bp`'s `BuildableCategory` in place of
 /// the unit's own when given (what it will be once its queued upgrades are
 /// done, [`queued_blueprint`]).
 fn can_build_as(lua: &Lua, builder: crate::engine::sim::entity::EntityId, as_bp: Option<&str>, target: &str) -> LuaResult<bool> {
+    allowed(lua, builder, as_bp, target, true)
+}
+
+/// [`can_build_as`], the unit's own build restrictions counted only with
+/// `unit_restrictions`.
+fn allowed(lua: &Lua, builder: crate::engine::sim::entity::EntityId, as_bp: Option<&str>, target: &str, unit_restrictions: bool) -> LuaResult<bool> {
     let Some(index) = crate::engine::api::categories::domain(lua)?.index_of(&target.to_lowercase()) else { return Ok(false) };
     let (bp_id, army, unit_restricted) = {
         let w = entity::world(lua);
         let Some(e) = w.get(builder).filter(|e| !e.destroyed) else { return Ok(false) };
-        let restricted = e.unit.as_deref().and_then(|u| u.build_restrictions.as_ref()).is_some_and(|r| r.contains(index));
+        let restricted = unit_restrictions && e.unit.as_deref().and_then(|u| u.build_restrictions.as_ref()).is_some_and(|r| r.contains(index));
         (as_bp.map_or_else(|| e.cold.blueprint_id.clone(), str::to_owned), e.army, restricted)
     };
     if unit_restricted || !buildable(lua, &bp_id)?.contains(index) {

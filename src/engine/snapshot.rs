@@ -722,6 +722,10 @@ pub struct DebugRequest {
     /// FAF shows the selected Fatboy's `GetCreator()` queue): its details
     /// come back in [`DebugData::units`] too.
     pub queue_factory: Option<u32>,
+    /// The unit under the cursor: its details, and those of what it
+    /// assists (and what that assists), come back in [`DebugData::units`]
+    /// too, for the interface's hover panel (moho replicates every unit's).
+    pub hovered: Option<u32>,
     /// Shift is held: the command graph shows every unit's orders, not just
     /// the selection's (moho draws the whole army's queues while Shift is
     /// down). [`DebugData::orders`] then also carries every unit of
@@ -962,6 +966,10 @@ pub struct DebugData {
     /// orders the player sees, and of the selected ones, in id order; units
     /// with none left out. The interface's `GetEconData`.
     pub econ: Vec<(u32, [f32; 6])>,
+    /// (unit, what it works on, paused) of the same units, in id order;
+    /// those neither working nor paused left out. The interface's
+    /// `UserUnit:GetFocus` and `GetIsPaused`.
+    pub jobs: Vec<(u32, Option<u32>, bool)>,
     /// (unit, remaining waypoints from its position).
     pub paths: Vec<(u32, Vec<[f32; 3]>)>,
     /// (unit, max range) per weapon.
@@ -2973,7 +2981,7 @@ fn debug_data(lua: &mlua::Lua, req: &DebugRequest, view_army: Option<u32>, sink:
         let mut assisting: std::collections::BTreeMap<u32, Vec<u32>> = Default::default();
         // And what each carries: one pass over the world, not one per unit.
         let mut cargo: std::collections::BTreeMap<u32, Vec<u32>> = Default::default();
-        if !req.selection.is_empty() {
+        if !req.selection.is_empty() || req.hovered.is_some() {
             for e in world.iter().filter(|e| !e.destroyed && e.unit.is_some()) {
                 if let Some(a) = e.attachment {
                     cargo.entry(a.parent).or_default().push(e.id);
@@ -2996,6 +3004,9 @@ fn debug_data(lua: &mlua::Lua, req: &DebugRequest, view_army: Option<u32>, sink:
             for e in world.units().filter(|e| !e.destroyed && !e.cold.killed) {
                 let visible = orders_visible(e.army);
                 let Some(u) = e.unit.as_deref().filter(|_| visible || req.selection.binary_search(&e.id).is_ok()) else { continue };
+                if u.focus.is_some() || u.paused {
+                    out.jobs.push((e.id, u.focus, u.paused));
+                }
                 let econ = unit_econ(e.id, u, silo, events.as_deref());
                 if econ == [0.0; 6] {
                     continue;
@@ -3009,15 +3020,38 @@ fn debug_data(lua: &mlua::Lua, req: &DebugRequest, view_army: Option<u32>, sink:
                 }
             }
         }
-        let queue_factory = req.queue_factory.filter(|f| req.selection.binary_search(f).is_err());
+        // Units beyond the selection: the shown factory, and the hovered
+        // unit with the chain it assists (FAF shows the queue of the factory
+        // at its end), as far as the player sees their orders.
+        let mut others: Vec<u32> = Vec::new();
+        let mut hovered = req.hovered;
+        while let Some(id) = hovered.filter(|id| !others.contains(id)) {
+            others.push(id);
+            hovered = c.current(id).filter(|cmd| cmd.kind == crate::engine::sim::command::CommandKind::Guard).and_then(|cmd| match cmd.target {
+                CommandTarget::Entity(t) if world.get(id).is_some_and(|e| orders_visible(e.army)) => Some(t),
+                _ => None,
+            });
+        }
+        if let Some(f) = req.queue_factory.filter(|f| !others.contains(f)) {
+            others.push(f);
+        }
+        others.retain(|id| req.selection.binary_search(id).is_err());
         out.units = req
             .selection
             .iter()
             .take(MAX_ORDER_UNITS)
-            .chain(queue_factory.as_ref())
+            .chain(others.iter())
             .filter_map(|&id| {
                 let e = world.get(id).filter(|e| !e.destroyed && !e.cold.killed)?;
                 let u = e.unit.as_deref()?;
+                // `BTreeMap` iterates in name order (deterministic).
+                let stats = u.stats.iter().map(|(k, v)| (k.clone(), *v as f32)).collect();
+                let fuel = if u.fuel_use_time > crate::engine::sim::math::Fx::ZERO { f(u.fuel_ratio) } else { -1.0 };
+                // An enemy only hovered: what the panel shows of it, not
+                // its orders, missiles or cargo.
+                if !orders_visible(e.army) && req.selection.binary_search(&id).is_err() {
+                    return Some(UnitDetail { id, stats, fuel, ..Default::default() });
+                }
                 let commands = c
                     .queue(id)
                     .filter(|_| orders_visible(e.army))
@@ -3048,7 +3082,7 @@ fn debug_data(lua: &mlua::Lua, req: &DebugRequest, view_army: Option<u32>, sink:
                     commands,
                     factory_commands,
                     focus: u.focus,
-                    fuel: if u.fuel_use_time > crate::engine::sim::math::Fx::ZERO { f(u.fuel_ratio) } else { -1.0 },
+                    fuel,
                     fire_state: u.fire_state,
                     script_bits: u.script_bits,
                     paused: u.paused,
@@ -3086,8 +3120,7 @@ fn debug_data(lua: &mlua::Lua, req: &DebugRequest, view_army: Option<u32>, sink:
                         r
                     },
                     caps: ((u.command_caps, u.toggle_caps) != (u.blueprint_command_caps, u.blueprint_toggle_caps)).then_some((u.command_caps, u.toggle_caps)),
-                    // `BTreeMap` iterates in name order (deterministic).
-                    stats: u.stats.iter().map(|(k, v)| (k.clone(), *v as f32)).collect(),
+                    stats,
                 })
             })
             .collect();
