@@ -1,8 +1,8 @@
 -- Scenario test (tests/scenarios.rs): two engineers capturing one unit share
--- the capture, as in the real game (dev/probes probe_unit_build G7): about
--- half the time of one (a third engineer captures a second generator alone
--- alongside), about one capture's cost, and both get `OnStopCapture` (none
--- `OnFailedCapture`).
+-- the capture, as in the real game (dev/probes probe_unit_build G7 and
+-- probe_capture_timing): 63 ticks against 125 for one (a third engineer
+-- captures a second generator alone alongside), about one capture's cost, and
+-- both get `OnStopCapture` (none `OnFailedCapture`).
 rawset(_G, "ScenarioResult", { done = false, failures = {}, notes = {} })
 local function check(ok, msg) if not ok then table.insert(ScenarioResult.failures, msg) end end
 local function note(msg) table.insert(ScenarioResult.notes, msg) end
@@ -49,7 +49,8 @@ ForkThread(function()
     end
     local two, one = finished and started and finished - started, f3 and s3 and f3 - s3
     note(string.format('two captors %s ticks, one %s; cost %.1f energy; calls: %s', tostring(two), tostring(one), spent, table.concat(calls, ', ')))
-    check(two and one and math.abs(2 * two - one) <= 3, 'two captors take half the time of one')
+    -- The real game's counts for these engineers (`one5`, `two5`).
+    check(one == 125 and two == 63, 'one captor takes 125 ticks and two take 63: ' .. tostring(one) .. ', ' .. tostring(two))
     check(math.abs(spent - 750) < 60, 'and about one capture\'s cost: ' .. spent)
     check(table.concat(calls, ', ') == 'e1 OnStopCapture, e2 OnStopCapture', 'both finish it together')
     ScenarioResult.done = true
