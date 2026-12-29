@@ -415,6 +415,9 @@ pub fn run_destroy_queue(lua: &Lua) -> LuaResult<()> {
         on_destroy(lua, id)?;
         done.push(id);
     }
+    for &id in &done {
+        crate::engine::api::weapon::free_weapons(lua, id)?;
+    }
     let mut w = world(lua);
     for id in done {
         w.free(id);
