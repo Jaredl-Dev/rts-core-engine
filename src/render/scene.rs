@@ -2766,6 +2766,14 @@ impl Scene {
         self.poll_terrain(device, queue);
     }
 
+    /// The water's quad, if any ground lies as low as its surface. A map can
+    /// ask for water and hold it all under the ground: it can't be seen
+    /// there, so it isn't drawn, nor is what it reflects and refracts. From
+    /// the ground as it is now: digging down to the water shows it.
+    pub(super) fn shown_water(&self) -> Option<&wgpu::Buffer> {
+        self.water.as_ref().filter(|w| self.height_range.0 <= w.1).map(|w| &w.0)
+    }
+
     fn upload_water(&mut self, device: &wgpu::Device, t: &TerrainView) {
         self.water = t.water.map(|y| {
             let (w, hh) = (t.width as f32, t.height as f32);
@@ -3060,7 +3068,8 @@ impl Scene {
             // The map's water refracts what's behind it (`water2.fx`'s
             // `RefractionSampler`): copy the frame so far and its depth,
             // then go on in another pass.
-            if self.water.is_some() && self.map.draws_water() && self.input.settings.fidelity >= 2 {
+            let water = self.shown_water();
+            if water.is_some() && self.map.draws_water() && self.input.settings.fidelity >= 2 {
                 drop(pass);
                 // What the water reflects: the opaque meshes, mirrored in
                 // its surface and clipped at it (`mesh.fx`'s `mirrored`).
@@ -3095,7 +3104,7 @@ impl Scene {
                 shown.bind(&mut pass);
                 pass.set_bind_group(0, &v.bind_group, &[]);
             }
-            if let Some((vb, _)) = &self.water {
+            if let Some(vb) = water {
                 let _s = rts_core_engine::prof_span!("draw water");
                 pass.timed_push("water");
                 if !self.map.draw_water(&mut pass, vb) {
