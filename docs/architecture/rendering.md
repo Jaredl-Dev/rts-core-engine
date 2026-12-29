@@ -133,7 +133,9 @@ ring of 16384 instances per texture (`SplatInstance`: centre, half extents, head
 lifetime, LOD distance), written where its head is (nothing rebuilt per frame), drawn after the
 albedo decals and lit like them (FA's `TSplats`). Like a decal, `vs_splat` lays each mark on the
 terrain's own cells under it from the height buffer (every instance draws the grid the ring's
-largest mark needs at this frame's step; the rest collapse), so marks follow the ground exactly
+largest live mark needs at this frame's step; the rest collapse), so marks follow the ground exactly.
+Only the live marks are drawn, from the oldest not yet faded to the newest (`LiveSplats`): a long
+game lays over 100,000, and drawing the faded ones took two thirds of its GPU time.
 It fades a mark as moho does (opaque for its `duration`, then
 linearly out over 2 more game seconds, `SPLAT_FADE`: moho's `CWldSession::DoBeat` takes 0.05 off a
 timed splat's alpha every beat after its remove beat, so a T1 tank's 1 s tread mark shows for 3 s;

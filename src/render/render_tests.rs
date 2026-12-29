@@ -2977,6 +2977,22 @@ fn a_first_splat_waits_for_its_texture() {
     assert_eq!(h.scene.map.splat_count("scorch_001"), 1, "the first splat of a new texture is laid");
 }
 
+/// A timed splat isn't drawn any more once it has faded (its duration, then
+/// two seconds), with no other splat laid after it.
+#[test]
+fn a_faded_splat_leaves_its_ring() {
+    let Some(mut h) = Harness::new(None, false, None) else { return };
+    h.ticks(1);
+    h.settle();
+    h.engine.sim_lua().load("CreateSplat({400, GetSurfaceHeight(400, 580), 580}, 0, 'scorch_001_albedo', 2, 2, 200, 3, -1)").exec().expect("splat");
+    h.ticks(1);
+    h.settle();
+    h.ticks(20);
+    assert_eq!(h.scene.map.splat_count("scorch_001"), 1, "drawn while it lasts");
+    h.ticks(40);
+    assert_eq!(h.scene.map.splat_count("scorch_001"), 0, "gone once faded");
+}
+
 /// The command graph: the selected units' queued orders draw as FAF's
 /// styles say. Two tanks sharing a move and a patrol share their two
 /// waypoints; a stop (no waypoint texture in FAF's params) draws none; the
