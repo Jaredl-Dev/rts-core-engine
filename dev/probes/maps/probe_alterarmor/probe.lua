@@ -21,7 +21,7 @@ local function show(tag, u, kinds)
     end
 end
 local function try(tag, u, ...)
-    local ok, err = pcall(u.AlterArmor, u, unpack({ ... }))
+    local ok, err = pcall(u.AlterArmor, u, unpack(arg))
     LOG('PROBE ', tag, ' AlterArmor ok=', tostring(ok), ' ret=', tostring(err))
 end
 

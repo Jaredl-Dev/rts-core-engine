@@ -2977,6 +2977,22 @@ fn a_first_splat_waits_for_its_texture() {
     assert_eq!(h.scene.map.splat_count("scorch_001"), 1, "the first splat of a new texture is laid");
 }
 
+/// A timed splat isn't drawn any more once it has faded (its duration, then
+/// two seconds), with no other splat laid after it.
+#[test]
+fn a_faded_splat_leaves_its_ring() {
+    let Some(mut h) = Harness::new(None, false, None) else { return };
+    h.ticks(1);
+    h.settle();
+    h.engine.sim_lua().load("CreateSplat({400, GetSurfaceHeight(400, 580), 580}, 0, 'scorch_001_albedo', 2, 2, 200, 3, -1)").exec().expect("splat");
+    h.ticks(1);
+    h.settle();
+    h.ticks(20);
+    assert_eq!(h.scene.map.splat_count("scorch_001"), 1, "drawn while it lasts");
+    h.ticks(40);
+    assert_eq!(h.scene.map.splat_count("scorch_001"), 0, "gone once faded");
+}
+
 /// The command graph: the selected units' queued orders draw as FAF's
 /// styles say. Two tanks sharing a move and a patrol share their two
 /// waypoints; a stop (no waypoint texture in FAF's params) draws none; the
@@ -4469,6 +4485,27 @@ fn terrain_updates_in_place_like_a_full_upload() {
     assert!(vertices == full_vertices, "vertices differ");
     assert_eq!(bounds, full_bounds);
     assert_eq!(range, full_range);
+}
+
+/// Water wholly under the ground isn't drawn (nor its reflection and
+/// refraction passes); ground dug down to it, in place, shows it.
+#[test]
+fn water_under_all_the_ground_is_not_drawn() {
+    let Some(mut h) = Harness::new(None, false, None) else { return };
+    h.ticks(1);
+    h.frame();
+    let old = h.scene.terrain_view.clone().expect("terrain");
+    let level = old.water.expect("a map with water");
+    assert!(h.scene.shown_water().is_some(), "the map's own water is drawn");
+    let with = |heights: Vec<f32>| std::sync::Arc::new(rts_core_engine::engine::snapshot::TerrainView { width: old.width, height: old.height, heights, water: old.water, map: old.map.clone() });
+    let mut heights: Vec<f32> = old.heights.iter().map(|y| y.max(level + 1.0)).collect();
+    h.scene.apply_terrain(&h.device, &h.queue, with(heights.clone()), true);
+    assert!(h.scene.shown_water().is_none(), "all of it is under the ground");
+    h.frame();
+    heights[1000] = level - 1.0;
+    let (in_place, ..) = h.scene.apply_terrain(&h.device, &h.queue, with(heights), true);
+    assert!(in_place && h.scene.shown_water().is_some(), "dug down to it");
+    h.frame();
 }
 
 /// A terrain change arriving while the last is still being worked out off

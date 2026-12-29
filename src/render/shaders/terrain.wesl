@@ -896,7 +896,7 @@ struct SplatOut {
 // One mark (an instance, `terrain::SplatInstance`): centre and half
 // extents, its z axis along (sin, cos) of the heading; the cells of the
 // terrain mesh under it at this frame's step, cell `vertex / 6` (the draw
-// sizes every instance's grid for the ring's largest mark; the rest and
+// sizes every instance's grid for the ring's largest live mark; the rest and
 // cells wholly off the mark collapse).
 @vertex fn vs_splat(@builtin(vertex_index) vi: u32, @location(0) centre_half: vec4<f32>, @location(1) heading_time: vec4<f32>) -> SplatOut {
     var o: SplatOut;
@@ -952,9 +952,11 @@ fn splat_uv(xz: vec2<f32>, centre: vec2<f32>, half: vec2<f32>, s: f32, c: f32) -
 // dark chevrons at any zoom where mips would blur them into a faint smear.
 @fragment fn fs_splat(i: SplatOut) -> @location(0) vec4<f32> {
     let albedo = textureSampleLevel(decal_tex, clamp_smp, i.uv, 0.0);
+    let alpha = albedo.a * clamp(i.fade, 0.0, 1.0) * inside(i.uv);
+    if (alpha <= 0.0) { discard; }
     let n = normalize(textureLoad(decal_normal_buffer, vec2<i32>(i.clip.xy), 0).xyz * 2.0 - 1.0);
     let c = shade(i.world, n, vec4<f32>(albedo.rgb, spec_alpha(vec4<f32>(0.0))), 0.5, textureLoad(decal_light_buffer, vec2<i32>(i.clip.xy), 0));
-    return vec4<f32>(to_target(overlay(i.world.xz, c)), albedo.a * clamp(i.fade, 0.0, 1.0) * inside(i.uv));
+    return vec4<f32>(to_target(overlay(i.world.xz, c)), alpha);
 }
 
 struct WaterOut {
