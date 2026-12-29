@@ -398,7 +398,7 @@ pub const HOOKS: &[Hook] = &[
         params: &[],
         returns: "",
         required: true,
-        doc: "Called a frame after HostGame (offline lobby), or when the network reports the lobby is hosting.",
+        doc: "Called by HostGame before it returns (offline lobby), or when the network reports the lobby is hosting.",
         file: "src/ui/lobby.lua",
     },
     Hook {

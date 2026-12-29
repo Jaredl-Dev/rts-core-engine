@@ -4680,6 +4680,28 @@ fn mods_manager_lists_many_mods_and_searches() {
     assert_eq!((n, shown), (1, 1), "typing 'brew' leaves BrewLAN");
 }
 
+/// The offline lobby (the Skirmish button) is hosting when `HostGame`
+/// returns, as in the real game: hosting a frame later drew FAF's
+/// "connecting" box.
+#[test]
+fn offline_lobby_is_hosting_when_host_game_returns() {
+    let Some(vm) = vm() else { return };
+    let hosted: bool = vm
+        .lua()
+        .load(
+            r#"
+            local lobby = import('/lua/ui/lobby/lobbycomm.lua').CreateLobbyComm('None', 0, 'Player')
+            local hosted = false
+            lobby.Hosting = function() hosted = true end
+            lobby:HostGame()
+            return hosted
+            "#,
+        )
+        .eval()
+        .unwrap();
+    assert!(hosted);
+}
+
 /// The host's way to the Mods Manager: the lobby's Game Options, then the
 /// map dialog's Mods button. The search box has the focus and typing in
 /// it filters the list (issue #187).
