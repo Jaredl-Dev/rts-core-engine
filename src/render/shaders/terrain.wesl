@@ -80,6 +80,19 @@ fn has(bit: u32) -> bool { return (p.flags.y & bit) != 0u; }
 fn mask_a(m: f32) -> f32 { return select(m, saturate(m * 2.0 - 1.0), has(1u)); }
 fn mask_n(m: f32) -> f32 { return select(m, saturate(m * 2.0 - 1.0), has(2u)); }
 
+// Which of four strata show at this pixel or another of its 2x2 quad, from
+// their mask weights: a stratum at weight 0 mixes in as nothing, so its
+// textures needn't be read (most maps paint only two or three of the eight at
+// any one place). The whole quad answers alike, so the reads inside the branch
+// still get true derivatives. Terrain301's blend raises a stratum by its
+// height, even at weight 0: always read there.
+fn strata_used(x: f32, y: f32, z: f32, w: f32) -> vec4<bool> {
+    let m = vec4<f32>(x, y, z, w);
+    let row = m + abs(dpdxFine(m));
+    let quad = row + abs(dpdyFine(row));
+    return (quad > vec4<f32>(0.0)) | vec4<bool>(has(128u));
+}
+
 // Terrain2xx: every other stratum turned by SpecularColor.(b, a) (30 deg).
 fn rotate_uv(uv: vec2<f32>) -> vec2<f32> {
     // (Terrain301: always 30 degrees.)
@@ -227,8 +240,10 @@ struct NormalsOut {
     let splat = has(16u);
     let m0 = textureSample(mask_low, clamp_smp, uv);
     let m1 = textureSample(mask_high, clamp_smp, uv);
+    let used0 = strata_used(mask_n(m0.x), mask_n(m0.y), mask_n(m0.z), mask_n(m0.w));
+    let used1 = strata_used(mask_n(m1.x), mask_n(m1.y), mask_n(m1.z), mask_n(m1.w));
     var n = normalize(textureSample(lower_n, wrap, uv * tile_n(0u)).rgb * 2.0 - 1.0);
-    if (0u < strata) {
+    if (0u < strata && used0.x) {
         let rot = splat && true;
         let q = select(uv, rotate_uv(uv), rot);
         var t = normalize(textureSample(n0, wrap, q * select(tile_n(0u + 1u), tile_a(0u + 1u), splat)).rgb * 2.0 - 1.0);
@@ -240,7 +255,7 @@ struct NormalsOut {
             n = normalize(mix(n, t, m));
         }
     }
-    if (1u < strata) {
+    if (1u < strata && used0.y) {
         let rot = splat && false;
         let q = select(uv, rotate_uv(uv), rot);
         var t = normalize(textureSample(n1, wrap, q * select(tile_n(1u + 1u), tile_a(1u + 1u), splat)).rgb * 2.0 - 1.0);
@@ -262,7 +277,7 @@ struct NormalsOut {
         } else {
             n = normalize(mix(n, t, m));
         }
-    } else if (2u < strata) {
+    } else if (2u < strata && used0.z) {
         let rot = splat && true;
         let q = select(uv, rotate_uv(uv), rot);
         var t = normalize(textureSample(n2, wrap, q * select(tile_n(2u + 1u), tile_a(2u + 1u), splat)).rgb * 2.0 - 1.0);
@@ -284,7 +299,7 @@ struct NormalsOut {
         } else {
             n = normalize(mix(n, t, m));
         }
-    } else if (3u < strata) {
+    } else if (3u < strata && used0.w) {
         let rot = splat && false;
         let q = select(uv, rotate_uv(uv), rot);
         var t = normalize(textureSample(n3, wrap, q * select(tile_n(3u + 1u), tile_a(3u + 1u), splat)).rgb * 2.0 - 1.0);
@@ -296,7 +311,7 @@ struct NormalsOut {
             n = normalize(mix(n, t, m));
         }
     }
-    if (4u < strata) {
+    if (4u < strata && used1.x) {
         let rot = splat && true;
         let q = select(uv, rotate_uv(uv), rot);
         var t = normalize(textureSample(n4, wrap, q * select(tile_n(4u + 1u), tile_a(4u + 1u), splat)).rgb * 2.0 - 1.0);
@@ -308,7 +323,7 @@ struct NormalsOut {
             n = normalize(mix(n, t, m));
         }
     }
-    if (5u < strata) {
+    if (5u < strata && used1.y) {
         let rot = splat && false;
         let q = select(uv, rotate_uv(uv), rot);
         var t = normalize(textureSample(n5, wrap, q * select(tile_n(5u + 1u), tile_a(5u + 1u), splat)).rgb * 2.0 - 1.0);
@@ -320,7 +335,7 @@ struct NormalsOut {
             n = normalize(mix(n, t, m));
         }
     }
-    if (6u < strata) {
+    if (6u < strata && used1.z) {
         let rot = splat && true;
         let q = select(uv, rotate_uv(uv), rot);
         var t = normalize(textureSample(n6, wrap, q * select(tile_n(6u + 1u), tile_a(6u + 1u), splat)).rgb * 2.0 - 1.0);
@@ -332,7 +347,7 @@ struct NormalsOut {
             n = normalize(mix(n, t, m));
         }
     }
-    if (7u < strata) {
+    if (7u < strata && used1.w) {
         let rot = splat && false;
         let q = select(uv, rotate_uv(uv), rot);
         var t = normalize(textureSample(n7, wrap, q * select(tile_n(7u + 1u), tile_a(7u + 1u), splat)).rgb * 2.0 - 1.0);
@@ -559,9 +574,11 @@ fn albedo_frame(i: TerrainOut) -> vec4<f32> {
         light = p.sun_dir.w * light + p.shadow_fill.rgb * (vec3<f32>(1.0) - light);
         return vec4<f32>(to_target(overlay(i.world.xz, low * light)), 1.0);
     }
+    let used0 = strata_used(mask_a(m0.x), mask_a(m0.y), mask_a(m0.z), mask_a(m0.w));
+    let used1 = strata_used(mask_a(m1.x), mask_a(m1.y), mask_a(m1.z), mask_a(m1.w));
     var a = textureSample(lower_a, wrap, uv * tile_a(0u));
     if (pbr) { a.a = roughness_at(uv * tile_a(0u), vec2<f32>(0.0, 0.0), true); }
-    if (0u < strata) {
+    if (0u < strata && used0.x) {
         let rot = splat && true;
         let q = select(uv, rotate_uv(uv), rot);
         var c = textureSample(a0, wrap, q * tile_a(0u + 1u));
@@ -573,7 +590,7 @@ fn albedo_frame(i: TerrainOut) -> vec4<f32> {
             a = mix(a, c, m);
         }
     }
-    if (1u < strata) {
+    if (1u < strata && used0.y) {
         let rot = splat && false;
         let q = select(uv, rotate_uv(uv), rot);
         var c = textureSample(a1, wrap, q * tile_a(1u + 1u));
@@ -600,7 +617,7 @@ fn albedo_frame(i: TerrainOut) -> vec4<f32> {
         } else {
             a = mix(a, c, m);
         }
-    } else if (2u < strata) {
+    } else if (2u < strata && used0.z) {
         let rot = splat && true;
         let q = select(uv, rotate_uv(uv), rot);
         var c = textureSample(a2, wrap, q * tile_a(2u + 1u));
@@ -622,7 +639,7 @@ fn albedo_frame(i: TerrainOut) -> vec4<f32> {
         } else {
             a = mix(a, c, m);
         }
-    } else if (3u < strata) {
+    } else if (3u < strata && used0.w) {
         let rot = splat && false;
         let q = select(uv, rotate_uv(uv), rot);
         var c = textureSample(a3, wrap, q * tile_a(3u + 1u));
@@ -634,7 +651,7 @@ fn albedo_frame(i: TerrainOut) -> vec4<f32> {
             a = mix(a, c, m);
         }
     }
-    if (4u < strata) {
+    if (4u < strata && used1.x) {
         let rot = splat && true;
         let q = select(uv, rotate_uv(uv), rot);
         var c = textureSample(a4, wrap, q * tile_a(4u + 1u));
@@ -646,7 +663,7 @@ fn albedo_frame(i: TerrainOut) -> vec4<f32> {
             a = mix(a, c, m);
         }
     }
-    if (5u < strata) {
+    if (5u < strata && used1.y) {
         let rot = splat && false;
         let q = select(uv, rotate_uv(uv), rot);
         var c = textureSample(a5, wrap, q * tile_a(5u + 1u));
@@ -658,7 +675,7 @@ fn albedo_frame(i: TerrainOut) -> vec4<f32> {
             a = mix(a, c, m);
         }
     }
-    if (6u < strata) {
+    if (6u < strata && used1.z) {
         let rot = splat && true;
         let q = select(uv, rotate_uv(uv), rot);
         var c = textureSample(a6, wrap, q * tile_a(6u + 1u));
@@ -670,7 +687,7 @@ fn albedo_frame(i: TerrainOut) -> vec4<f32> {
             a = mix(a, c, m);
         }
     }
-    if (7u < strata) {
+    if (7u < strata && used1.w) {
         let rot = splat && false;
         let q = select(uv, rotate_uv(uv), rot);
         var c = textureSample(a7, wrap, q * tile_a(7u + 1u));
