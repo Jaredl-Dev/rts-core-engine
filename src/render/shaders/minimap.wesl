@@ -6,7 +6,7 @@
 // `icons.wesl`.) Everything is in the bytes the interface blends
 // (`ui.wesl`: sRGB, converted at the end when the target has no plain view).
 import package::vision::{in_vision_at};
-import package::ranges_walk::{on_ring_line, grp};
+import package::ranges_walk::{on_ring_line, Group};
 
 struct Minimap {
     // The part of the control the map covers (window pixels: left, top,
@@ -28,6 +28,8 @@ struct Minimap {
     outline: array<vec4<f32>, 2>,
 };
 @group(0) @binding(0) var<uniform> mm: Minimap;
+// The ring group being drawn.
+@group(1) @binding(0) var<uniform> grp: Group;
 
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
@@ -71,7 +73,7 @@ fn world_at(frag: vec4<f32>) -> vec2<f32> {
 // A group's range rings (`ren_MinimapRanges`): its line, opaque in its
 // colour.
 @fragment fn fs_rings(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
-    if (!on_ring_line(world_at(frag))) {
+    if (!on_ring_line(grp.index.x, world_at(frag))) {
         discard;
     }
     return result(vec4<f32>(grp.color.rgb, 1.0));
