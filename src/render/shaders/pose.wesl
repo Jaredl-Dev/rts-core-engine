@@ -156,9 +156,15 @@ struct Sample {
     rotation: vec4<f32>,
 };
 
-// Clip bone `k`'s pose in the clip at `c` at `time` (keyframes blended;
-// `render_pose::sample`).
-fn sample(c: u32, k: u32, time: f32) -> Sample {
+// The two frames of the clip at `c` around `time`: their places in the data
+// and the blend between them.
+struct Frames {
+    prev: u32,
+    next: u32,
+    w: f32,
+};
+
+fn frames_at(c: u32, time: f32) -> Frames {
     let head = bitcast<vec4<u32>>(pose_data[c]);
     let frames = head.x;
     let bones = head.y;
@@ -177,16 +183,24 @@ fn sample(c: u32, k: u32, time: f32) -> Sample {
     let prev = max(next, 1u) - 1u;
     let t0 = clip_time(c, prev);
     let t1 = clip_time(c, next);
-    var w = 0.0;
+    var o: Frames;
+    o.w = 0.0;
     if (t1 > t0) {
-        w = clamp((time - t0) / (t1 - t0), 0.0, 1.0);
+        o.w = clamp((time - t0) / (t1 - t0), 0.0, 1.0);
     }
     let poses = c + 1u + (frames + 3u) / 4u;
-    let a = poses + (prev * bones + k) * 2u;
-    let b = poses + (next * bones + k) * 2u;
+    o.prev = poses + prev * bones * 2u;
+    o.next = poses + next * bones * 2u;
+    return o;
+}
+
+// Clip bone `k`'s pose between the clip's two frames (`render_pose::sample`).
+fn sample(at: Frames, k: u32) -> Sample {
+    let a = at.prev + k * 2u;
+    let b = at.next + k * 2u;
     var o: Sample;
-    o.position = mix(pose_data[a].xyz, pose_data[b].xyz, w);
-    o.rotation = slerp(pose_data[a + 1u], pose_data[b + 1u], w);
+    o.position = mix(pose_data[a].xyz, pose_data[b].xyz, at.w);
+    o.rotation = slerp(pose_data[a + 1u], pose_data[b + 1u], at.w);
     return o;
 }
 
@@ -222,107 +236,124 @@ fn sample(c: u32, k: u32, time: f32) -> Sample {
     let count = min(header.a.x, records - block - 1u);
     let base = first + header.a.y * n;
     let alpha = frame.blend.x;
+    // Every bone's local pose, kept in its run of the palette until its world
+    // replaces it: r0 = rotation, r1.xyz = position, r1.w = 1 once placed.
     for (var b = 0u; b < n; b++) {
         let rest = pose_data[skeleton + 1u + b * 5u];
-        var pos = rest.xyz;
-        let parent = bitcast<u32>(rest.w);
-        var rot = pose_data[skeleton + 2u + b * 5u];
-        // Clips set the base pose first, whatever order the ops came in.
-        for (var k = 0u; k < count; k++) {
-            let op = ops[block + 1u + k];
-            let kind = op.a.x & 0xffu;
-            if (kind == PLACE) {
-                k++;
-                continue;
+        palette[base + b].r0 = pose_data[skeleton + 2u + b * 5u];
+        palette[base + b].r1 = vec4<f32>(rest.xyz, 0.0);
+    }
+    // Clips set the base pose first, whatever order the ops came in.
+    var hides = false;
+    for (var k = 0u; k < count; k++) {
+        let op = ops[block + 1u + k];
+        let kind = op.a.x & 0xffu;
+        if (kind == PLACE) {
+            k++;
+            continue;
+        }
+        hides = hides || kind == HIDE;
+        if (kind != CLIP) {
+            continue;
+        }
+        let c = clip_at(op.a.y);
+        if (c == NONE || bitcast<vec4<u32>>(pose_data[c]).x == 0u) {
+            continue;
+        }
+        let binding = binding_at(row.mesh, op.a.y);
+        if (binding == NONE) {
+            continue;
+        }
+        let t0 = bitcast<f32>(op.a.z);
+        var t1 = bitcast<f32>(op.a.w);
+        let duration = bitcast<f32>(op.b.x);
+        var time = 0.0;
+        if (((op.a.x >> 8u) & 1u) != 0u && duration > 0.0) {
+            // Wrapped past the end since the last tick.
+            if (t1 < t0) {
+                t1 += duration;
             }
-            if (kind != CLIP) {
-                continue;
-            }
-            let c = clip_at(op.a.y);
-            if (c == NONE || bitcast<vec4<u32>>(pose_data[c]).x == 0u) {
-                continue;
-            }
-            let binding = binding_at(row.mesh, op.a.y);
-            if (binding == NONE) {
-                continue;
-            }
+            time = rem_euclid(t0 + (t1 - t0) * alpha, duration);
+        } else {
+            time = t0 + (t1 - t0) * alpha;
+        }
+        let at = frames_at(c, time);
+        for (var b = 0u; b < n; b++) {
             let bound = bitcast<u32>(pose_data[binding + (b >> 2u)][b & 3u]);
             if (bound == NONE) {
                 continue;
             }
-            let t0 = bitcast<f32>(op.a.z);
-            var t1 = bitcast<f32>(op.a.w);
-            let duration = bitcast<f32>(op.b.x);
-            var time = 0.0;
-            if (((op.a.x >> 8u) & 1u) != 0u && duration > 0.0) {
-                // Wrapped past the end since the last tick.
-                if (t1 < t0) {
-                    t1 += duration;
-                }
-                time = rem_euclid(t0 + (t1 - t0) * alpha, duration);
-            } else {
-                time = t0 + (t1 - t0) * alpha;
-            }
-            let s = sample(c, bound, time);
-            pos = s.position;
-            rot = s.rotation;
+            let s = sample(at, bound);
+            palette[base + b].r0 = s.rotation;
+            palette[base + b].r1 = vec4<f32>(s.position, 0.0);
         }
-        // Then the manipulators on this bone, in op order.
-        var placed = false;
-        var placed_at: Bone;
-        for (var k = 0u; k < count; k++) {
-            let op = ops[block + 1u + k];
-            let kind = op.a.x & 0xffu;
-            let mine = (op.a.x >> 8u) == b;
-            if (kind == PLACE) {
-                k++;
-                if (mine) {
-                    let turn = ops[block + 1u + k];
-                    let p = mix(bitcast<vec3<f32>>(op.a.yzw), bitcast<vec3<f32>>(op.b.xyz), alpha);
-                    let r = slerp(bitcast<vec4<f32>>(turn.a), bitcast<vec4<f32>>(turn.b), alpha);
-                    placed = true;
-                    placed_at = bone_from(normalize(r), p);
-                }
-            } else if (kind == ROTATE && mine) {
+    }
+    // Then the manipulators, each on its bone, in op order.
+    for (var k = 0u; k < count; k++) {
+        let op = ops[block + 1u + k];
+        let kind = op.a.x & 0xffu;
+        let b = op.a.x >> 8u;
+        if (kind == PLACE) {
+            k++;
+            if (b < n) {
+                let turn = ops[block + 1u + k];
+                let p = mix(bitcast<vec3<f32>>(op.a.yzw), bitcast<vec3<f32>>(op.b.xyz), alpha);
+                let r = slerp(bitcast<vec4<f32>>(turn.a), bitcast<vec4<f32>>(turn.b), alpha);
+                palette[base + b].r0 = normalize(r);
+                palette[base + b].r1 = vec4<f32>(p, 1.0);
+            }
+        } else if ((kind == ROTATE || kind == TRANSLATE) && b < n) {
+            let rot = palette[base + b].r0;
+            let at = palette[base + b].r1;
+            if (at.w != 0.0) {
+                continue;
+            }
+            if (kind == ROTATE) {
                 // The shortest turn between the two ticks' angles.
                 let a0 = bitcast<f32>(op.b.x);
                 let a1 = bitcast<f32>(op.b.y);
                 let angle = a0 + (rem_euclid(a1 - a0 + PI, TAU) - PI) * alpha;
                 let axis = bitcast<vec3<f32>>(op.a.yzw);
-                rot = normalize(quat_mul(rot, vec4<f32>(axis * sin(angle * 0.5), cos(angle * 0.5))));
-            } else if (kind == TRANSLATE && mine) {
+                palette[base + b].r0 = normalize(quat_mul(rot, vec4<f32>(axis * sin(angle * 0.5), cos(angle * 0.5))));
+            } else {
                 // Along the bone's own axes.
-                pos += quat_rotate(rot, mix(bitcast<vec3<f32>>(op.a.yzw), bitcast<vec3<f32>>(op.b.xyz), alpha));
+                palette[base + b].r1 = vec4<f32>(at.xyz + quat_rotate(rot, mix(bitcast<vec3<f32>>(op.a.yzw), bitcast<vec3<f32>>(op.b.xyz), alpha)), 0.0);
             }
         }
-        var world = bone_from(rot, pos);
-        if (placed) {
-            world = placed_at;
-        } else if (parent < b) {
+    }
+    // Their worlds, parents first.
+    for (var b = 0u; b < n; b++) {
+        let at = palette[base + b].r1;
+        var world = bone_from(palette[base + b].r0, at.xyz);
+        let parent = bitcast<u32>(pose_data[skeleton + 1u + b * 5u].w);
+        if (at.w == 0.0 && parent < b) {
             world = bone_mul(palette[base + parent], world);
         }
         palette[base + b] = world;
     }
-    // The skinning matrices, once every child has read its parent's world.
-    for (var b = 0u; b < n; b++) {
-        var world = palette[base + b];
+    // Hidden bones, once every child has read its parent's world: shrunk
+    // onto the bone, which keeps its place and facing.
+    if (hides) {
         for (var k = 0u; k < count; k++) {
             let op = ops[block + 1u + k];
             let kind = op.a.x & 0xffu;
+            let b = op.a.x >> 8u;
             if (kind == PLACE) {
                 k++;
-            } else if (kind == HIDE && (op.a.x >> 8u) == b) {
-                // Shrunk onto the bone, which keeps its place and facing.
-                world.r0 = vec4<f32>(world.r0.xyz * HIDDEN_SCALE, world.r0.w);
-                world.r1 = vec4<f32>(world.r1.xyz * HIDDEN_SCALE, world.r1.w);
-                world.r2 = vec4<f32>(world.r2.xyz * HIDDEN_SCALE, world.r2.w);
-                break;
+            } else if (kind == HIDE && b < n) {
+                let world = palette[base + b];
+                palette[base + b].r0 = vec4<f32>(world.r0.xyz * HIDDEN_SCALE, world.r0.w);
+                palette[base + b].r1 = vec4<f32>(world.r1.xyz * HIDDEN_SCALE, world.r1.w);
+                palette[base + b].r2 = vec4<f32>(world.r2.xyz * HIDDEN_SCALE, world.r2.w);
             }
         }
+    }
+    // The skinning matrices.
+    for (var b = 0u; b < n; b++) {
         var inverse: Bone;
         inverse.r0 = pose_data[skeleton + 3u + b * 5u];
         inverse.r1 = pose_data[skeleton + 4u + b * 5u];
         inverse.r2 = pose_data[skeleton + 5u + b * 5u];
-        palette[base + b] = bone_mul(world, inverse);
+        palette[base + b] = bone_mul(palette[base + b], inverse);
     }
 }
