@@ -236,6 +236,17 @@ pub fn destroy_weapons(lua: &Lua, unit: EntityId) -> LuaResult<()> {
     Ok(())
 }
 
+/// The beat that destroyed `unit` is over: lets go of its weapon objects.
+/// Each holds its unit's table, so the list would keep every unit that ever
+/// died, and all its script reached, for the rest of the game.
+pub fn free_weapons(lua: &Lua, unit: EntityId) -> LuaResult<()> {
+    let all = objects(lua)?;
+    if all.raw_get::<Option<LuaTable>>(unit)?.is_some() {
+        all.raw_set(unit, LuaNil)?;
+    }
+    Ok(())
+}
+
 /// Recomputes a unit's attack range (its longest weapon `MaxRadius`).
 fn refresh_attack_range(lua: &Lua, unit: EntityId) {
     let range = lua

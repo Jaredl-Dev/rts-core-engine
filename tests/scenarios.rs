@@ -42,8 +42,8 @@ fn scenario(name: &str, max_ticks: u32) {
     }
 }
 
-/// [`scenario`] on `data`'s game files.
-fn scenario_on(data: &rts_core_engine::test_data::GameData, name: &str, max_ticks: u32) {
+/// [`scenario`] on `data`'s game files; returns the engine, for more checks.
+fn scenario_on(data: &rts_core_engine::test_data::GameData, name: &str, max_ticks: u32) -> engine::Engine {
     let mut engine = start(data, Some(&format!("tests/scenarios/{name}.lua")), false);
     let result = |engine: &engine::Engine| -> Option<LuaTable> { engine.sim_lua().globals().raw_get("ScenarioResult").ok().flatten() };
     let mut ticks = 0;
@@ -59,6 +59,7 @@ fn scenario_on(data: &rts_core_engine::test_data::GameData, name: &str, max_tick
     let failures = list("failures");
     assert!(r.get::<bool>("done").unwrap_or(false), "{name}: not done after {max_ticks} ticks; failures so far: {failures:?}");
     assert!(failures.is_empty(), "{name} failed after {ticks} ticks:\n  {}", failures.join("\n  "));
+    engine
 }
 
 #[test]
@@ -1883,6 +1884,21 @@ fn weapon_api_returns() {
 #[test]
 fn destroyed_salvo() {
     scenario("destroyed_salvo", 20);
+}
+
+/// The engine lets go of a unit's weapons once the beat that destroyed it is
+/// over. Each holds the unit's table, so keeping them kept every unit that
+/// ever died: long games' script memory only grew.
+#[test]
+fn dead_units_let_go() {
+    let Some(data) = game_data() else { return };
+    let engine = scenario_on(&data, "dead_units_let_go", 20);
+    let lua = engine.sim_lua();
+    let result: LuaTable = lua.globals().raw_get("ScenarioResult").unwrap();
+    let weapons: LuaTable = lua.named_registry_value("engine.weapons").unwrap();
+    let kept = |who: &str| weapons.raw_get::<Option<LuaTable>>(result.get::<u32>(who).unwrap()).unwrap().is_some();
+    assert!(kept("alive"), "the living unit's weapons");
+    assert!(!kept("dead"), "the destroyed unit's weapons are still held");
 }
 
 #[test]
